@@ -3187,7 +3187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         store.cancelUpdateCheck()
-        store.ai.saveConversations()
+        store.ai.shutdown()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -3206,7 +3206,18 @@ if CommandLine.arguments.contains(where: { $0.hasSuffix("-self-test") || $0 == "
 var appearanceDefaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
 appearanceDefaults["AppleShowScrollBars"] = "WhenScrolling"
 UserDefaults.standard.setVolatileDomain(appearanceDefaults, forName: UserDefaults.argumentDomain)
-if CommandLine.arguments.contains("--update-self-test") {
+if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandLine.arguments.count > index + 3 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    Task { @MainActor in
+        do {
+            try await ACPIntegrationCheck.run(python: CommandLine.arguments[index + 1],
+                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3])
+            exit(0)
+        } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
+    }
+    app.run()
+} else if CommandLine.arguments.contains("--update-self-test") {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in

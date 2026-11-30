@@ -780,7 +780,7 @@ enum AISelfCheck {
         dynamic.href = '/dynamic?from=rendered'; dynamic.textContent = 'Rendered link';
         document.body.appendChild(dynamic); true;
         """)
-        let (body, source) = try await AIController.context(browser)
+        let (body, source) = try await AIBrowserContext.context(browser)
         guard body.contains("Readable fixture") && source == "当前网页" else { throw PerchError("Rendered text fixture failed: \(source)") }
         for secret in ["PASSWORD_SECRET", "FORM_SECRET", "TEXTAREA_SECRET", "EDIT_SECRET",
                        "HIDDEN_SECRET", "DISPLAY_SECRET", "SCRIPT_SECRET", "QUERY_SECRET", "FRAGMENT_SECRET",
@@ -789,7 +789,7 @@ enum AISelfCheck {
         }
         precondition(!body.contains("<h1>") && !body.contains("https://fixture.invalid/dynamic?from=rendered"),
                      "Default references must remain text-only")
-        let rendered = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let rendered = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         let renderedJSON = try JSONSerialization.jsonObject(with: Data(rendered.utf8)) as! [String: Any]
         guard (renderedJSON["html"] as? String)?.contains("<h1>Readable fixture</h1>") == true else { throw PerchError("Rendered HTML fixture missing heading") }
         for secret in ["PASSWORD_SECRET", "FORM_SECRET", "TEXTAREA_SECRET", "EDIT_SECRET", "HIDDEN_SECRET",
@@ -805,7 +805,7 @@ enum AISelfCheck {
         const range = document.createRange(); range.selectNodeContents(document.getElementById('selected'));
         const s = getSelection(); s.removeAllRanges(); s.addRange(range); return true;
         """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        let (selection, selectedSource) = try await AIController.context(browser)
+        let (selection, selectedSource) = try await AIBrowserContext.context(browser)
         precondition(selection.contains("Selected excerpt only") && !selection.contains("Other paragraph") && selectedSource == "选中文字")
         let pageTab = UUID()
         ai.send("summarize fixture", tab: pageTab, browser: browser, usePage: true, origin: .web)
@@ -1034,41 +1034,41 @@ enum AISelfCheck {
         _ = try await browser.webView.callAsyncJavaScript("""
         getSelection().removeAllRanges(); document.body.innerHTML = '<p>' + 'x'.repeat(14000) + '</p>'; return true;
         """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        let (largeBody, largeSource) = try await AIController.context(browser)
+        let (largeBody, largeSource) = try await AIBrowserContext.context(browser)
         precondition(largeSource.contains("已截断") && largeBody.count < 12200)
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<p>' + 'x'.repeat(70000) + '</p><a href="/after-html-limit">Tail link</a>';
         """)
         var snapshots: [Int: [String: Any]] = [:]
         let toolReferences = [(browser, browser.webView.url!)]
-        let firstChunk = try await AIController.pageToolResult(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: toolReferences, snapshots: &snapshots)
+        let firstChunk = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: toolReferences, snapshots: &snapshots)
         let firstJSON = try JSONSerialization.jsonObject(with: Data(firstChunk.utf8)) as! [String: Any]
         guard (firstJSON["html"] as? String)?.utf16.count == 64000 && firstJSON["next_offset"] as? Int == 64000 else {
             throw PerchError("First HTML chunk invalid: \(firstJSON["error"] ?? firstJSON["next_offset"] ?? "missing")")
         }
         _ = try await browser.webView.evaluateJavaScript("document.body.innerHTML = '<p>Modified after snapshot</p>'")
-        let secondChunk = try await AIController.pageToolResult(AIPageToolCall(id: "2", name: "get_page_html", arguments: "{\"reference_id\":1,\"offset\":64000}"), references: toolReferences, snapshots: &snapshots)
+        let secondChunk = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "2", name: "get_page_html", arguments: "{\"reference_id\":1,\"offset\":64000}"), references: toolReferences, snapshots: &snapshots)
         let secondJSON = try JSONSerialization.jsonObject(with: Data(secondChunk.utf8)) as! [String: Any]
         guard (secondJSON["html"] as? String)?.contains("Tail link") == true && secondJSON["next_offset"] is NSNull,
               !secondChunk.contains("Modified after snapshot") else { throw PerchError("Second HTML chunk did not reuse its snapshot") }
-        let stableIDResult = try await AIController.pageToolResult(
+        let stableIDResult = try await AIBrowserContext.pageToolResult(
             AIPageToolCall(id: "stable", name: "get_page_html", arguments: "{\"reference_id\":\"7\",\"offset\":\"0\"}"),
             references: toolReferences, referenceIDs: [7], snapshots: &snapshots)
         guard stableIDResult.contains("\"reference_id\":7") && !stableIDResult.contains("\"error\"") else {
             throw PerchError("Non-contiguous stable reference ID failed")
         }
         for args in ["{}", "{\"reference_id\":true}", "{\"reference_id\":1,\"offset\":-1}", "{\"reference_id\":1,\"offset\":9999999}", "{\"reference_id\":1,\"url\":\"https://other.invalid\"}"] {
-            let result = try await AIController.pageToolResult(AIPageToolCall(id: "3", name: "get_page_html", arguments: args), references: toolReferences, snapshots: &snapshots)
+            let result = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "3", name: "get_page_html", arguments: args), references: toolReferences, snapshots: &snapshots)
             guard result.contains("\"error\"") && !result.contains("\"html\"") else { throw PerchError("Invalid tool argument accepted: \(args)") }
         }
-        let emptyResult = try await AIController.pageToolResult(AIPageToolCall(id: "4", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [], snapshots: &snapshots)
+        let emptyResult = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "4", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [], snapshots: &snapshots)
         guard emptyResult.contains("\"error\"") else { throw PerchError("Tool accepted a page without a reference") }
-        let changedResult = try await AIController.pageToolResult(AIPageToolCall(id: "5", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [(browser, URL(string: "https://changed.invalid")!)], snapshots: &snapshots)
+        let changedResult = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "5", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [(browser, URL(string: "https://changed.invalid")!)], snapshots: &snapshots)
         guard changedResult.contains("\"error\"") && !changedResult.contains("\"html\"") else { throw PerchError("Tool accepted a changed reference URL") }
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<p>' + 'x'.repeat(2100000) + '</p><a href="/after-html-limit">Tail link</a>';
         """)
-        let largeHTML = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let largeHTML = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         let largeJSON = try JSONSerialization.jsonObject(with: Data(largeHTML.utf8)) as! [String: Any]
         guard largeJSON["htmlTruncated"] as? Bool == true else { throw PerchError("Oversized HTML missing truncation flag") }
         guard (largeJSON["urls"] as? [String])?.contains("https://fixture.invalid/after-html-limit") == true else {
@@ -1077,7 +1077,7 @@ enum AISelfCheck {
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<img src="/image-only.png" alt="">';
         """)
-        let imageOnly = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let imageOnly = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         guard imageOnly.contains("https://fixture.invalid/image-only.png") else { throw PerchError("Image-only page missing its resource URL") }
         print("PASS: live rendered HTML, dynamic/relative/resource URLs, selected text priority, secret exclusions and URLs beyond HTML truncation")
         print("PASS: AI page/selection extraction, secret exclusions, context truncation, streamed Unicode and tab isolation")

@@ -354,8 +354,9 @@
     anchorDisclosure(searchTitle);
     anchorDisclosure(reasoningTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
-    header.append(author,time,actions); root.append(header,refs,quote,evidence,reasoning,body,files,interactions);
-    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,body,files,interactions,time,revision:0};
+    const agent=node('div','agent-activity'), permission=node('div','agent-permission');
+    header.append(author,time,actions); root.append(header,refs,quote,evidence,reasoning,body,agent,permission,files,interactions);
+    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,body,agent,permission,files,interactions,time,revision:0};
     cards.set(value.id,card); return card;
   }
   function updateMessage(value,index) {
@@ -407,6 +408,36 @@
     if (value.role === 'assistant' && value.text) markdown(card,value,active || card.active);
     else text(card.body,value.text || (value.role === 'assistant' && !active && !value.reasoning && !value.generatedFiles?.length && !value.clarification ? '已停止' : ''));
     card.active = active;
+    preserve('signature',card.agent,signature([value.agentTools,value.agentPlan,value.agentNotice,value.agentStopReason]),()=>{
+      const opened=new Set([...card.agent.querySelectorAll('details[open]')].map(d=>d.dataset.tool));
+      card.agent.replaceChildren();
+      if(value.agentNotice)card.agent.append(node('p','small muted',value.agentNotice));
+      const labels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
+      for(const item of value.agentPlan||[])card.agent.append(node('div','small',`${labels[item.status]||item.status} · ${item.content}`));
+      for(const tool of value.agentTools||[]){
+        const details=node('details'), summary=node('summary','',`${labels[tool.status]||tool.status} · ${tool.title}`);
+        details.dataset.tool=tool.id;details.open=opened.has(tool.id);
+        details.append(summary);if(tool.detail)details.append(node('pre','plain-text',tool.detail));
+        card.agent.append(details);
+      }
+      if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));
+    });
+    const permission=active?state.permission:null;
+    preserve('signature',card.permission,signature(permission),()=>{
+      card.permission.replaceChildren();card.permission.hidden=!permission;
+      if(!permission)return;
+      const detail=node('details'), title=node('strong','','Agent 请求授权');
+      detail.append(node('summary','','查看完整操作'),node('pre','plain-text',permission.detail));
+      card.permission.append(title,node('p','',permission.title),detail);
+      for(const option of permission.options){
+        const choice=button(option.name,()=>{
+          for(const b of card.permission.querySelectorAll('button'))b.disabled=true;
+          send('permission',{id:permission.id,option:option.optionId});
+        });
+        choice.dataset.permissionOption=option.optionId;
+        card.permission.append(choice);
+      }
+    });
     preserve('signature',card.files,signature([value.generatedFiles,value.versions]),() => {
       for (const file of Array.from(fileCards)) if (card.files.contains(file.root)) fileCards.delete(file);
       card.files.replaceChildren(...(value.generatedFiles || []).map(file => makeFile(file,value.versions[file.id] || [file],value.id)));
@@ -670,6 +701,7 @@
     document.documentElement.dataset.conversation=state.conversation;
     document.body.classList.toggle('sidebar',!state.fullPage);
     $('setup').hidden=state.ready;messages.hidden=!state.ready;
+    text($('setup').querySelector('p'),state.agent?'在 AI 设置中填写本地 ACP Agent 程序与工作目录，保存并启用后开始聊天。':'为此模型供应商配置模型和密钥后开始聊天。');
     if (window.mermaid && !window.perchMermaidReady) {
       window.perchMermaidReady=true;window.perchDiagramColors=state.colors;
       mermaid.initialize({startOnLoad:false,securityLevel:'strict',maxTextSize:32000,theme:'base',themeVariables:{
@@ -704,6 +736,7 @@
     text($('edit-label'),state.fork ? 'Fork · 发送后创建新对话' : '重新编辑 · 发送后替换后续对话');
     $('stop').hidden=!state.busy;$('attach').disabled=state.archived || state.loadingFiles;
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
+    $('search-enabled').hidden=state.agent;$('search-source-control').hidden=state.agent;
     preserve('signature',$('search-source'),signature(state.searchSources),() => {
       $('search-source').replaceChildren(...state.searchSources.map(source => {const o=node('option','',source.title);o.value=source.id;o.disabled=!source.enabled;return o;}));
     });

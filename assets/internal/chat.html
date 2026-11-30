@@ -32,6 +32,9 @@ button:focus-visible,summary:focus-visible,select:focus-visible{outline:2px soli
 .message time{min-width:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400;opacity:0;transition:opacity .16s ease-in-out}
 .message.hovered time,.message:focus-within time{opacity:1}
 .plain-text{white-space:pre-wrap}.message blockquote{margin:8px 0;padding:8px;background:var(--perch-sidebar);border-radius:7px;color:var(--muted);font-size:calc(1em * 11 / 13)}
+.agent-permission:not([hidden]){margin:12px 0;padding:12px;border:1px solid var(--perch-accent);border-radius:8px}
+.agent-permission button{margin:8px 8px 0 0}.agent-permission pre,.agent-activity pre{max-height:240px;overflow:auto;overflow-wrap:anywhere}
+.agent-activity:empty{display:none}.agent-activity{margin:8px 0;color:var(--muted)}.agent-activity details{margin:6px 0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:5px;background:var(--perch-mint);padding:5px 7px;border-radius:7px;max-width:100%;font-size:calc(1em * 10 / 13)}
 .message .chips{flex-direction:column;align-items:flex-start;gap:8px;line-height:normal}
 .message .chips:not(:empty){margin-bottom:8px}

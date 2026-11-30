@@ -103,6 +103,12 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 
 - 供应商配置使用可编辑且唯一的 Provider ID；钥匙串身份使用不可变 UUID，改名称或 ID 不丢密钥。探测模型需勾选后加入目录，不自动替换已选模型。
 - 接入 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages，按对应 SSE、附件、模型列表及工具回放协议实现；不写入私有服务地址、真实 Key 或专用环境变量名。
+- 执行边界：`AIChat.swift` 的 AIController 管理 owner、会话、草稿、队列、归档和 requestID；`AIConfiguration.swift`、`AIConversation.swift` 分别维护配置与兼容数据结构。`AIModelRuntime.swift` 接收冻结的 `AITurnInput`，独立执行 HTTP/SSE 与模型工具循环；供应商协议解析在 `AIModelProtocol.swift`。执行器通过 `AIExecutionEvent` 输出消息快照、阶段、Agent binding 或权限，控制器校验会话及 requestID 后应用，视图不拥有请求。
+- 外部执行使用 ACP v1 stdio JSON-RPC，与内置模型运行时并存，不把 ACP 当成模型 API 协议。`ACPConnection` 只处理进程、帧、请求关联、超时与退出；`ACPRuntime` 负责能力协商、Agent 会话、prompt、工具/计划/授权事件。参考 [Zed 外部 Agent](https://zed.dev/docs/ai/external-agents)、[ACP v1](https://agentclientprotocol.com/protocol/v1/initialization) 和 [Codex 客户端/执行服务边界](https://developers.openai.com/codex/app-server/)；Codex app-server 本身不等于 ACP。
+- 每个会话独立 Agent 进程，续轮复用，归档/删除/应用退出时释放。标准输入使用独立写队列，stdout 按换行组帧，stderr 持续排空且不回显；握手和会话操作超时 30 秒，prompt 由取消结束，取消 3 秒后仍不响应则关闭连接。未知客户端方法返回 method-not-found，不宣告 fs、terminal 等能力。授权卡必须携带当前 owner/conversation/permission ID，选项由 Swift 核验；过期或停止时不批准操作。
+- ACP binding 保存配置身份、启动配置和 opaque session ID；重启按协商能力 resume/load，历史回放不重复追加。不可恢复时明确报错；分叉、Agent 历史编辑和切换执行后端创建独立上下文并保留原记录，新 Agent 只接收明确标注的可见参考历史。旧模型工具回放格式保持兼容。
+- `AIBrowserContext` 共用正文/HTML 提取，`AIBrowserAccess` 冻结已引用页面、URL 和编号，导航或轮次结束使权限失效。支持 HTTP MCP 的 Agent 在建会话时注册 `ACPBrowserServer`：仅回环监听、随机凭据、校验 Host/Origin、请求大小与生命周期，只提供 get_page_html。MCP 地址只能在创建/恢复时注册，故监听器随会话保留，具体读取能力仅在活动轮次有效；未支持 HTTP MCP 时明确提示只提供快照。外部进程拥有用户账户权限，合作式协议授权不等于操作系统沙箱。
+- Agent 配置导入后禁用，不从备份自动执行。模型钥匙串密钥不传给 Agent；Agent 的认证、模型和搜索策略由其原生配置管理。`make test-acp` 使用合成子进程、临时历史、回环 HTTP 和隔离原生点击事件验证协议与权限，无真实账号或浏览数据。
 - Responses 使用 instructions/input 及 input_text/input_image，不请求远端存储会话；失败和未完成事件必须报错。工具 ID 和重复完整名称幂等处理，参数增量不能去重，保留旧存档兼容。
 - 消息思考字段独立于正文、搜索记录和工具回放；展示限额不能中止回答。原生搜索证据限额只统计搜索内容，不统计普通正文、思考或工具参数。
 - 联网能力由供应商显式声明，不能根据名称、品牌或私有地址猜测。自动模式只选一个后端，优先原生，失败不静默回退。

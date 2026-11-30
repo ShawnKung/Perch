@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 # GUI checks share focus, and builds/installations share the same app bundle.
 .NOTPARALLEL:
-.PHONY: help build verify test check test-ai test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
+.PHONY: help build verify test check test-ai test-acp test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
 
 APP := build/Perch.app
 BIN := $(APP)/Contents/MacOS/Perch
@@ -17,6 +17,7 @@ help:
 	  'make check         数据、WebKit、原生 UI、窗口完整回归（需要桌面会话）' \
 	  'make test-web      WebKit 合成页面回归' \
 	  'make test-ai       AI 合成接口、页面提取与流式聊天回归' \
+	  'make test-acp      ACP 子进程、会话、权限和浏览器工具集成回归' \
 	  'make test-navigation 网页加载中、连续前进后退与 History API 回归' \
 	  'make test-downloads WebKit 下载、进度与内部记录页合成回归' \
 	  'make test-history   历史时间线、搜索、批量删除及记录开关回归' \
@@ -40,6 +41,7 @@ test: verify
 	@"$(BIN)" --home-page-state-self-test
 
 check: test
+	@python3 tests/acp-self-check.py "$(BIN)"
 	@"$(BIN)" --history-page-self-test
 	@"$(BIN)" --settings-page-self-test
 	@"$(BIN)" --ai-history-self-test
@@ -65,6 +67,9 @@ test-ai: verify
 	@"$(BIN)" --ai-typography-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --background-only
 	@python3 tests/ai-self-check.py "$(BIN)"
+
+test-acp: verify
+	@python3 tests/acp-self-check.py "$(BIN)"
 
 test-navigation: verify
 	@python3 tests/ai-self-check.py "$(BIN)" --navigation

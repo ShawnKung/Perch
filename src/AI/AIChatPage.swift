@@ -112,6 +112,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []
             ]
+            result["agentTools"] = encoded(message.agentTools ?? [])
+            result["agentPlan"] = encoded(message.agentPlan ?? [])
+            result["agentNotice"] = message.agentNotice ?? ""
+            result["agentStopReason"] = message.agentStopReason ?? ""
             result["attachments"] = message.attachments.map { ["id": $0.id.uuidString, "name": $0.name, "image": $0.isImage] as [String: Any] }
             result["timestamp"] = message.timestamp?.formatted(date: .numeric, time: .standard) ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
@@ -162,6 +166,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["ready"] = ai.ready(for: owner)
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
+        state["agent"] = provider.agent != nil
+        state["permission"] = encoded(ai.permissions[owner])
         state["archived"] = value.isArchived == true
         state["messages"] = messages
         state["error"] = value.error ?? ""
@@ -294,6 +300,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         guard web.window != nil else { return }
         switch action {
+        case "permission":
+            if let id, let option = body["option"] as? String {
+                ai.answerPermission(option, permissionID: id, tab: owner)
+            }
         case "draft", "send":
             guard canEdit, let text = body["text"] as? String, let revision = body["revision"] as? Int,
                   revision >= draftRevision else { return }

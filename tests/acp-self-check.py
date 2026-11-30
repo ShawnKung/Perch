@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Synthetic stdio Agent plus isolated app integration runner. No real accounts."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+
+def agent():
+    mode = sys.argv[2] if len(sys.argv) > 2 else "normal"
+    if mode == "stdin-hang":
+        time.sleep(30)
+        return
+    current = None
+    server = None
+    turns = 0
+    permission_prompt = None
+    saved = pathlib.Path("agent-sessions.json")
+    sessions = json.loads(saved.read_text()) if saved.exists() else {}
+
+    def send(value):
+        data = (json.dumps(dict(jsonrpc="2.0", **value), ensure_ascii=False) + "\n").encode()
+        # Split frames, including multi-byte text, without relying on stdout buffering.
+        for offset in range(0, len(data), 17):
+            os.write(1, data[offset:offset + 17])
+
+    def answer(request, result):
+        send({"id": request["id"], "result": result})
+
+    def update(kind, **fields):
+        send({"method": "session/update", "params": {
+            "sessionId": current, "update": dict(sessionUpdate=kind, **fields)}})
+
+    def text(value):
+        update("agent_message_chunk", content={"type": "text", "text": value})
+
+    def mcp(method, params=None, extra=None):
+        headers = {h["name"]: h["value"] for h in server["headers"]}
+        headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+        headers.update(extra or {})
+        request = Request(server["url"], data=json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode(), headers=headers)
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, params = request.get("method"), request.get("params", {})
+        if method == "initialize":
+            assert request["params"]["protocolVersion"] == 1
+            assert request["params"]["clientCapabilities"] == {}
+            if mode == "handshake-hang":
+                continue
+            answer(request, {"protocolVersion": 2 if mode == "version" else 1,
+                             "agentCapabilities": {
+                                 "loadSession": mode != "no-resume",
+                                 "sessionCapabilities": {"resume": {}} if mode == "resume" else {},
+                                 "promptCapabilities": {"image": mode != "no-image"},
+                                 "mcpCapabilities": {"http": mode != "no-http"}}})
+        elif method in ("session/new", "session/load", "session/resume"):
+            server = next((s for s in params["mcpServers"] if s.get("type") == "http"), None)
+            assert pathlib.Path(params["cwd"]).is_absolute()
+            if method == "session/new":
+                current, turns = str(uuid.uuid4()), 0
+                sessions[current] = turns
+            else:
+                current = params["sessionId"]
+                if current not in sessions:
+                    send({"id": request["id"], "error": {"code": -32001, "message": "missing session"}})
+                    continue
+                turns = sessions[current]
+                if method == "session/load":
+                    text("HISTORY_REPLAY_MUST_NOT_APPEND")
+            saved.write_text(json.dumps(sessions))
+            answer(request, {"sessionId": current} if method == "session/new" else {})
+        elif method == "session/prompt":
+            assert params["sessionId"] == current
+            turns += 1
+            sessions[current] = turns
+            saved.write_text(json.dumps(sessions))
+            prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if "EOF fixture" in prompt:
+                text("partial")
+                return
+            if "error fixture" in prompt:
+                send({"id": request["id"], "error": {"code": -32000, "message": "synthetic secret must not display"}})
+                continue
+            if "badframe fixture" in prompt:
+                os.write(1, b"not-json\n")
+                continue
+            if "cancel fixture" in prompt:
+                permission_prompt = request
+                # Intentionally no prompt result, even on cancel: exercise kill grace.
+                update("agent_thought_chunk", content={"type": "text", "text": "waiting"})
+                continue
+            if "permission fixture" in prompt:
+                permission_prompt = request
+                update("tool_call", toolCallId="tool-1", title="Synthetic read", status="pending")
+                send({"id": "permission-1", "method": "session/request_permission", "params": {
+                    "sessionId": current, "toolCall": {"toolCallId": "tool-1",
+                        "rawInput": {"path": "fixture.txt"}},
+                    "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"},
+                                {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}]}})
+                continue
+            if "snapshot fixture" in prompt:
+                assert server is None and "Synthetic browser content" in prompt
+                text("Snapshot verified")
+            elif "browser fixture" in prompt:
+                assert server
+                assert mcp("initialize", {"protocolVersion": "2025-03-26"})["result"]["capabilities"]["tools"] == {}
+                assert mcp("tools/list")["result"]["tools"][0]["name"] == "get_page_html"
+                good = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})
+                assert "Synthetic browser content" in good["result"]["content"][0]["text"]
+                unknown = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 999}})
+                assert "error" in unknown["result"]["content"][0]["text"]
+                for headers in [{"Authorization": "Bearer wrong"}, {"Origin": "https://fixture.invalid"}]:
+                    try:
+                        mcp("tools/list", extra=headers)
+                        raise AssertionError("unauthorized MCP allowed")
+                    except HTTPError as error:
+                        assert error.code == 403
+                text("Browser verified")
+            else:
+                send({"method": "session/update", "params": {"sessionId": "wrong-session",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "WRONG"}}}})
+                update("agent_thought_chunk", content={"type": "text", "text": "检查合成输入。"})
+                update("tool_call", toolCallId="tool-1", title="合成工具", status="in_progress")
+                update("tool_call_update", toolCallId="tool-1", status="completed")
+                update("plan", entries=[{"content": "完成验证", "priority": "medium", "status": "completed"}])
+                text(f"Agent turn {turns} verified")
+                if "<conversation_reference>" in prompt:
+                    text(" · copied context")
+            answer(request, {"stopReason": "end_turn"})
+        elif method == "session/cancel":
+            # Permission is cancelled by the client; one stalled prompt is intentional.
+            pass
+        elif request.get("id") == "permission-1" and permission_prompt:
+            outcome = request["result"]["outcome"]
+            text("Permission " + outcome["outcome"] + " " + outcome.get("optionId", ""))
+            answer(permission_prompt, {"stopReason": "end_turn"})
+            permission_prompt = None
+        elif "id" in request:
+            send({"id": request["id"], "error": {"code": -32601, "message": "unknown"}})
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<html><title>Synthetic page</title><body>Synthetic browser content</body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--agent":
+        agent()
+    else:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            result = subprocess.run([sys.argv[1], "--acp-self-test", sys.executable,
+                                     str(pathlib.Path(__file__).resolve()),
+                                     f"http://127.0.0.1:{server.server_port}"], timeout=180)
+            sys.exit(result.returncode)
+        finally:
+            server.shutdown()
