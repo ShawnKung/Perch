@@ -240,20 +240,45 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         panel.message = "添加文本、代码、PDF 或图片（最多 5 个文件，共 12 MB）"
         panel.begin { [weak self] response in
             guard let self, response == .OK, self.owner == owner, self.session.id == conversation else { return }
-            let urls = panel.urls, taskID = UUID()
-            self.fileTaskID = taskID
-            self.fileTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer { if self.fileTaskID == taskID { self.fileTask = nil; self.fileTaskID = nil; self.update() } }
-                do {
-                    let added = try await Task.detached { try urls.map(AIAttachment.read) }.value
-                    guard !Task.isCancelled, self.owner == owner, self.session.id == conversation, self.canEdit,
-                          let store = self.store,
-                          owner == AIController.homeID || owner == store.fullChatOwner || store.tabs.contains(where: { $0.id == owner || $0.aiOwner == owner }) else { return }
-                    try self.addFiles(added, owner: owner)
-                } catch { if !Task.isCancelled { self.fail(error) } }
+            let urls = panel.urls
+            self.loadFiles { try urls.map(AIAttachment.read) }
+        }
+    }
+    private func loadFiles(_ read: @escaping @Sendable () throws -> [AIAttachment]) {
+        guard canEdit, fileTask == nil else { return }
+        let owner = owner, conversation = session.id, taskID = UUID()
+        fileTaskID = taskID
+        fileTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.fileTaskID == taskID { self.fileTask = nil; self.fileTaskID = nil; self.update() } }
+            do {
+                let added = try await Task.detached(operation: read).value
+                guard !Task.isCancelled, self.owner == owner, self.session.id == conversation, self.canEdit,
+                      let store = self.store,
+                      owner == AIController.homeID || owner == store.fullChatOwner || store.tabs.contains(where: { $0.id == owner || $0.aiOwner == owner }) else { return }
+                try self.addFiles(added, owner: owner)
+            } catch { if !Task.isCancelled { self.fail(error) } }
+        }
+        update()
+    }
+    private func dropFiles(_ body: [String: Any]) {
+        guard canEdit, fileTask == nil else { return }
+        if let error = body["error"] as? String {
+            fail(PerchError(String(error.prefix(256)))); return
+        }
+        guard let files = body["files"] as? [[String: String]], (1...5).contains(files.count),
+              files.reduce(0, { $0 + ($1["data"]?.utf8.count ?? 0) }) <= 40 * 1024 * 1024 else {
+            fail(PerchError("最多添加 5 个文件，总大小不能超过 12 MB。")); return
+        }
+        loadFiles {
+            try files.map { file in
+                guard let name = file["name"], !name.isEmpty, name.count <= 1024,
+                      let encoded = file["data"], encoded.utf8.count <= 8 * 1024 * 1024,
+                      let data = Data(base64Encoded: encoded) else { throw PerchError("拖入的文件无法读取或超过 6 MB。") }
+                let type = UTType(filenameExtension: (name as NSString).pathExtension) ??
+                    file["type"].flatMap { UTType(mimeType: $0) }
+                return try AIAttachment.read(data, name: name, type: type)
             }
-            self.update()
         }
     }
     private func send() {
@@ -311,6 +336,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             if action == "send" { send() }
         case "stop": ai.stop(owner)
         case "attach": attach()
+        case "dropFiles": dropFiles(body)
         case "pasteImage":
             guard canEdit else { return }
             do { if let file = try AIAttachment.pasteImage(.general) { try addFiles([file], owner: owner) } }

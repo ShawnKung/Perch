@@ -3,6 +3,7 @@
   const $ = id => document.getElementById(id);
   const scroll = $('scroll'), messages = $('messages'), composer = $('composer');
   let state = null, revision = 0, composing = false, mention = null, mentionIndex = 0, focus = '';
+  let droppingFiles = false;
   let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '', renderID = 0;
   let restoredLayout = '';
   const layoutSize = () => [scroll.clientWidth,scroll.clientHeight,messages.scrollHeight].join(':');
@@ -524,14 +525,15 @@
   window.perchFileResult = value => {for (const file of fileCards) if (file.id === value.id) file.complete(value);};
   window.perchFileDifference = (id,value) => {for (const file of fileCards) if (file.id === id) file.showDiff(value);};
   function publish(action = 'draft') {
-    if (composing || !state) return;
+    if (composing || !state || (action === 'send' && droppingFiles)) return;
     revision++; send(action,{text:composer.value,revision}); updateSend();
   }
   function updateSend() {
     if (!state) return;
     const hasContent = !!composer.value.trim() || !!state.files.length;
     $('send').hidden = state.archived || (state.busy && !hasContent);
-    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || !state.ready || composing;
+    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || composing;
+    $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     const label = state.busy && !state.edit ? '加入发送队列' : '发送';
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘↩ 发送' : '↩ 发送 · ⇧↩ 换行' : label;
     text($('length-error'),characterCount(composer.value) > 8000 ? '问题最多 8,000 字。' : '');
@@ -591,6 +593,37 @@
     if (Array.from(event.clipboardData?.items || []).some(item => item.kind === 'file' && item.type.startsWith('image/'))) {
       event.preventDefault();send('pasteImage');
     }
+  });
+  const fileDrop = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+  composer.addEventListener('dragover',event => {
+    if (!fileDrop(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = state && !state.archived && !state.loadingFiles && !droppingFiles ? 'copy' : 'none';
+  });
+  composer.addEventListener('drop',async event => {
+    if (!fileDrop(event)) return;
+    event.preventDefault();
+    if (!state || state.archived || state.loadingFiles || droppingFiles) return;
+    const files = Array.from(event.dataTransfer.files), owner = state.owner, conversation = state.conversation;
+    droppingFiles = true;updateSend();
+    try {
+      if (!files.length || files.some(file => file.size > 6*1024*1024))
+        throw new Error('请选择不超过 6 MB 的文件。');
+      if (files.length + state.files.length > 5)
+        throw new Error('最多添加 5 个文件，总大小不能超过 12 MB。');
+      const added = [];
+      for (const file of files) {
+        const data = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',')+1));
+          reader.onerror = reader.onabort = () => reject(new Error('拖入的文件无法读取。'));
+          reader.readAsDataURL(file);
+        });
+        added.push({name:file.name,type:file.type,data});
+      }
+      send('dropFiles',{owner,conversation,files:added});
+    } catch (error) {send('dropFiles',{owner,conversation,error:error.message});}
+    finally {droppingFiles=false;updateSend();}
   });
   $('send').onclick = () => {if (!$('send').disabled) {publish('send');composer.focus();}};
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['cancel-edit','cancelEdit'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);

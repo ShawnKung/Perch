@@ -17,10 +17,13 @@ struct AIAttachment: Identifiable, Codable {
             throw PerchError("请选择不超过 6 MB 的文件。")
         }
         let data = try Data(contentsOf: url)
-        let type = values.contentType
+        return try read(data, name: url.lastPathComponent, type: values.contentType)
+    }
+    static func read(_ data: Data, name: String, type: UTType?) throws -> AIAttachment {
+        guard data.count <= 6 * 1024 * 1024 else { throw PerchError("请选择不超过 6 MB 的文件。") }
         if type?.conforms(to: .image) == true {
             guard let image = NSImage(data: data) else { throw PerchError("图片无法读取。") }
-            return try imageAttachment(image, name: url.lastPathComponent)
+            return try imageAttachment(image, name: name)
         }
         let text: String
         if type?.conforms(to: .pdf) == true {
@@ -41,7 +44,7 @@ struct AIAttachment: Identifiable, Codable {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= 32000 else {
             throw PerchError("文件没有可提取的文字，或超过 32,000 字。扫描 PDF 请转成图片后添加。")
         }
-        return AIAttachment(name: url.lastPathComponent, data: data, text: text, mime: nil)
+        return AIAttachment(name: name, data: data, text: text, mime: nil)
     }
     static func pasteImage(_ pasteboard: NSPasteboard) throws -> AIAttachment? {
         guard NSImage.canInit(with: pasteboard) else { return nil }

@@ -826,6 +826,50 @@ enum AIChatPageSelfCheck {
         let image = NSImage(size: NSSize(width: 40, height: 30))
         image.lockFocus(); NSColor.systemGreen.setFill(); NSRect(x: 0, y: 0, width: 40, height: 30).fill(); image.unlockFocus()
         let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        // Exercise the WebKit drop event, FileReader and native attachment bridge.
+        func dropFiles(_ files: [[String: String]]) async throws {
+            try await check(web, """
+                (() => {
+                    const transfer=new DataTransfer();
+                    for(const file of files) {
+                        const bytes=Uint8Array.from(atob(file.data),c=>c.charCodeAt(0));
+                        transfer.items.add(new File([bytes],file.name,{type:file.type}));
+                    }
+                    const over=new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    const drop=new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    const composer=document.getElementById('composer');
+                    composer.dispatchEvent(over);composer.dispatchEvent(drop);
+                    return over.defaultPrevented && drop.defaultPrevented;
+                })()
+                """, "File drop must suppress WebKit path insertion", arguments: ["files": files])
+        }
+        try await type("保留拖入前的草稿", fixture: fixture, web: web)
+        _ = try await web.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,5)")
+        let droppedText = Data("合成文件正文\n".utf8)
+        let droppedPNG = bitmap.representation(using: .png, properties: [:])!
+        try await dropFiles([
+            ["name": "drop-fixture.txt", "type": "text/plain", "data": droppedText.base64EncodedString()],
+            ["name": "drop-fixture.png", "type": "image/png", "data": droppedPNG.base64EncodedString()]
+        ])
+        try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 2 }
+        let attached = store.ai.draftFiles[owner]!
+        precondition(attached[0].text == "合成文件正文\n" && attached[0].data == droppedText)
+        precondition(attached[1].mime == "image/jpeg" && attached[1].name == "drop-fixture.png")
+        try await check(web, """
+            document.getElementById('composer').value==='保留拖入前的草稿' &&
+            document.getElementById('composer').selectionStart===2 &&
+            document.getElementById('composer').selectionEnd===5
+            """, "Dropping attachments must retain composer text and selection")
+        try await dropFiles(Array(repeating: ["name": "extra.txt", "type": "text/plain",
+            "data": droppedText.base64EncodedString()], count: 4))
+        try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")
+        precondition(store.ai.draftFiles[owner]?.count == 2)
+        try await dropFiles([["name": "empty.txt", "type": "text/plain", "data": ""]])
+        try await waitFor(web, "document.getElementById('file-error').textContent.includes('没有可提取')")
+        precondition(store.ai.draftFiles[owner]?.count == 2)
+        store.ai.draftFiles[owner] = []
+        print("PASS: WebKit file drop attaches text/image, suppresses path insertion, preserves draft/selection and rejects invalid/excess files atomically")
+
         for (index, format) in [NSBitmapImageRep.FileType.png, .tiff, .jpeg].enumerated() {
             let pasteType: NSPasteboard.PasteboardType = [.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")][index]
             board.clearContents(); board.setData(bitmap.representation(using: format, properties: [:])!, forType: pasteType)
