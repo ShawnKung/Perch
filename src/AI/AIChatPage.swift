@@ -113,6 +113,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 "followups": message.followups ?? []
             ]
             result["agentTools"] = encoded(message.agentTools ?? [])
+            result["agentBlocks"] = encoded(message.agentBlocks)
             result["agentPlan"] = encoded(message.agentPlan ?? [])
             result["agentNotice"] = message.agentNotice ?? ""
             result["agentStopReason"] = message.agentStopReason ?? ""

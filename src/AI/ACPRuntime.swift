@@ -122,6 +122,8 @@ final class ACPRuntime {
     func run(_ input: AITurnInput, binding: ACPSessionBinding?, emit: @escaping (AIExecutionEvent) -> Void) async throws {
         guard !active else { throw PerchError("Agent 仍在停止上一轮，请稍后重试。") }
         assistant = input.assistant; self.emit = emit
+        assistant.agentBlocks = []
+        providerName = input.configuration.name
         active = true
         defer {
             resolvePermission(nil)
@@ -211,9 +213,18 @@ final class ACPRuntime {
         case "agent_message_chunk", "agent_thought_chunk":
             guard let content = update["content"] as? [String: Any] else { throw PerchError("Agent 内容块无效。") }
             let text = try contentText(content)
+            guard !text.isEmpty else { return }
+            let thought = kind == "agent_thought_chunk"
+            let start = thought ? (assistant.reasoning ?? "").utf16.count : assistant.text.utf16.count
             if kind == "agent_thought_chunk" {
                 assistant.reasoning = (assistant.reasoning ?? "") + text
             } else { assistant.text += text }
+            let blockKind = thought ? "thought" : "text"
+            if assistant.agentBlocks?.last?.kind == blockKind {
+                assistant.agentBlocks![assistant.agentBlocks!.count - 1].end = start + text.utf16.count
+            } else {
+                try appendBlock(AIAgentBlock(kind: blockKind, start: start, end: start + text.utf16.count))
+            }
             guard assistant.text.utf8.count <= 512000, (assistant.reasoning?.utf8.count ?? 0) <= 512000 else {
                 throw PerchError("Agent 输出已达到展示上限，内容已保留。")
             }
@@ -227,6 +238,13 @@ final class ACPRuntime {
             var tool = index.map { tools[$0] } ?? AIAgentTool(id: id, title: "工具调用", status: "pending")
             if let title = update["title"] as? String { tool.title = String(title.prefix(1000)) }
             if let status = update["status"] as? String { tool.status = String(status.prefix(64)) }
+            if let input = update["rawInput"] {
+                if let input = input as? String { tool.input = String(input.prefix(8000)) }
+                else if JSONSerialization.isValidJSONObject(input) {
+                    tool.input = String(String(decoding: try JSONSerialization.data(withJSONObject: input,
+                        options: [.prettyPrinted, .sortedKeys]), as: UTF8.self).prefix(8000))
+                }
+            }
             if let content = update["content"] as? [[String: Any]] {
                 tool.detail = String(try content.map { item in
                     if let content = item["content"] as? [String: Any] { return try contentText(content) }
@@ -240,6 +258,7 @@ final class ACPRuntime {
             else {
                 guard tools.count < 128 else { throw PerchError("Agent 工具事件超过展示上限。") }
                 tools.append(tool)
+                try appendBlock(AIAgentBlock(kind: "tool", toolID: id))
             }
             assistant.agentTools = tools
             emit(.message(assistant, .tools))
@@ -247,9 +266,18 @@ final class ACPRuntime {
             let entries = update["entries"] as? [[String: Any]] ?? []
             guard entries.count <= 100 else { throw PerchError("Agent 计划过长。") }
             assistant.agentPlan = entries.map { AIAgentPlanEntry(content: String(($0["content"] as? String ?? "").prefix(2000)), status: String(($0["status"] as? String ?? "").prefix(64))) }
+            if assistant.agentBlocks?.contains(where: { $0.kind == "plan" }) != true {
+                try appendBlock(AIAgentBlock(kind: "plan"))
+            }
             emit(.message(assistant, .tools))
         default: break // Optional session metadata is not an execution instruction.
         }
+    }
+
+    private func appendBlock(_ block: AIAgentBlock) throws {
+        guard (assistant.agentBlocks?.count ?? 0) < 8192 else { throw PerchError("Agent 消息块过多，内容已保留。") }
+        if assistant.agentBlocks == nil { assistant.agentBlocks = [] }
+        assistant.agentBlocks!.append(block)
     }
 
     private func contentText(_ content: [String: Any]) throws -> String {

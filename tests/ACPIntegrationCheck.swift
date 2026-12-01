@@ -52,6 +52,9 @@ enum ACPIntegrationCheck {
         precondition(first.messages.last?.reasoning == "检查合成输入。")
         precondition(first.messages.last?.agentTools?.count == 1 && first.messages.last?.agentTools?.first?.status == "completed")
         precondition(first.messages.last?.agentPlan?.first?.content == "完成验证")
+        precondition(first.messages.last?.agentBlocks?.map(\.kind) == ["thought", "tool", "plan", "text"])
+        precondition(first.messages.last?.providerName == "Fixture Agent · Fixture provider · Fast")
+        precondition(first.agentOptions.count == 2 && first.agentOptions[1].currentValue == "")
         let second = try await send(ai, "followup", owner: owner)
         precondition(second.messages.last?.text == "Agent turn 2 verified" && second.agentBinding == first.agentBinding)
         ai.configureAgent(tab: owner, option: "model", value: "smart")
@@ -74,6 +77,7 @@ enum ACPIntegrationCheck {
         let continued = try await send(restored, "restored followup", owner: owner)
         precondition(continued.error == nil, continued.error ?? "")
         precondition(continued.messages.count == 6 && continued.messages.last?.text == "Agent turn 3 verified")
+        precondition(continued.messages[1].agentBlocks?.map(\.id) == first.messages[1].agentBlocks?.map(\.id))
         let forkID = restored.forkConversation(continued.id)!
         let forkOwner = restored.resumeConversation(forkID, tab: UUID())
         let fork = try await send(restored, "fork followup", owner: forkOwner)
@@ -338,7 +342,54 @@ enum ACPIntegrationCheck {
         try await fixture.click("[data-permission-option='allow']", web: web)
         try await AISelfCheck.wait { store.ai.sessions[uiOwner]?.requestID == nil }
         precondition(store.ai.sessions[uiOwner]?.messages.last?.text == "Permission selected allow")
+        let establishedID = store.ai.sessions[uiOwner]!.id
+        store.ai.selectModel("", provider: otherAgent.id, tab: uiOwner)
+        store.ai.selectModel("fixture", provider: direct.id, tab: uiOwner)
+        precondition(store.ai.sessions[uiOwner]?.id == establishedID && store.ai.provider(for: uiOwner).id == uiAgent.id)
+        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.check(web, """
+            document.getElementById('model-agent-switch').hidden && !document.querySelector('[data-agent-provider]') &&
+                ![...document.querySelectorAll('#model-list .model-group')].some(e=>e.textContent==='Chat'||e.textContent==='Second fixture Agent')
+            """, "已有会话仍能切换执行器")
+        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
         try await AIChatPageSelfCheck.check(web, "document.getElementById('search-enabled').hidden", "Agent must own search policy")
+        print("PASS: native WebKit permission button, stale permission rejection, Agent search UI")
+
+        let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
+        if let error = timeline.error { throw PerchError("Timeline fixture: \(error)") }
+        let ordered = timeline.messages.last!
+        precondition(ordered.agentBlocks?.map(\.kind) == ["thought", "text", "tool", "text", "thought", "tool", "text"])
+        precondition(ordered.agentTools?.map(\.status) == ["completed", "completed"])
+        precondition(ordered.agentTools?.first?.input?.contains("fixture.txt") == true)
+        precondition(ordered.agentBlocks?[1].end == "我先检查 👩🏽‍💻。\n\n".utf16.count)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .message-timeline')?.textContent.includes('最终回答。')")
+        try await AIChatPageSelfCheck.check(web, """
+            [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool,text'
+            """, "工具调用顺序未保留")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"]').scrollIntoView({block:'center'})")
+        try await fixture.click(".assistant:last-of-type [data-tool='read'] summary", web: web)
+        _ = try await web.callAsyncJavaScript(
+            "window.keptTool=document.querySelector('.assistant:last-of-type [data-tool=\"read\"]');return true",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        store.ai.drafts[uiOwner] = "保留草稿"
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('composer').value==='保留草稿'")
+        try await AIChatPageSelfCheck.check(web, "keptTool===document.querySelector('.assistant:last-of-type [data-tool=\"read\"]') && keptTool.open", "工具展开节点在重绘时丢失")
+        _ = try await web.callAsyncJavaScript("""
+            const answer=document.querySelector('.assistant:last-of-type .timeline-block:last-child');
+            const range=document.createRange();range.selectNodeContents(answer);getSelection().removeAllRanges();getSelection().addRange(range);
+            window.quoteTimeline=window.answerRootForSelection(getSelection());
+            return true;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AIChatPageSelfCheck.check(web, "quoteTimeline.classList.contains('message-timeline') && !!document.getElementById('quote-selection')", "时间线回答引用未使用完整回答范围")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('quote-selection').hidden")
+        try await fixture.click("#quote-selection", web: web)
+        try await AISelfCheck.wait { store.ai.draftQuotes[uiOwner]?.text == "最终回答。" }
+        try await AIChatPageSelfCheck.waitFor(web,
+            "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'")
+        try await AIChatPageSelfCheck.check(web, "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'", "工具与思考干扰了回答引用偏移")
+        print("PASS: interleaved thought/text/tool order, UTF-16 boundaries, late tool updates, native disclosure identity and quoted answer offsets")
+
         precondition(store.ai.send("permission fixture", tab: uiOwner, browser: nil, usePage: false))
         try await AISelfCheck.wait { store.ai.permissions[uiOwner] != nil }
         store.ai.stop(uiOwner)

@@ -82,7 +82,8 @@
   }
   window.answerRootForSelection = selection => {
     const element = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
-    return element?.closest('.markdown');
+    const answer=element?.closest('.markdown');
+    return answer?.closest('.message-timeline') || answer;
   };
   window.perchMarkdown = payload => {
     if (payload.quote) {
@@ -285,7 +286,9 @@
     if (!window.marked || !window.DOMPurify) {text(card.body,'Markdown 组件缺失，请重新安装应用。');return;}
     if (card.markdownText === value.text && card.sourcesKey === signature(value.searchSources || [])) return;
     const selection = window.answerSelection?.();
-    if (selection && card.body.contains(selection.anchorNode)) { card.pending = value; return; }
+    if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(card.body)) {
+      card.pending = value; card.pendingActive = active; return;
+    }
     const animate = active && card.body.isConnected && canReveal();
     const previous = animate ? card.body.textContent.trimEnd() : '';
     if (!animate) finishReveal(card.body);
@@ -327,8 +330,10 @@
     updateQuotedText();restore();
   }
   document.addEventListener('selectionchange',() => {
-    if (!window.answerSelection?.()) for (const card of cards.values()) if (card.pending) markdown(card,card.pending);
-    for (const card of cards.values()) if (card.pendingReasoning) reasoning(card,...card.pendingReasoning);
+    for (const card of cards.values()) for (const part of [card,...card.parts.values()]) {
+      if (!window.answerSelection?.() && part.pending) markdown(part,part.pending,part.pendingActive);
+      if (part.pendingReasoning) reasoning(part,...part.pendingReasoning);
+    }
   });
   function reasoning(card,value,active) {
     const selection=getSelection(), root=card.reasoningText;
@@ -357,10 +362,64 @@
     anchorDisclosure(searchTitle);
     anchorDisclosure(reasoningTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
-    const agent=node('div','agent-activity'), permission=node('div','agent-permission');
-    header.append(author,time,actions); root.append(header,refs,quote,evidence,reasoning,body,agent,permission,files,interactions);
-    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,body,agent,permission,files,interactions,time,revision:0};
+    const timeline=node('div','message-timeline'), agent=node('div','agent-activity'), permission=node('div','agent-permission');
+    header.append(author,time,actions); root.append(header,refs,quote,evidence,timeline,reasoning,agent,body,permission,files,interactions);
+    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
     cards.set(value.id,card); return card;
+  }
+  const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
+  function updateTool(details,tool) {
+    if(!details.firstChild) {
+      details.append(node('summary'),node('pre','plain-text'));
+      anchorDisclosure(details.firstChild);
+    }
+    details.dataset.tool=tool.id;
+    text(details.firstChild,`${toolLabels[tool.status]||tool.status} · ${tool.title}`);
+    details.classList.toggle('running',['pending','in_progress'].includes(tool.status));
+    text(details.lastChild,[tool.input&&'输入\n'+tool.input,tool.detail&&'结果\n'+tool.detail].filter(Boolean).join('\n\n'));
+    details.lastChild.hidden=!tool.input&&!tool.detail;
+  }
+  function updateTimeline(card,value,active) {
+    const retained=new Set();
+    for(const [index,block] of (value.agentBlocks||[]).entries()) {
+      retained.add(block.id);
+      let part=card.parts.get(block.id);
+      if(!part) {
+        const root=node(block.kind==='thought'||block.kind==='tool'?'details':'div','timeline-block');
+        root.dataset.block=block.kind;
+        part={root,revision:0};
+        if(block.kind==='text') {root.classList.add('markdown');part.body=root;}
+        if(block.kind==='tool') root.classList.add('agent-tool');
+        if(block.kind==='thought') {
+          const title=node('summary','','思考过程'), content=node('div','reasoning-text');
+          root.dataset.answerExclude='true';root.append(title,content);anchorDisclosure(title);
+          Object.assign(part,{reasoning:root,reasoningText:content});
+          root.open=active && index===value.agentBlocks.length-1 && !value.text;
+        }
+        if(block.kind==='tool'||block.kind==='plan')root.dataset.answerExclude='true';
+        card.parts.set(block.id,part);
+      }
+      if(card.timeline.children[index]!==part.root)card.timeline.insertBefore(part.root,card.timeline.children[index]||null);
+      const running=active && index===value.agentBlocks.length-1;
+      if(block.kind==='text') {
+        const start=Math.max(0,block.start), end=Math.min(value.text.length,block.end);
+        markdown(part,{...value,text:value.text.slice(start,end)},running||part.active);
+      } else if(block.kind==='thought') {
+        reasoning(part,(value.reasoning||'').slice(Math.max(0,block.start),block.end),running);
+      } else if(block.kind==='tool') {
+        const tool=(value.agentTools||[]).find(tool=>tool.id===block.toolID);
+        if(tool)updateTool(part.root,tool);
+      } else if(block.kind==='plan') {
+        preserve('signature',part.root,signature(value.agentPlan),()=>{
+          part.root.replaceChildren(...(value.agentPlan||[]).map(item=>
+            node('div','small muted',`${toolLabels[item.status]||item.status} · ${item.content}`)));
+        });
+      }
+      part.active=running;
+    }
+    for(const [id,part] of card.parts)if(!retained.has(id)) {
+      finishReveal(part.body||part.reasoningText||part.root);part.root.remove();card.parts.delete(id);
+    }
   }
   function updateMessage(value,index) {
     const card = cards.get(value.id) || makeMessage(value), active = state.busy && index === state.messages.length-1;
@@ -397,7 +456,10 @@
       if (!value.searchSources?.length) card.sources.append(node('span','muted','暂无搜索来源'));
       enhanceCitations(card.sources,value.searchSources || [],payload => send('markdown',{payload,id:value.id}));
     });
-    card.reasoning.hidden = value.role !== 'assistant' || (!value.reasoning && !active);
+    const timeline=Array.isArray(value.agentBlocks);
+    card.timeline.hidden=!timeline;
+    if(timeline)updateTimeline(card,value,active);
+    card.reasoning.hidden = timeline || value.role !== 'assistant' || (!value.reasoning && !active);
     if (!!value.text !== !!card.hasBody ||
         (!value.text && value.phase === '正在思考…' && (card.phase !== value.phase || !card.hasReasoning))) {
       card.reasoning.open = !value.text && value.phase === '正在思考…' && !!value.reasoning;
@@ -407,20 +469,20 @@
       card.reasoningTitle.replaceChildren(document.createTextNode(value.phase || '思考过程'));
       if (active) card.reasoningTitle.append(node('span','spinner'));
     });
-    reasoning(card,value.reasoning,active);
-    if (value.role === 'assistant' && value.text) markdown(card,value,active || card.active);
+    if(!timeline)reasoning(card,value.reasoning,active);
+    card.body.hidden=timeline;
+    if (!timeline && value.role === 'assistant' && value.text) markdown(card,value,active || card.active);
     else text(card.body,value.text || (value.role === 'assistant' && !active && !value.reasoning && !value.generatedFiles?.length && !value.clarification ? '已停止' : ''));
     card.active = active;
-    preserve('signature',card.agent,signature([value.agentTools,value.agentPlan,value.agentNotice,value.agentStopReason]),()=>{
+    preserve('signature',card.agent,signature([timeline,value.agentTools,value.agentPlan,value.agentNotice,value.agentStopReason]),()=>{
       const opened=new Set([...card.agent.querySelectorAll('details[open]')].map(d=>d.dataset.tool));
       card.agent.replaceChildren();
       if(value.agentNotice)card.agent.append(node('p','small muted',value.agentNotice));
-      const labels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
-      for(const item of value.agentPlan||[])card.agent.append(node('div','small',`${labels[item.status]||item.status} · ${item.content}`));
-      for(const tool of value.agentTools||[]){
-        const details=node('details'), summary=node('summary','',`${labels[tool.status]||tool.status} · ${tool.title}`);
+      for(const item of timeline?[]:value.agentPlan||[])card.agent.append(node('div','small',`${toolLabels[item.status]||item.status} · ${item.content}`));
+      for(const tool of timeline?[]:value.agentTools||[]){
+        const details=node('details');
         details.dataset.tool=tool.id;details.open=opened.has(tool.id);
-        details.append(summary);if(tool.detail)details.append(node('pre','plain-text',tool.detail));
+        updateTool(details,tool);
         card.agent.append(details);
       }
       if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));
@@ -897,7 +959,7 @@
   }
   for (const event of ['select','keyup','mouseup','scroll','focus']) composer.addEventListener(event,saveSelection);
   const updateQuotedText = () => window.updateQuotedText?.(
-    Array.from(cards,([id,card])=>({id,root:card.body})),state?.quote);
+    Array.from(cards,([id,card])=>({id,root:card.timeline.hidden?card.body:card.timeline})),state?.quote);
   window.perchSuspend = () => {finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
