@@ -127,6 +127,10 @@ final class AIHistoryRow: TabSelectionRow {
         subviews.compactMap { $0 as? AIHistoryCell }.forEach { $0.setHovered(value, animated: animated) }
     }
     override func drawBackground(in dirtyRect: NSRect) {
+        if !conversation {
+            NSColor(Style.sidebar).setFill()
+            bounds.fill()
+        }
         super.drawBackground(in: dirtyRect)
         if separatesAgents {
             NSColor.separatorColor.setFill()
@@ -244,7 +248,7 @@ struct AIHistoryList: NSViewRepresentable {
         table.headerView = nil; table.rowHeight = 40; table.intercellSpacing = .zero
         table.backgroundColor = NSColor(Style.sidebar); table.focusRingType = .none
         table.style = .plain
-        table.floatsGroupRows = false
+        table.floatsGroupRows = true
         table.allowsMultipleSelection = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = context.coordinator; table.delegate = context.coordinator
         table.activateRow = { [weak coordinator = context.coordinator] in coordinator?.activate($0) }

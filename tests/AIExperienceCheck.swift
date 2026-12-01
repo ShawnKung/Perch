@@ -21,7 +21,111 @@ private struct AIHistoryManagementProbe: View {
 }
 
 extension AISelfCheck {
+    static func historyFloatingHeadersUI() async throws {
+        let sessions = (0..<60).map { index -> AISession in
+            var session = AISession()
+            session.summaryTitle = "Sticky fixture \(index)"
+            session.origin = index < 30 ? .chat : .web
+            return session
+        }
+        var opened: UUID?
+        var created: AIHistoryGroup?
+        let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: nil,
+            open: { opened = $0 }, delete: { _ in }, fork: { _ in },
+            newChatInGroup: { created = $0 }))
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 360),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host; window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func find(_ view: NSView) -> AIHistoryTable? {
+            (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+        }
+        try await wait { window.isKeyWindow && find(host)?.numberOfRows == 123 }
+        let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+        func header(_ group: AIHistoryGroup) -> Int {
+            coordinator.rows.firstIndex { $0.session == nil && $0.origin == group }!
+        }
+        func displayedRect(_ row: Int) -> NSRect {
+            let view = table.rowView(atRow: row, makeIfNecessary: true)!
+            return view.convert(view.bounds, to: table)
+        }
+        func wheel(_ delta: Int32) {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                wheel1: delta, wheel2: 0, wheel3: 0)!
+            // Send only to the isolated native scroll view; never post desktop input.
+            table.enclosingScrollView!.scrollWheel(with: NSEvent(cgEvent: event)!)
+            table.layoutSubtreeIfNeeded()
+        }
+        func pinned(_ group: AIHistoryGroup) -> Bool {
+            let row = header(group), rect = displayedRect(row)
+            return table.rect(ofRow: row).minY < table.visibleRect.minY &&
+                abs(rect.minY - table.visibleRect.minY) < 1
+        }
+        wheel(-300)
+        try await wait { pinned(.chat) }
+        if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"],
+           let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let directory = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try bitmap.representation(using: .png, properties: [:])?.write(
+                to: directory.appendingPathComponent("history-floating.png"))
+        }
+        let chat = header(.chat), chatRect = displayedRect(chat)
+        let chatPoint = NSPoint(x: 80, y: chatRect.midY)
+        guard table.row(at: chatPoint) == chat else {
+            throw PerchError("Floating history header hit the covered conversation")
+        }
+        let row = table.rowView(atRow: chat, makeIfNecessary: true) as! AIHistoryRow
+        let cell = table.view(atColumn: 0, row: chat, makeIfNecessary: true) as! AIHistoryCell
+        row.setHovered(false, animated: false)
+        guard cell.archiveButton?.isHidden == true else { throw PerchError("Floating plus was visible without hover") }
+        let location = table.convert(chatPoint, to: nil)
+        row.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!)
+        try await wait { cell.archiveButton?.isHidden == false && cell.archiveButton?.alphaValue == 1 }
+        let button = cell.archiveButton!
+        let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        guard let contentParent = host.superview,
+              host.hitTest(contentParent.convert(buttonPoint, from: nil)) === button else {
+            throw PerchError("Floating group plus was blocked")
+        }
+        SelfTests.click(buttonPoint, in: window)
+        try await wait { created == .chat }
+        guard opened == nil && !coordinator.collapsed.contains(.chat) else {
+            throw PerchError("Floating group plus opened a conversation or collapsed its group")
+        }
+        // The current header remains pinned until scrolling into the next group.
+        let webTop = table.rect(ofRow: header(.web)).minY
+        wheel(-Int32(webTop - table.visibleRect.minY - chatRect.height - 2))
+        try await wait { table.visibleRect.minY > webTop - chatRect.height - 4 }
+        guard pinned(.chat), displayedRect(header(.web)).minY >= displayedRect(header(.chat)).maxY else {
+            throw PerchError("Current history header disappeared before reaching the next group")
+        }
+        wheel(-150)
+        try await wait { pinned(.web) }
+        let webRect = displayedRect(header(.web))
+        SelfTests.click(table.convert(NSPoint(x: 80, y: webRect.midY), to: nil), in: window)
+        try await wait {
+            coordinator.collapsed.contains(.web) &&
+                !coordinator.rows.contains { $0.origin == .web && $0.session != nil }
+        }
+        guard opened == nil, !coordinator.rows.contains(where: { $0.origin == .web && $0.session != nil }),
+              !pinned(.web) else {
+            throw PerchError("Collapsing a floating group left a pinned header or opened a covered row")
+        }
+        wheel(10000)
+        try await wait { table.visibleRect.minY < 1 }
+        guard abs(displayedRect(header(.chat)).minY - table.rect(ofRow: header(.chat)).minY) < 1 else {
+            throw PerchError("History header did not return to its normal position")
+        }
+        print("PASS: native floating history headers, next-group replacement, hover plus, actual collapse clicks and scroll restoration")
+    }
+
     static func historyDisclosureUI() async throws {
+        try await historyFloatingHeadersUI()
         for webCount in [1, 3, 20] {
             let sessions = (0..<(8 + webCount)).map { index -> AISession in
                 var session = AISession(id: UUID())
@@ -64,9 +168,12 @@ extension AISelfCheck {
                     throw PerchError("History disclosure missed the native table")
                 }
                 let location = table.convert(point, to: nil)
-                guard let content = window.contentView,
-                      content.hitTest(content.convert(location, from: nil))?.isDescendant(of: table) == true else {
-                    throw PerchError("History disclosure was blocked in the native window event path")
+                let hit = window.contentView.flatMap { content in
+                    content.superview.flatMap { content.hitTest($0.convert(location, from: nil)) }
+                }
+                guard hit === table || hit === headerView ||
+                      hit?.isDescendant(of: table) == true || hit?.isDescendant(of: headerView) == true else {
+                    throw PerchError("History disclosure was blocked in the native window event path: title=\(title), hit=\(String(describing: hit)), header=\(headerView.frame), point=\(location)")
                 }
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location,
