@@ -12,6 +12,7 @@ final class ACPConnection {
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     private var timers: [Int: Task<Void, Never>] = [:]
     private(set) var closed = false
+    var didClose: ((Error) -> Void)?
     var notification: ((String, [String: Any]) throws -> Void)?
     var request: ((Any, String, [String: Any]) throws -> Void)?
 
@@ -162,6 +163,8 @@ final class ACPConnection {
             }
         }
         for reader in readers.values { reader.cancel() }; readers.removeAll()
+        let callback = didClose; didClose = nil
+        callback?(error)
     }
 
     deinit {

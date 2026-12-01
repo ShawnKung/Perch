@@ -116,6 +116,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             result["agentPlan"] = encoded(message.agentPlan ?? [])
             result["agentNotice"] = message.agentNotice ?? ""
             result["agentStopReason"] = message.agentStopReason ?? ""
+            if let name = message.providerName, name.hasSuffix(" · Agent 默认") {
+                result["providerName"] = String(name.dropLast(" · Agent 默认".count))
+            }
             result["attachments"] = message.attachments.map { ["id": $0.id.uuidString, "name": $0.name, "image": $0.isImage] as [String: Any] }
             result["timestamp"] = message.timestamp?.formatted(date: .numeric, time: .standard) ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
@@ -167,6 +170,17 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
         state["agent"] = provider.agent != nil
+        state["agentOptions"] = encoded(ai.agentOptions(for: owner))
+        let connection = ai.agentState(for: owner)
+        state["agentConnection"] = connection.status
+        state["agentConnectionError"] = connection.error ?? ""
+        state["agentConfiguring"] = ai.isConfiguringAgent(for: owner)
+        state["newConversation"] = value.messages.isEmpty
+        if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
+            state["reasoningLevels"] = options.levels.map { ["value": $0, "name": AIReasoningOptions.label($0)] }
+            state["reasoningEffort"] = ai.reasoningEffort(for: owner) ?? ""
+            state["reasoningDefault"] = options.defaultLevel.map(AIReasoningOptions.label) ?? "自动"
+        }
         state["permission"] = encoded(ai.permissions[owner])
         state["archived"] = value.isArchived == true
         state["messages"] = messages
@@ -196,7 +210,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["sendWithCommand"] = store.settings.aiSendWithCommand
         state["revealDuration"] = store.settings.aiRevealDuration
         state["revealWidth"] = store.settings.aiRevealWidth
-        state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name, "models": $0.models] as [String: Any] }
+        state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
+            "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
         state["providerID"] = provider.id.uuidString
         state["model"] = ai.model(for: owner)
         state["searchEnabled"] = ai.searchEnabled(for: owner)
@@ -325,6 +340,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         guard web.window != nil else { return }
         switch action {
+        case "agentConfig":
+            ai.configureAgent(tab: owner, option: body["option"] as? String, value: body["value"] as? String)
         case "permission":
             if let id, let option = body["option"] as? String {
                 ai.answerPermission(option, permissionID: id, tab: owner)
@@ -386,6 +403,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
         case "model":
             if let id, let model = body["model"] as? String { ai.selectModel(model, provider: id, tab: owner) }
+        case "reasoning":
+            if let effort = body["value"] as? String { ai.selectReasoningEffort(effort, tab: owner) }
+        case "modelCapabilities": ai.refreshModelCapabilities(tab: owner)
         case "searchEnabled": ai.setSearchEnabled(!ai.searchEnabled(for: owner), tab: owner)
         case "searchSource":
             if let raw = body["source"] as? String, let source = AISearchChoice(rawValue: raw) { ai.setSearchSource(source, tab: owner) }

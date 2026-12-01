@@ -5,6 +5,7 @@ import Foundation
 struct AITurnInput {
     let configuration: AIConfiguration
     let model: String
+    var reasoningEffort: String? = nil
     let key: String
     let search: AISearchConfiguration?
     let searchKey: String?
@@ -97,6 +98,7 @@ final class AIModelRuntime {
         case .responses: body = ["model": model, "stream": true, "store": false, "instructions": systemText + pageState, "input": messages]
         case .anthropic: body = ["model": model, "stream": true, "max_tokens": 4096, "system": systemText + pageState, "messages": messages]
         }
+        configuration.reasoning(for: model)?.apply(input.reasoningEffort, to: &body, protocol: configuration.apiProtocol)
         var tools: [[String: Any]] = []
         if !input.pages.references.isEmpty { tools.append(AIPageToolStream.definition(protocol: configuration.apiProtocol)) }
         tools.append(AIGeneratedFile.definition(protocol: configuration.apiProtocol))

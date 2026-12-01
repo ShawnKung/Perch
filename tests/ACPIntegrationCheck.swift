@@ -27,7 +27,18 @@ enum ACPIntegrationCheck {
         }
         let config = configure(ai)
         let owner = UUID()
+        try await AISelfCheck.wait { ai.agentState(for: owner) == .ready }
+        precondition(ai.agentOptions(for: owner).count == 2 && ai.sessions.isEmpty && ai.conversations.isEmpty)
+        let preparedIDs = Set(try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("agent-sessions").path))
+        precondition(preparedIDs.count == 1)
+        // Saving a display name cannot relaunch discovery or create UI conversations.
+        var renamed = config; renamed.name = "Fixture Agent"
+        precondition(ai.saveAgent(renamed))
+        precondition(ai.agentState(for: owner) == .ready)
+        let renamedIDs = Set(try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("agent-sessions").path))
+        precondition(renamedIDs == preparedIDs)
         func send(_ controller: AIController, _ prompt: String, owner: UUID) async throws -> AISession {
+            try await AISelfCheck.wait { !controller.isConfiguringAgent(for: owner) }
             guard controller.send(prompt, tab: owner, browser: nil, usePage: false) else {
                 throw PerchError("ACP send rejected: \(controller.settingsError ?? "")")
             }
@@ -36,15 +47,30 @@ enum ACPIntegrationCheck {
         }
         let first = try await send(ai, "basic fixture", owner: owner)
         precondition(first.error == nil, first.error ?? "")
+        precondition(preparedIDs.contains(first.agentBinding!.sessionID))
         precondition(first.messages.last?.text == "Agent turn 1 verified")
         precondition(first.messages.last?.reasoning == "检查合成输入。")
         precondition(first.messages.last?.agentTools?.count == 1 && first.messages.last?.agentTools?.first?.status == "completed")
         precondition(first.messages.last?.agentPlan?.first?.content == "完成验证")
         let second = try await send(ai, "followup", owner: owner)
         precondition(second.messages.last?.text == "Agent turn 2 verified" && second.agentBinding == first.agentBinding)
+        ai.configureAgent(tab: owner, option: "model", value: "smart")
+        try await AISelfCheck.wait { !ai.isConfiguringAgent(for: owner) }
+        precondition(ai.agentOptions(for: owner).first?.currentValue == "smart")
+        defaults.set(owner.uuidString, forKey: "fullChatOwner")
         ai.shutdown()
         let restored = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { restored.shutdown() }
+        let startupOwner = UUID()
+        try await AISelfCheck.wait { restored.agentState(for: startupOwner) == .ready }
+        precondition(restored.sessions[startupOwner] == nil && restored.agentOptions(for: startupOwner).count == 2)
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: owner) }
+        precondition(restored.agentState(for: owner) == .ready)
+        precondition(restored.agentOptions(for: owner).first?.currentValue == "smart")
+        precondition(restored.agentOptions(for: startupOwner).first?.currentValue == "fast")
+        precondition(restored.sessions[owner]?.agentBinding == second.agentBinding)
+        precondition(restored.sessions[owner]?.messages.count == 4)
+        print("PASS: restored conversation reads its own configuration without a prompt, distinct from provider discovery")
         let continued = try await send(restored, "restored followup", owner: owner)
         precondition(continued.error == nil, continued.error ?? "")
         precondition(continued.messages.count == 6 && continued.messages.last?.text == "Agent turn 3 verified")
@@ -59,6 +85,45 @@ enum ACPIntegrationCheck {
         precondition(edited.messages.count == 2 && edited.messages.last?.text == "Agent turn 1 verified")
         precondition(edited.agentBinding != fork.agentBinding)
         print("PASS: ACP framing, isolated sessions, reasoning/tools/plan, load replay suppression, persistence, fork and edit")
+
+        let discoverySuite = "dev.perch.acp.discovery.\(UUID())"
+        let discoveryDefaults = UserDefaults(suiteName: discoverySuite)!
+        let discovery = AIController(defaults: discoveryDefaults)
+        defer { discovery.shutdown(); discoveryDefaults.removePersistentDomain(forName: discoverySuite) }
+        var background = configure(discovery, mode: "version")
+        let discoveryOwner = UUID()
+        try await AISelfCheck.wait { discovery.agentState(for: discoveryOwner).status == "failed" }
+        precondition(discovery.agentState(for: discoveryOwner).error?.contains("ACP v1") == true)
+        discovery.configureAgent(tab: discoveryOwner)
+        try await AISelfCheck.wait { discovery.agentState(for: discoveryOwner).status == "connecting" }
+        try await AISelfCheck.wait { discovery.agentState(for: discoveryOwner).status == "failed" }
+        background.agent?.arguments = [script, "--agent", "slow"]
+        precondition(discovery.saveAgent(background))
+        try await AISelfCheck.wait { discovery.agentState(for: discoveryOwner) == .connecting }
+        precondition(discovery.sessions.isEmpty && discovery.conversations.isEmpty)
+        try await AISelfCheck.wait { discovery.agentState(for: discoveryOwner) == .ready }
+        let otherOwner = UUID()
+        discovery.selectModel("", provider: background.id, tab: discoveryOwner)
+        discovery.selectModel("", provider: background.id, tab: otherOwner)
+        discovery.configureAgent(tab: discoveryOwner, option: "model", value: "smart")
+        discovery.configureAgent(tab: otherOwner, option: "model", value: "fast")
+        try await AISelfCheck.wait(timeout: 12) { discovery.configuringAgents.isEmpty }
+        precondition(discovery.sessions[discoveryOwner]?.agentBinding != discovery.sessions[otherOwner]?.agentBinding)
+        precondition(discovery.sessions[discoveryOwner]?.agentOptions.first?.currentValue == "smart")
+        precondition(discovery.sessions[otherOwner]?.agentOptions.first?.currentValue == "fast")
+        background.agent?.arguments = [script, "--agent", "disconnect"]
+        precondition(discovery.saveAgent(background))
+        let idleOwner = UUID()
+        try await AISelfCheck.wait { discovery.agentState(for: idleOwner) == .ready }
+        try await AISelfCheck.wait { discovery.agentState(for: idleOwner).status == "failed" }
+        background.agent?.arguments = [script, "--agent", "handshake-hang"]
+        precondition(discovery.saveAgent(background))
+        try await AISelfCheck.wait { discovery.agentState(for: idleOwner) == .connecting }
+        background.agent?.enabled = false
+        precondition(discovery.saveAgent(background))
+        precondition(discovery.agentState(for: idleOwner) == .idle && discovery.agentOptions(for: idleOwner).isEmpty)
+        discovery.shutdown()
+        print("PASS: automatic startup discovery, same-config reuse, failure/retry, distinct claims, EOF and disable cleanup")
 
         for prompt in ["EOF fixture", "error fixture", "badframe fixture"] {
             let failed = try await send(restored, prompt, owner: UUID())
@@ -126,7 +191,14 @@ enum ACPIntegrationCheck {
 
         let uiSuite = "dev.perch.acp.ui.\(UUID())", uiDefaults = UserDefaults(suiteName: uiSuite)!
         let store = Store(defaults: uiDefaults)
-        _ = configure(store.ai)
+        let uiAgent = configure(store.ai)
+        var otherAgent = configure(store.ai)
+        otherAgent.name = "Second fixture Agent"; precondition(store.ai.saveAgent(otherAgent))
+        var direct = AIConfiguration(provider: .custom, baseURL: pageURL + "/v1", model: "fixture")
+        direct.name = "Fixture direct"; direct.reasoningOptions = ["fixture": AIReasoningOptions(levels: ["low", "high"], defaultLevel: "high")]
+        direct.models = ["fixture", "alternate"]
+        precondition(store.ai.save(direct, key: "synthetic-key"))
+        store.ai.select(uiAgent.id)
         let panel = Panel(contentRect: NSRect(x: 120, y: 100, width: 1000, height: 760),
             styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false
@@ -139,6 +211,124 @@ enum ACPIntegrationCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
+        otherAgent.agent?.arguments = [script, "--agent", "handshake-hang"]
+        precondition(store.ai.saveAgent(otherAgent))
+        store.ai.selectModel("", provider: otherAgent.id, tab: uiOwner)
+        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web,
+            "!!document.querySelector('[data-agent-connection=\"connecting\"] .spinner')")
+        try await fixture.click("[data-model-pane='model']", web: web)
+        try await AIChatPageSelfCheck.check(web,
+            "!!document.querySelector('[data-agent-connection=\"connecting\"] .spinner') && !document.querySelector('[data-agent-connect]')",
+            "模型子菜单未投影后台连接状态")
+        otherAgent.agent?.arguments = [script, "--agent", "version"]
+        precondition(store.ai.saveAgent(otherAgent))
+        try await AIChatPageSelfCheck.waitFor(web,
+            "!!document.querySelector('[data-agent-connection=\"failed\"]')")
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const row=document.querySelector('[data-agent-connection="failed"]');
+              return row.classList.contains('error') && getComputedStyle(row).color==='rgb(183, 61, 54)' &&
+                row.textContent.includes('重试') && !document.getElementById('models').hidden;})()
+            """, "后台连接失败未在菜单原位标红")
+        try await fixture.click("[data-agent-connect]", web: web)
+        try await AISelfCheck.wait { store.ai.agentState(for: uiOwner).status == "failed" }
+        precondition(store.ai.sessions[uiOwner]?.agentBinding == nil && store.ai.sessions[uiOwner]?.messages.isEmpty == true)
+        otherAgent.agent?.arguments = [script, "--agent", "no-options"]
+        precondition(store.ai.saveAgent(otherAgent))
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('model-list').textContent.includes('此 Agent 未提供可切换的模型')")
+        otherAgent.agent?.arguments = [script, "--agent", "normal"]
+        precondition(store.ai.saveAgent(otherAgent))
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.querySelector('[data-agent-connection=\"ready\"]') && document.getElementById('model-button').textContent.includes('Fast')")
+        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
+        print("PASS: native menu projects background connecting spinner, red failure and retry without creating a chat")
+        store.ai.selectModel("", provider: uiAgent.id, tab: uiOwner)
+        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('models').getAnimations().every(animation=>animation.playState!=='running')")
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const toggle=document.getElementById('model-agent-switch'), header=document.getElementById('model-header');
+              const t=toggle.getBoundingClientRect(), h=header.getBoundingClientRect();
+              return !toggle.hidden && toggle.querySelectorAll('button').length===2 && Math.abs(t.right-h.right)<1 &&
+                document.getElementById('model-use-agent').getAttribute('aria-pressed')==='true' &&
+                !document.querySelector('[data-agent-provider]') &&
+                document.getElementById('model-title').textContent.includes('（当前）');})()
+            """, "执行器切换未收敛到弹窗右上角小开关")
+        let emptyID = store.ai.sessions[uiOwner]?.id
+        try await fixture.click("#model-use-chat", web: web)
+        try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == direct.id }
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('model-use-chat').getAttribute('aria-pressed')==='true' && !document.getElementById('models').hidden")
+        precondition(store.ai.sessions[uiOwner]?.id == emptyID)
+        try await fixture.click("#model-use-agent", web: web)
+        try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('model-use-agent').getAttribute('aria-pressed')==='true' && !document.getElementById('models').hidden")
+        precondition(store.ai.sessions[uiOwner]?.id == emptyID)
+        try await AIChatPageSelfCheck.check(web,
+            "document.getElementById('models').dataset.pane==='root' && document.activeElement.dataset.modelPane==='model'",
+            "左右二选开关未保留模型设置一级菜单")
+        try await fixture.click("[data-model-pane='model']", web: web)
+        try await AIChatPageSelfCheck.check(web, """
+            !!document.querySelector('[data-agent-provider]') &&
+                !document.getElementById('model-list').textContent.includes('Fixture direct')
+            """, "Agent 的模型子菜单混入了其他执行器")
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('[data-config-value=\"smart\"]')")
+        try await AIChatPageSelfCheck.check(web,
+            "document.querySelector('[data-agent-connection=\"ready\"]')?.textContent==='已连接' && !document.querySelector('[data-agent-connect]')",
+            "后台配置未自动显示或仍需手动连接")
+        precondition(store.ai.sessions[uiOwner]?.messages.isEmpty == true)
+        try await AIChatPageSelfCheck.check(web, "!document.body.textContent.includes('Agent 默认')", "虚假的 Agent 默认模型仍在显示")
+        try await fixture.click("[data-config-value='smart']", web: web)
+        try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('model-button').textContent.includes('Smart')")
+        precondition(store.ai.sessions[uiOwner]?.agentOptions.first?.currentValue == "smart")
+        let bindingBeforeChoice = store.ai.sessions[uiOwner]?.agentBinding
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await AIChatPageSelfCheck.check(web, "document.activeElement.dataset.modelPane==='model'", "Agent 选模型后未返回一级菜单对应行")
+        try await AIChatPageSelfCheck.check(web, """
+            document.querySelector('[data-model-pane="option:effort"]')?.textContent.includes('Default') &&
+                document.getElementById('model-search').hidden
+            """, "一级菜单没有显示 Agent 的推理等级")
+        try await fixture.click("[data-model-pane='model']", web: web)
+        try await fixture.click("[data-config-value='rejected']", web: web)
+        try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
+        precondition(store.ai.sessions[uiOwner]?.agentOptions.first?.currentValue == "smart")
+        precondition(store.ai.sessions[uiOwner]?.agentBinding == bindingBeforeChoice)
+        precondition(store.ai.sessions[uiOwner]?.error?.contains("synthetic secret") != true)
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const heading=document.querySelector('.model-group'), choice=document.querySelector('[data-config-value="smart"]');
+              const h=heading.getBoundingClientRect(), c=choice.getBoundingClientRect();
+              const left=e=>e.getBoundingClientRect().left+parseFloat(getComputedStyle(e).paddingLeft);
+              const label=document.getElementById('model-button').firstChild, button=document.getElementById('model-button');
+              const l=label.getBoundingClientRect(), b=button.getBoundingClientRect();
+              return left(choice)-left(heading)>=14 && Math.abs((l.top+l.bottom-b.top-b.bottom)/2)<1 && c.height>=38 &&
+                !document.getElementById('model-list').textContent.includes('会话配置') &&
+                ![...document.querySelectorAll('.model-group')].some(e=>e.textContent==='外部 Agent');})()
+            """, "模型分组层级、选项缩进或文字居中不符合要求")
+        try await fixture.click("#model-button", web: web)
+        try await fixture.click("#model-button", web: web)
+        try await fixture.click("[data-model-pane='option:effort']", web: web)
+        try await fixture.click("[data-config-value='high']", web: web)
+        try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden && document.getElementById('model-button').textContent.includes('High')")
+        precondition(store.ai.sessions[uiOwner]?.agentOptions.first(where: { $0.category == "thought_level" })?.currentValue == "high")
+        precondition(store.ai.sessions[uiOwner]?.agentBinding == bindingBeforeChoice)
+        try await fixture.click("[data-model-pane='option:effort']", web: web)
+        try await fixture.key(53, "\u{1b}")
+        try await AIChatPageSelfCheck.check(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden", "Escape 未从二级菜单返回")
+        try await fixture.key(53, "\u{1b}")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
+        try await AIChatPageSelfCheck.check(web, "document.getElementById('models').hidden && document.activeElement.id==='model-button'", "Escape 未关闭菜单并恢复焦点")
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const button=document.activeElement,style=getComputedStyle(button);
+              return button.matches(':focus-visible') && style.outlineStyle==='none' && style.boxShadow==='none' &&
+                ['Top','Right','Bottom','Left'].every(side=>style['border'+side+'Width']==='0px') &&
+                style.backgroundColor!=='rgba(0, 0, 0, 0)';})()
+            """, "模型按钮键盘聚焦仍有边框或丢失轻量焦点提示")
+        print("PASS: native two-level model/reasoning menus, real capability choices, same-session changes, rejection, keyboard return, indentation and centered picker")
         try await AIChatPageSelfCheck.type("permission fixture", fixture: fixture, web: web)
         try await fixture.click("#send", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('[data-permission-option=\"allow\"]')")
@@ -155,7 +345,7 @@ enum ACPIntegrationCheck {
         precondition(store.ai.permissions[uiOwner] == nil)
         store.ai.answerPermission("allow", permissionID: pending.id, tab: uiOwner)
         precondition(store.ai.sessions[uiOwner]?.requestID == nil)
-        print("PASS: native WebKit permission button, stale permission rejection, stop while authorizing, Agent search UI")
+        print("PASS: stop while authorizing")
 
         let browser = Browser(url: URL(string: pageURL)!, dataStore: .nonPersistent(), previewDefaults: uiDefaults)
         try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil }
@@ -175,8 +365,9 @@ enum ACPIntegrationCheck {
         catch is CancellationError {}
         print("PASS: MCP initialize/list/call, referenced HTML only, credential/origin rejection, navigation and turn revocation")
 
-        _ = configure(store.ai, mode: "no-http")
+        let snapshotConfig = configure(store.ai, mode: "no-http")
         let snapshotOwner = UUID()
+        store.ai.selectModel("", provider: snapshotConfig.id, tab: snapshotOwner)
         precondition(store.ai.send("snapshot fixture", tab: snapshotOwner, browser: browser, usePage: true))
         try await AISelfCheck.wait { store.ai.sessions[snapshotOwner]?.requestID == nil }
         precondition(store.ai.sessions[snapshotOwner]?.messages.last?.text == "Snapshot verified")

@@ -86,7 +86,7 @@ enum URLInput {
         precondition(parse("192.168.1.1")?.scheme == "http")
         precondition(parse("172.16.0.1")?.scheme == "http")
         precondition(parse("172.32.0.1")?.scheme == "https")
-        precondition(parse("8.8.8.8")?.scheme == "https")
+        precondition(parse("203.0.113.1")?.scheme == "https")
         precondition(parse("https://10.0.0.1:10000")?.scheme == "https")
         let tls = NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed)
         precondition(httpAlternative(for: "https://10.0.0.1:10000/a?q=b", error: tls)?.absoluteString ==

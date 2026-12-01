@@ -13,12 +13,14 @@ enum AISelfCheck {
         }
     }
     static func fileChecks(baseURL: String) async throws {
+        try await reasoningCapabilities(baseURL: baseURL)
         let suite = "dev.perch.files.selftest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-files-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        precondition(AIProvider.allCases.allSatisfy { $0.model.isEmpty } && AIConfiguration().models.isEmpty)
         var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/v1", model: "fixture")
         precondition(ai.save(config, key: "synthetic-key"))
         var example: AIGeneratedFile?
@@ -185,6 +187,51 @@ enum AISelfCheck {
         try await wait { window.attachedSheet == nil }
         precondition(!saveCalled)
         print("PASS: filename/content/count/total limits, byte-exact non-overwriting download, legacy decode, native file-card/source interaction and Save As cancellation")
+    }
+    static func reasoningCapabilities(baseURL: String) async throws {
+        let suite = "dev.perch.effort.selftest.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-effort-\(UUID())")
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { ai.shutdown() }
+        var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/reasoning", model: "fixture")
+        precondition(ai.save(config, key: "synthetic-key"))
+        let names = try await ai.models(for: config, key: "")
+        precondition(names == ["fixture", "alternate"])
+        let discovered = ai.providers.first(where: { $0.id == config.id })!.reasoningOptions
+        precondition(discovered["fixture"]?.levels == ["low", "high"] && discovered["alternate"] == nil)
+        config.baseURL = baseURL + "/v1"; config.models = names; config.reasoningOptions = discovered
+        for apiProtocol in AIProtocol.allCases {
+            config.apiProtocol = apiProtocol
+            precondition(ai.save(config))
+            let tab = UUID()
+            ai.selectModel("fixture", provider: config.id, tab: tab)
+            ai.selectReasoningEffort("high", tab: tab)
+            precondition(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
+            ai.selectReasoningEffort("low", tab: tab)
+            precondition(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
+            precondition(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
+            ai.selectReasoningEffort("invalid", tab: tab)
+            precondition(ai.reasoningEffort(for: tab) == "low")
+            ai.selectReasoningEffort("high", tab: tab)
+            try await wait { ai.sessions[tab]?.requestID == nil && (ai.queuedMessages[tab] ?? []).isEmpty }
+            precondition(ai.sessions[tab]?.error == nil && ai.sessions[tab]?.messages.last?.text == "Effort verified")
+            let restored = AIController(defaults: defaults, conversationDirectory: directory)
+            precondition(restored.reasoningEffort(for: tab) == "high")
+            let fork = ai.forkConversation(ai.sessions[tab]!.id)!
+            precondition(ai.conversations[fork]?.reasoningEffort == "high")
+            let newTab = UUID()
+            precondition(restored.reasoningEffort(for: newTab) == "high")
+            restored.shutdown()
+            ai.selectReasoningEffort("", tab: tab)
+            precondition(ai.send("Effort automatic fixture", tab: tab, browser: nil, usePage: false))
+            try await wait { ai.sessions[tab]?.requestID == nil }
+            precondition(ai.sessions[tab]?.error == nil)
+            ai.selectModel("alternate", provider: config.id, tab: tab)
+            ai.selectReasoningEffort("high", tab: tab)
+            precondition(ai.reasoningEffort(for: tab) == nil)
+        }
+        print("PASS: model metadata/extended catalog, supported effort discovery, three protocol request fields, queued effort snapshot, persistence, fork, automatic and unsupported rejection")
     }
     static func activityChecks() async throws {
         var message = AIMessage(role: "assistant", text: "")
@@ -414,8 +461,8 @@ enum AISelfCheck {
         }
         let (query, count) = try AISearchResult.arguments("{\"query\":\"fixture\",\"count\":3}")
         precondition(query == "fixture" && count == 3)
-        let (aliasQuery, aliasCount) = try AISearchResult.arguments("{\"query\":\"DeepSeek 最新 模型 官网\",\"num\":6}")
-        precondition(aliasQuery == "DeepSeek 最新 模型 官网" && aliasCount == 6)
+        let (aliasQuery, aliasCount) = try AISearchResult.arguments("{\"query\":\"合成供应商 最新 模型 官网\",\"num\":6}")
+        precondition(aliasQuery == "合成供应商 最新 模型 官网" && aliasCount == 6)
         let (_, matchingCount) = try AISearchResult.arguments("{\"query\":\"fixture\",\"count\":3,\"num\":3}")
         precondition(matchingCount == 3)
         do {
@@ -1534,6 +1581,32 @@ enum AISelfCheck {
         let differentPage = URL(string: "https://fixture.invalid/chat/current")!
         let legacy = AISession(messages: [AIMessage(role: "user", text: "Legacy")], webPageURLs: [historyPage])
         let second = AISession(messages: [AIMessage(role: "user", text: "Second")])
+        var copied = legacy
+        copied.id = UUID(); copied.updated = legacy.updated.addingTimeInterval(1); copied.providerID = UUID()
+        var forked = copied
+        forked.id = UUID(); forked.messages[0].id = UUID()
+        let copyOwner = UUID(), untouchedOwner = UUID()
+        let damaged = AIConversationArchive(conversations: [legacy.id: legacy, copied.id: copied, forked.id: forked],
+            tabs: [copyOwner: copied.id, untouchedOwner: forked.id])
+        let repaired = try damaged.repairingModelSwitchCopies()
+        precondition(repaired.removed == 1 && repaired.archive.conversations.count == 2)
+        precondition(repaired.archive.tabs[copyOwner] == legacy.id && repaired.archive.tabs[untouchedOwner] == forked.id)
+        let repeatedRepair = try repaired.archive.repairingModelSwitchCopies()
+        precondition(repeatedRepair.removed == 0)
+        let repairDirectory = directory.appendingPathComponent("copy-repair")
+        try FileManager.default.createDirectory(at: repairDirectory, withIntermediateDirectories: true)
+        let originalData = try JSONEncoder().encode(damaged)
+        try originalData.write(to: repairDirectory.appendingPathComponent("conversations.json"))
+        let repairController = AIController(defaults: defaults, conversationDirectory: repairDirectory)
+        precondition(repairController.storageError == nil && repairController.conversations.count == 2)
+        precondition(repairController.sessions[copyOwner]?.id == legacy.id && repairController.sessions[untouchedOwner]?.id == forked.id)
+        let backups = try FileManager.default.contentsOfDirectory(at: repairDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("conversations-before-copy-repair-") }
+        precondition(backups.count == 1)
+        let backupData = try Data(contentsOf: backups[0])
+        precondition(backupData == originalData)
+        repairController.shutdown()
+        print("PASS: executor-switch copies merge once, redirect owners, preserve real forks and back up byte-exact original archive")
         let owner = UUID(), otherOwner = UUID(), legacyAlias = UUID()
         let file = directory.appendingPathComponent("conversations.json")
         try JSONEncoder().encode(AIConversationArchive(conversations: [legacy.id: legacy, second.id: second],
@@ -2443,9 +2516,12 @@ enum AISelfCheck {
         pickerConfiguration.models = ["fixture", "alternate"]
         precondition(store.ai.save(pickerConfiguration))
         try await fixture.click("#model-button", web: fullInput)
+        try await fixture.click("[data-model-pane='model']", web: fullInput)
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.querySelectorAll('#model-list button').length===2")
         try await fixture.click("#model-list button:last-child", web: fullInput)
         try await wait { store.ai.model(for: newOwner) == "alternate" }
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await fixture.click("#model-button", web: fullInput)
         store.openChat(owner: editOwner)
         try await wait {
             table.selectedRowIndexes.compactMap { table.conversationIDs[$0] } == [store.ai.sessions[editOwner]!.id]

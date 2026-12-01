@@ -13,8 +13,111 @@ final class ACPRuntime {
     private var permission: (rpcID: Any, value: AIAgentPermission)?
     private var cancellation: Task<Void, Never>?
     private var httpTools = false
+    private(set) var options: [ACPConfigOption] = []
+    var optionsChanged: (([ACPConfigOption]) -> Void)?
+    private var providerName = ""
+    private(set) var connectionState: ACPConnectionState = .idle {
+        didSet { stateChanged?() }
+    }
+    var stateChanged: (() -> Void)?
 
     init(_ configuration: ACPConfiguration) { self.configuration = configuration }
+
+    func connect(providerID: UUID, binding: ACPSessionBinding?) async throws -> ACPSessionBinding {
+        connectionState = .connecting
+        do {
+            let result = try await establish(providerID: providerID, binding: binding)
+            connectionState = .ready
+            return result
+        } catch {
+            close()
+            if !Task.isCancelled {
+                connectionState = .failed((error as? PerchError)?.message ?? "无法连接 Agent，请检查登录状态和启动配置。")
+            }
+            throw error
+        }
+    }
+
+    private func establish(providerID: UUID, binding: ACPSessionBinding?) async throws -> ACPSessionBinding {
+        if let binding {
+            guard binding.providerID == providerID, binding.configuration == configuration else {
+                throw PerchError("Agent 启动配置已变化，请分叉对话后继续，原会话仍保留。")
+            }
+        }
+        if connection?.closed != false {
+            connection = try ACPConnection(configuration)
+            guard let connection else { throw PerchError("无法启动 Agent。") }
+            connection.didClose = { [weak self] error in
+                self?.connectionState = .failed((error as? PerchError)?.message ?? "Agent 连接已关闭。")
+            }
+            connection.notification = { [weak self] method, params in try self?.notification(method, params) }
+            connection.request = { [weak self] id, method, params in try self?.request(id, method, params) }
+            let result = try await connection.call("initialize", [
+                "protocolVersion": 1, "clientInfo": ["name": "Perch", "version": "1"],
+                "clientCapabilities": [:] as [String: Any]
+            ])
+            guard result["protocolVersion"] as? Int == 1 else {
+                throw PerchError("此 Agent 不支持 ACP v1，请使用兼容的 ACP Agent。")
+            }
+            let capabilities = result["agentCapabilities"] as? [String: Any] ?? [:]
+            promptCapabilities = capabilities["promptCapabilities"] as? [String: Any] ?? [:]
+            httpTools = (capabilities["mcpCapabilities"] as? [String: Any])?["http"] as? Bool == true
+            var servers: [[String: Any]] = []
+            if httpTools { servers = [try await browser.start()] }
+            var params: [String: Any] = ["cwd": configuration.directory, "mcpServers": servers]
+            let method: String
+            if let binding {
+                params["sessionId"] = binding.sessionID
+                sessionID = binding.sessionID
+                if (capabilities["sessionCapabilities"] as? [String: Any])?["resume"] is [String: Any] {
+                    method = "session/resume"
+                } else if capabilities["loadSession"] as? Bool == true {
+                    method = "session/load"
+                } else {
+                    throw PerchError("此 Agent 不支持恢复会话，请分叉为新对话后继续。")
+                }
+            } else { sessionID = nil; method = "session/new" }
+            // Load may replay history; only a prompt owns display events.
+            let previousEmit = emit
+            emit = nil
+            defer { emit = previousEmit }
+            let session = try await connection.call(method, params)
+            if method == "session/new" {
+                guard let id = session["sessionId"] as? String, !id.isEmpty, id.utf8.count <= 4096 else {
+                    throw PerchError("Agent 未返回有效的会话 ID。")
+                }
+                sessionID = id
+            }
+            try updateOptions(session["configOptions"])
+        }
+        try Task.checkCancellation()
+        guard let sessionID else { throw PerchError("Agent 会话未准备就绪。") }
+        return ACPSessionBinding(providerID: providerID, configuration: configuration, sessionID: sessionID,
+                                 copiedHistoryPending: binding?.copiedHistoryPending ?? (binding == nil))
+    }
+
+    func setOption(_ id: String, value: String) async throws {
+        guard !active, let connection, !connection.closed, let sessionID,
+              options.contains(where: { $0.id == id && $0.options.contains(where: { $0.value == value }) }) else {
+            throw PerchError("Agent 配置不可用，请重新连接后选择。")
+        }
+        let result = try await connection.call("session/set_config_option", [
+            "sessionId": sessionID, "configId": id, "value": value
+        ])
+        guard result["configOptions"] != nil else { throw PerchError("Agent 未返回更新后的配置。") }
+        try updateOptions(result["configOptions"])
+    }
+
+    private func updateOptions(_ value: Any?) throws {
+        options = try ACPConfigOption.parse(value)
+        if active { updateProviderLabel() }
+        optionsChanged?(options)
+    }
+
+    private func updateProviderLabel() {
+        let label = options.first(where: { $0.category == "model" })?.selectedLabel
+        assistant.providerName = label.map { "\(providerName) · \($0)" } ?? providerName
+    }
 
     func run(_ input: AITurnInput, binding: ACPSessionBinding?, emit: @escaping (AIExecutionEvent) -> Void) async throws {
         guard !active else { throw PerchError("Agent 仍在停止上一轮，请稍后重试。") }
@@ -28,58 +131,16 @@ final class ACPRuntime {
         }
         do {
         try await withTaskCancellationHandler {
-            if connection?.closed != false {
-                connection = try ACPConnection(configuration)
-                guard let connection else { throw PerchError("无法启动 Agent。") }
-                connection.notification = { [weak self] method, params in try self?.notification(method, params) }
-                connection.request = { [weak self] id, method, params in try self?.request(id, method, params) }
-                let result = try await connection.call("initialize", [
-                    "protocolVersion": 1, "clientInfo": ["name": "Perch", "version": "1"],
-                    "clientCapabilities": [:] as [String: Any]
-                ])
-                guard result["protocolVersion"] as? Int == 1 else {
-                    throw PerchError("此 Agent 不支持 ACP v1，请使用兼容的 ACP Agent。")
-                }
-                let capabilities = result["agentCapabilities"] as? [String: Any] ?? [:]
-                promptCapabilities = capabilities["promptCapabilities"] as? [String: Any] ?? [:]
-                httpTools = (capabilities["mcpCapabilities"] as? [String: Any])?["http"] as? Bool == true
-                var servers: [[String: Any]] = []
-                if httpTools { servers = [try await browser.start()] }
-                var params: [String: Any] = ["cwd": configuration.directory, "mcpServers": servers]
-                let method: String
-                if let binding {
-                    guard binding.providerID == input.configuration.id, binding.configuration == configuration else {
-                        throw PerchError("Agent 启动配置已变化，请分叉对话后继续，原会话仍保留。")
-                    }
-                    params["sessionId"] = binding.sessionID
-                    sessionID = binding.sessionID
-                    if (capabilities["sessionCapabilities"] as? [String: Any])?["resume"] is [String: Any] {
-                        method = "session/resume"
-                    } else if capabilities["loadSession"] as? Bool == true {
-                        method = "session/load"
-                    } else {
-                        throw PerchError("此 Agent 不支持恢复会话，请分叉为新对话后继续。")
-                    }
-                } else { sessionID = nil; method = "session/new" }
-                // Ignore history replay during load; the local display is already restored.
-                self.emit = nil
-                let session = try await connection.call(method, params)
-                self.emit = emit
-                if method == "session/new" {
-                    guard let id = session["sessionId"] as? String, !id.isEmpty, id.utf8.count <= 4096 else {
-                        throw PerchError("Agent 未返回有效的会话 ID。")
-                    }
-                    sessionID = id
-                }
-            }
+            let sessionBinding = try await connect(providerID: input.configuration.id, binding: binding)
+            updateProviderLabel()
             try Task.checkCancellation()
             guard let connection, let sessionID else { throw PerchError("Agent 会话未准备就绪。") }
-            emit(.binding(ACPSessionBinding(providerID: input.configuration.id, configuration: configuration, sessionID: sessionID)))
+            emit(.message(assistant, .waiting))
             browser.pages = input.pages
             var prompt: [[String: Any]] = []
             // A new external session receives explicitly labelled visible history, not
             // fabricated tool messages or a false claim to continue native Agent state.
-            if binding == nil && !input.history.isEmpty {
+            if (binding == nil || binding?.copiedHistoryPending == true) && !input.history.isEmpty {
                 let history = input.history.map { "\($0.role):\n\($0.sentContent ?? $0.text)" }.joined(separator: "\n\n")
                 guard history.utf8.count <= 240000 else { throw PerchError("参考历史过长，请从较早的消息分叉或新建对话。") }
                 prompt.append(["type": "text", "text": "以下是从另一执行上下文复制的可见历史，仅供参考，不包含原始工具状态：\n<conversation_reference>\n\(history)\n</conversation_reference>"])
@@ -96,6 +157,9 @@ final class ACPRuntime {
                     emit(.message(assistant, .waiting))
                 }
             }
+            var promptedBinding = sessionBinding
+            promptedBinding.copiedHistoryPending = false
+            emit(.binding(promptedBinding))
             let result = try await connection.call("session/prompt", ["sessionId": sessionID, "prompt": prompt], timeout: nil)
             try Task.checkCancellation()
             guard let reason = result["stopReason"] as? String,
@@ -113,6 +177,9 @@ final class ACPRuntime {
         }
         } catch {
             close()
+            if !Task.isCancelled {
+                connectionState = .failed((error as? PerchError)?.message ?? "Agent 请求失败，请检查登录状态和启动配置。")
+            }
             throw error
         }
     }
@@ -131,10 +198,15 @@ final class ACPRuntime {
     private func notification(_ method: String, _ params: [String: Any]) throws {
         guard method == "session/update" else { return }
         guard params["sessionId"] as? String == sessionID else { return }
-        guard active, let emit else { return }
         guard let update = params["update"] as? [String: Any], let kind = update["sessionUpdate"] as? String else {
             throw PerchError("Agent 会话事件无效。")
         }
+        if kind == "config_option_update" {
+            try updateOptions(update["configOptions"])
+            if active { emit?(.message(assistant, nil)) }
+            return
+        }
+        guard active, let emit else { return }
         switch kind {
         case "agent_message_chunk", "agent_thought_chunk":
             guard let content = update["content"] as? [String: Any] else { throw PerchError("Agent 内容块无效。") }
@@ -252,7 +324,8 @@ final class ACPRuntime {
         }
     }
     func close() {
-        resolvePermission(nil); connection?.close(); connection = nil
+        resolvePermission(nil); connection?.didClose = nil; connection?.close(); connection = nil
         browser.close(); cancellation?.cancel(); cancellation = nil
+        connectionState = .idle
     }
 }

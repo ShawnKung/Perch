@@ -4,6 +4,7 @@
   const scroll = $('scroll'), messages = $('messages'), composer = $('composer');
   let state = null, revision = 0, composing = false, mention = null, mentionIndex = 0, focus = '';
   let droppingFiles = false;
+  let modelPane = 'root', pendingModelChoice = null, modelAnimation, paneAnimation, modelClosing=false;
   let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '', renderID = 0;
   let restoredLayout = '';
   const layoutSize = () => [scroll.clientWidth,scroll.clientHeight,messages.scrollHeight].join(':');
@@ -37,6 +38,7 @@
     photo:'M3 4h18v16H3ZM3 17l6-6 5 5 3-3 4 4M16 8h.01',
     document:'M14 3H5v18h14V8ZM14 3v5h5M8 12h8M8 16h8',
     right:'M4 12h16m-6-6 6 6-6 6',
+    chevron:'m9 5 7 7-7 7', check:'m5 12 4 4L19 6',
     bubble:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 11h.01M12 11h.01M17 11h.01',
     quoteBubble:'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h3v4H7v-1m7-3h3v4h-3v-1',
     removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z'
@@ -532,7 +534,7 @@
     if (!state) return;
     const hasContent = !!composer.value.trim() || !!state.files.length;
     $('send').hidden = state.archived || (state.busy && !hasContent);
-    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || composing;
+    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing;
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     const label = state.busy && !state.edit ? '加入发送队列' : '发送';
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘↩ 发送' : '↩ 发送 · ⇧↩ 换行' : label;
@@ -628,32 +630,215 @@
   $('send').onclick = () => {if (!$('send').disabled) {publish('send');composer.focus();}};
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['cancel-edit','cancelEdit'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
   $('search-source').onchange = () => send('searchSource',{source:$('search-source').value});
-  $('model-button').onclick = () => {$('models').hidden=!$('models').hidden;if (!$('models').hidden) {$('model-search').focus();renderModels();}};
+  const agentModel = () => state?.agent ? (state.agentOptions||[]).find(o=>o.category==='model') : null;
+  const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
+  const selectedOption = option => option?.options.find(o=>o.value===option.currentValue)?.name||'';
+  function closeModels(restoreFocus=false) {
+    if(!$('models').hidden&&!modelClosing)animateModels(false);
+    pendingModelChoice=null;
+    if(restoreFocus)$('model-button').focus();
+  }
+  function animateModels(open) {
+    const menu=$('models'), wasHidden=menu.hidden;
+    const initial=wasHidden||(open&&!modelAnimation);
+    const opacity=initial?'0':getComputedStyle(menu).opacity;
+    const transform=initial?'translateY(7px) scale(.98)':getComputedStyle(menu).transform;
+    modelAnimation?.cancel();modelClosing=!open;
+    $('model-button').setAttribute('aria-expanded',String(open));
+    if(reducedMotion.matches){menu.hidden=!open;modelClosing=false;return;}
+    menu.hidden=false;
+    const animation=menu.animate([{opacity,transform},{opacity:open?1:0,transform:open?'none':'translateY(7px) scale(.98)'}],
+      {duration:open?180:140,easing:'cubic-bezier(.2,.8,.2,1)',fill:'both'});
+    modelAnimation=animation;
+    animation.finished.then(()=>{
+      if(modelAnimation!==animation)return;
+      menu.hidden=!open;modelClosing=false;animation.cancel();modelAnimation=null;
+    }).catch(()=>{});
+  }
+  function showModelPane(pane) {
+    const previous=modelPane,height=$('models').getBoundingClientRect().height;
+    paneAnimation?.cancel();paneAnimation=null;
+    modelPane=pane;$('model-search').value='';renderModels();
+    if(!reducedMotion.matches&&previous!==pane) {
+      const nextHeight=$('models').getBoundingClientRect().height;
+      if(Math.abs(height-nextHeight)>.5) paneAnimation=$('models').animate([{height:height+'px'},{height:nextHeight+'px'}],{duration:200,easing:'ease-out'});
+      $('model-list').animate([{opacity:.25,transform:`translateX(${pane==='root'?-8:8}px)`},{opacity:1,transform:'none'}],
+        {duration:180,easing:'ease-out'});
+    }
+    const selected=$('model-list').querySelector('[aria-checked=true]:not(:disabled)');
+    const target=pane==='model'&&!$('model-search').hidden ? $('model-search') :
+      selected||$('model-list').querySelector('button:not(:disabled)')||$('model-back');
+    selected?.scrollIntoView({block:'nearest'});target.focus();
+  }
+  $('model-button').onclick = () => {
+    if(!$('models').hidden&&!modelClosing){closeModels();return;}
+    $('models').hidden=false;showModelPane('root');animateModels(true);send('modelCapabilities');
+  };
+  function returnToModelSettings() {
+    if($('models').hidden||modelClosing)return;
+    const pane=modelPane;showModelPane('root');
+    [...$('model-list').querySelectorAll('[data-model-pane]')].find(b=>b.dataset.modelPane===pane)?.focus();
+  }
+  $('model-back').onclick = returnToModelSettings;
+  let lastAgent = null, lastDirect = null, lastDirectModel = '';
+  function switchExecutor(provider) {
+    if(!provider||!state.newConversation||state.busy||state.agentConfiguring||provider.id===state.providerID)return;
+    pendingModelChoice=null;
+    const model=provider.id===lastDirect&&provider.models.includes(lastDirectModel)?lastDirectModel:provider.models[0];
+    send('model',{id:provider.id,model:provider.agent?'':model});
+    showModelPane('root');
+  }
+  $('model-use-chat').onclick = () => switchExecutor(state.providers.find(p=>p.id===lastDirect&&!p.agent&&p.models.length)||
+    state.providers.find(p=>!p.agent&&p.models.length));
+  $('model-use-agent').onclick = () => switchExecutor(state.providers.find(p=>p.id===lastAgent&&p.agent)||
+    state.providers.find(p=>p.agent));
+  function chooseAgentOption(option,value) {
+    pendingModelChoice={option,value,provider:state.providerID,owner:state.owner};
+    send('agentConfig',{option,value});
+  }
   $('model-search').oninput = renderModels;
   function renderModels() {
     if (!state) return;
+    if(pendingModelChoice && !state.agentConfiguring) {
+      const choice=pendingModelChoice, option=(state.agentOptions||[]).find(o=>o.id===choice.option);
+      if(choice.provider!==state.providerID||choice.owner!==state.owner||state.error)pendingModelChoice=null;
+      else if(option?.currentValue===choice.value){pendingModelChoice=null;returnToModelSettings();return;}
+    }
+    if(!['root','model','reasoning'].includes(modelPane)&&!(state.agentOptions||[]).some(o=>'option:'+o.id===modelPane))modelPane='root';
     const query = $('model-search').value.trim().toLocaleLowerCase();
-    preserve('signature',$('model-list'),signature([query,state.providers,state.providerID,state.model]),() => {
+    const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
+    $('models').dataset.pane=modelPane;
+    $('model-back').hidden=modelPane==='root';
+    $('model-title').hidden=modelPane!=='root';
+    text($('model-title'),(state.agent?state.provider:'Chat')+'（当前）');
+    if(state.agent)lastAgent=state.providerID;else {lastDirect=state.providerID;lastDirectModel=state.model;}
+    $('model-agent-switch').hidden=!state.newConversation||!state.providers.some(p=>p.agent);
+    for(const [id,agent] of [['model-use-chat',false],['model-use-agent',true]]) {
+      $(id).setAttribute('aria-pressed',String(!!state.agent===agent));
+      $(id).disabled=state.busy||state.agentConfiguring||!state.providers.some(p=>agent?p.agent:!p.agent&&p.models.length);
+    }
+    $('model-search').hidden=modelPane!=='model';
+    $('model-back').replaceChildren(icon('chevron'),node('span','',modelPane==='model'?'模型':modelPane==='reasoning'?'推理等级':optionLabel((state.agentOptions||[]).find(o=>'option:'+o.id===modelPane)||{})));
+    const focused=document.activeElement;
+    const focusedChoice=$('model-list').contains(focused) ? focused.dataset.configValue : undefined;
+    preserve('signature',$('model-list'),contentSignature,() => {
     $('model-list').replaceChildren();
-    for (const provider of state.providers) {
+    if(state.agent&&(modelPane==='root'||modelPane==='model')) {
+      const status=state.agentConnection||'idle';
+      const label=status==='connecting'?'正在连接…':status==='ready'?'已连接':status==='failed'?'连接失败 · 重试':'未连接';
+      const row=status==='failed'?button(label,()=>send('agentConfig'),'model-provider error'):
+        node('div','model-group small muted',label);
+      row.dataset.agentConnection=status;
+      if(status==='connecting') {const spinner=node('span','spinner');spinner.setAttribute('aria-hidden','true');row.append(spinner);}
+      if(status==='failed') {
+        row.dataset.agentConnect='true';row.disabled=state.busy||state.agentConfiguring||state.archived||!state.ready;
+        row.title=state.agentConnectionError||'';
+      }
+      row.setAttribute('role',status==='failed'?'button':'status');
+      $('model-list').append(row);
+      if(status==='failed'&&state.agentConnectionError)
+        $('model-list').append(node('div','model-group small error',state.agentConnectionError));
+    }
+    if(modelPane==='root') {
+      const row=(label,value,pane)=>{
+        const b=button('',()=>showModelPane(pane),'model-setting');
+        b.dataset.modelPane=pane;b.setAttribute('role','menuitem');b.setAttribute('aria-haspopup','menu');
+        b.append(node('span','',label),node('span','model-value truncate',value),icon('chevron'));
+        $('model-list').append(b);
+      };
+      row('模型',state.agent?(selectedOption(agentModel())||state.provider):(state.model||'选择模型'),'model');
+      if(!state.agent&&state.reasoningLevels?.length) {
+        const selected=state.reasoningLevels.find(o=>o.value===state.reasoningEffort);
+        row('推理等级',selected?.name||state.reasoningDefault||'自动','reasoning');
+      }
+      for(const option of (state.agentOptions||[]).filter(o=>o.category!=='model'&&o.options.length))
+        row(optionLabel(option),selectedOption(option),'option:'+option.id);
+      return;
+    }
+    const appendChoice=(name,selected,run)=>{
+      const b=button('',run);b.setAttribute('role','menuitemradio');
+      b.setAttribute('aria-selected',String(selected));b.setAttribute('aria-checked',String(selected));
+      b.append(node('span','truncate',name));if(selected)b.append(icon('check'));
+      $('model-list').append(b);return b;
+    };
+    if(modelPane==='reasoning') {
+      for(const choice of [{value:'',name:'自动'},...(state.reasoningLevels||[])]) {
+        const b=appendChoice(choice.name,choice.value===state.reasoningEffort,
+          ()=>{send('reasoning',{value:choice.value});returnToModelSettings();});
+        b.disabled=state.archived;b.dataset.reasoningValue=choice.value;
+      }
+      return;
+    }
+    if(state.agent) {
+      const options=modelPane==='model' ? [agentModel()].filter(Boolean) :
+        (state.agentOptions||[]).filter(o=>'option:'+o.id===modelPane);
+      let visibleChoices=0;
+      for(const option of options) {
+        let group=null;
+        for(const choice of option.options) {
+          if(query && !(option.name+' '+(choice.group||'')+' '+choice.name).toLocaleLowerCase().includes(query))continue;
+          if(choice.group && group!==choice.group) {
+            group=choice.group;$('model-list').append(node('div','model-group small muted',group));
+          }
+          const b=appendChoice(choice.name,choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
+          visibleChoices++;
+          b.disabled=state.busy||state.agentConfiguring||state.archived;
+          b.dataset.configOption=option.id;b.dataset.configValue=choice.value;
+        }
+      }
+      if(modelPane==='model'&&state.agentConnection==='ready'&&!visibleChoices)
+        $('model-list').append(node('div','model-group small muted',query?'没有匹配的模型':'此 Agent 未提供可切换的模型'));
+      if(modelPane==='model'&&state.newConversation) {
+        for(const provider of state.providers.filter(p=>p.agent&&p.id!==state.providerID)) {
+          const b=button(provider.name,()=>switchExecutor(provider),'model-provider');
+          b.dataset.agentProvider=provider.id;b.disabled=state.busy||state.agentConfiguring;
+          $('model-list').append(b);
+        }
+      }
+    }
+    if(modelPane!=='model')return;
+    for (const provider of state.providers.filter(p=>!p.agent&&!state.agent)) {
       const models = provider.models.filter(m => (provider.name+' '+m).toLocaleLowerCase().includes(query));
       if (!models.length) continue;
-      $('model-list').append(node('div','small muted',provider.name));
+      $('model-list').append(node('div','model-group small muted',provider.name));
       for (const model of models) {
-        const b = button(model,() => {send('model',{id:provider.id,model});$('models').hidden=true;composer.focus();});
-        b.setAttribute('aria-selected',String(provider.id === state.providerID && model === state.model)); $('model-list').append(b);
+        appendChoice(model,provider.id===state.providerID&&model===state.model,
+          ()=>{send('model',{id:provider.id,model});returnToModelSettings();});
       }
     }
     if (!$('model-list').children.length) $('model-list').append(node('div','detail muted',query ? '没有匹配的模型' : '请先在 AI 设置中添加模型。'));
     });
+    if(focusedChoice!==undefined&&!focused.isConnected) {
+      const choice=[...$('model-list').querySelectorAll('[data-config-value]')].find(b=>b.dataset.configValue===focusedChoice&&!b.disabled);
+      (choice||$('model-back')).focus();
+    }
+
   }
   document.addEventListener('mousedown',event => {
-    if (!$('models').contains(event.target) && !$('model-button').contains(event.target)) $('models').hidden=true;
+    if (!$('models').contains(event.target) && !$('model-button').contains(event.target)) closeModels();
     if (!$('references').contains(event.target) && !event.target.closest('#more-references')) hideReferences();
   });
   document.addEventListener('keydown',event => {
+    if(!$('models').hidden && (event.target===$('model-button')||$('models').contains(event.target))) {
+      if(event.key==='Escape'||event.key==='ArrowLeft') {
+        event.preventDefault();event.stopImmediatePropagation();
+        if(modelPane!=='root')$('model-back').click();else closeModels(true);return;
+      }
+      const items=[...$('model-list').querySelectorAll('button:not(:disabled)')];
+      if(event.key==='ArrowDown'||event.key==='ArrowUp'||event.key==='Home'||event.key==='End') {
+        if(event.target===$('model-search')&&(event.key==='Home'||event.key==='End'))return;
+        event.preventDefault();
+        const index=items.indexOf(document.activeElement), forward=event.key==='ArrowDown';
+        const target=event.key==='Home'?items[0]:event.key==='End'?items.at(-1):index<0?(forward?items[0]:items.at(-1)):
+          items[(index+(forward?1:-1)+items.length)%items.length];
+        target?.focus();target?.scrollIntoView({block:'nearest'});return;
+      }
+      if(event.key==='ArrowRight'&&document.activeElement?.dataset.modelPane){
+        event.preventDefault();document.activeElement.click();return;
+      }
+    }
     if (event.key === 'Escape' && (!$('models').hidden || !$('references').hidden)) {
-      $('models').hidden=true;hideReferences();composer.focus();
+      closeModels();hideReferences();composer.focus();
     }
   });
   function hideReferences() {
@@ -773,7 +958,20 @@
     preserve('signature',$('search-source'),signature(state.searchSources),() => {
       $('search-source').replaceChildren(...state.searchSources.map(source => {const o=node('option','',source.title);o.value=source.id;o.disabled=!source.enabled;return o;}));
     });
-    $('search-source').value=state.searchSource;text($('model-button'),(state.model || '选择模型')+' ⌃');$('model-button').title=state.provider+' · 选择模型';
+    $('search-source').value=state.searchSource;
+    const model=agentModel();
+    const current=model?.options.find(o=>o.value===model.currentValue);
+    const label=state.agent?(current?.name||state.provider):(state.model||'选择模型');
+    const effort=state.agent?(state.agentOptions||[]).find(o=>o.category==='thought_level'):null;
+    const effortLabel=state.agent?selectedOption(effort):
+      (state.reasoningLevels||[]).find(o=>o.value===state.reasoningEffort)?.name||'';
+    preserve('label',$('model-button'),signature([label,effortLabel]),()=> {
+      const chevron=node('span','model-chevron','⌃');chevron.setAttribute('aria-hidden','true');
+      $('model-button').replaceChildren(node('span','truncate',label),
+        ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]),chevron);
+    });
+    $('model-button').title=state.agent?
+      `${state.provider}${current?.group?' · '+current.group:''} · 模型与会话配置`:state.provider+' · 选择模型';
     draftItems();
     $('queue').hidden=!state.queue.length;$('resume-queue').hidden=state.busy || !!state.edit;
     text($('queue-label'),(state.paused ? '发送队列已暂停' : '等待发送')+` · ${state.queue.length} 条`);

@@ -37,6 +37,7 @@ final class AIController: ObservableObject {
         let sidebarURL: URL?
         let configuration: AIConfiguration
         let model: String
+        let reasoningEffort: String?
         let searchChoice: AISearchChoice
         let searchConfiguration: AISearchConfiguration?
     }
@@ -59,6 +60,18 @@ final class AIController: ObservableObject {
     private var damaged = false
     private let modelRuntime = AIModelRuntime()
     private var agents: [UUID: ACPRuntime] = [:]
+    @MainActor private final class PreparedAgent {
+        let runtime: ACPRuntime
+        var task: Task<ACPSessionBinding?, Never>?
+        init(_ configuration: ACPConfiguration) { runtime = ACPRuntime(configuration) }
+    }
+    private var preparedAgents: [UUID: PreparedAgent] = [:]
+    private var activeAgentOwners: Set<UUID> = []
+    @Published private var agentStateRevision = 0
+    private var agentConfigurationTasks: [UUID: Task<Void, Never>] = [:]
+    private var modelCapabilityTasks: [UUID: Task<Void, Never>] = [:]
+    private var discoveredCapabilityEndpoints: [UUID: String] = [:]
+    @Published private(set) var configuringAgents: Set<UUID> = []
     @Published private(set) var permissions: [UUID: AIAgentPermission] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var pendingSave: Task<Void, Never>?
@@ -101,7 +114,21 @@ final class AIController: ObservableObject {
             let file = directory.appendingPathComponent("conversations.json")
             if FileManager.default.fileExists(atPath: file.path) {
                 do {
-                    let archive = try JSONDecoder().decode(AIConversationArchive.self, from: Data(contentsOf: file))
+                    var archive = try JSONDecoder().decode(AIConversationArchive.self, from: Data(contentsOf: file))
+                    let repair = try archive.repairingModelSwitchCopies()
+                    if repair.removed > 0 {
+                        do {
+                            let backup = directory.appendingPathComponent("conversations-before-copy-repair-\(UUID()).json")
+                            try FileManager.default.copyItem(at: file, to: backup)
+                            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+                            let data = try JSONEncoder().encode(repair.archive)
+                            try data.write(to: file, options: .atomic)
+                            archive = repair.archive
+                            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                        } catch {
+                            storageError = "历史副本修复未能完成，原始记录备份或存档已保留。"
+                        }
+                    }
                     conversations = archive.conversations
                     for id in Array(conversations.keys) { conversations[id]?.finishActivity(searchStatus: "搜索已中断") }
                     for (tab, id) in archive.tabs { sessions[tab] = conversations[id] }
@@ -119,6 +146,8 @@ final class AIController: ObservableObject {
                 }
             }
         }
+        refreshAgents()
+        restoreAgentSession(defaults.string(forKey: "fullChatOwner").flatMap(UUID.init(uuidString:)) ?? Self.homeID)
     }
     var recentConversations: [AISession] {
         var records = conversations
@@ -223,10 +252,14 @@ final class AIController: ObservableObject {
     @discardableResult
     func resumeConversation(_ id: UUID, tab: UUID) -> UUID {
         // A view binds to the existing owner; it must never replace a live session with a snapshot.
-        if let owner = sessions.first(where: { $0.value.id == id })?.key { return owner }
+        if let owner = sessions.first(where: { $0.value.id == id })?.key {
+            restoreAgentSession(owner)
+            return owner
+        }
         guard let session = conversations[id] else { return tab }
         let owner = sessions[tab] == nil ? tab : UUID()
         sessions[owner] = session
+        restoreAgentSession(owner)
         scheduleConversationSave()
         return owner
     }
@@ -279,6 +312,7 @@ final class AIController: ObservableObject {
         keyedProviders = Set(backup.providers.filter { backup.credentials?.providers[$0.id.uuidString] != nil }.map(\.id))
         hasKey = keyedProviders.contains(configuration.id); searchHasKey = backup.credentials?.search != nil
         settingsError = nil; searchSettingsError = nil
+        refreshAgents()
         // Live requests retain their captured configuration; drafts and conversations stay intact.
     }
     private func refreshKey() {
@@ -316,29 +350,68 @@ final class AIController: ObservableObject {
     }
     func model(for tab: UUID) -> String {
         let value = provider(for: tab)
+        if value.agent != nil { return "" }
         let session = sessions[tab]
         let selected = session?.providerID == value.id ? session?.model :
             (session?.messages.isEmpty != false && newChatModel?.providerID == value.id ? newChatModel?.model : nil)
         return selected.flatMap { value.models.contains($0) ? $0 : nil } ?? value.model
     }
     func selectModel(_ model: String, provider id: UUID, tab: UUID) {
-        guard providers.contains(where: { $0.id == id && $0.models.contains(model) }) else { return }
+        guard !isConfiguringAgent(for: tab),
+              providers.contains(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
         let externalChange = provider(for: tab).id != id &&
             (provider(for: tab).agent != nil || providers.first(where: { $0.id == id })?.agent != nil)
         if externalChange, sessions[tab]?.messages.isEmpty == false {
-            guard sessions[tab]?.requestID == nil else { return }
-            let original = sessions[tab]!
-            conversations[original.id] = original
-            agents.removeValue(forKey: original.id)?.close()
-            sessions[tab]?.id = UUID()
+            return
+        }
+        if externalChange {
+            if let sessionID = sessions[tab]?.id { agents.removeValue(forKey: sessionID)?.close() }
             sessions[tab]?.agentBinding = nil
+            sessions[tab]?.agentOptions = []
         }
         if sessions[tab] == nil { sessions[tab] = AISession() }
         if sessions[tab]?.messages.isEmpty == true {
             newChatModel = AIModelSelection(providerID: id, model: model)
         }
         updateConversations([sessions[tab]!.id]) { session in
+            if session.providerID != id || session.model != model { session.reasoningEffort = nil }
             session.providerID = id; session.model = model
+        }
+    }
+    func reasoningEffort(for tab: UUID) -> String? {
+        let provider = provider(for: tab), model = model(for: tab)
+        guard provider.agent == nil, let options = provider.reasoning(for: model) else { return nil }
+        let saved = sessions[tab]?.reasoningEffort ??
+            (sessions[tab]?.messages.isEmpty != false && newChatModel?.providerID == provider.id && newChatModel?.model == model
+                ? newChatModel?.reasoningEffort : nil)
+        return saved.flatMap { options.levels.contains($0) ? $0 : nil }
+    }
+    func selectReasoningEffort(_ effort: String, tab: UUID) {
+        let provider = provider(for: tab), model = model(for: tab)
+        guard provider.agent == nil, sessions[tab]?.isArchived != true,
+              provider.reasoning(for: model) != nil,
+              effort.isEmpty || provider.reasoning(for: model)?.levels.contains(effort) == true else { return }
+        if sessions[tab] == nil { sessions[tab] = AISession() }
+        if sessions[tab]?.messages.isEmpty == true {
+            newChatModel = AIModelSelection(providerID: provider.id, model: model, reasoningEffort: effort.isEmpty ? nil : effort)
+        }
+        updateConversations([sessions[tab]!.id]) { session in
+            session.providerID = provider.id; session.model = model; session.reasoningEffort = effort.isEmpty ? nil : effort
+        }
+    }
+    func refreshModelCapabilities(tab: UUID) {
+        let value = provider(for: tab)
+        let endpoint = value.modelsURL?.absoluteString ?? ""
+        guard value.agent == nil, ready(for: tab), !endpoint.isEmpty,
+              modelCapabilityTasks[value.id] == nil,
+              discoveredCapabilityEndpoints[value.id] != endpoint else { return }
+        modelCapabilityTasks[value.id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.modelCapabilityTasks[value.id] = nil }
+            do {
+                _ = try await self.models(for: value, key: "")
+                self.discoveredCapabilityEndpoints[value.id] = endpoint
+            } catch { /* Model discovery is optional; saved models remain usable. */ }
         }
     }
     func newChatOwner(context: UUID, previous: UUID) -> UUID {
@@ -445,7 +518,7 @@ final class AIController: ObservableObject {
     }
     func addAgent() {
         guard !damaged else { return }
-        var value = AIConfiguration(provider: .custom, baseURL: "", model: "Agent 默认")
+        var value = AIConfiguration(provider: .custom, baseURL: "", model: "")
         value.name = "外部 Agent"; value.agent = ACPConfiguration()
         providers.append(value); configuration = value; hasKey = false
         do { try persist() } catch { settingsError = error.localizedDescription }
@@ -462,12 +535,142 @@ final class AIController: ObservableObject {
             providers[providers.firstIndex(where: { $0.id == value.id })!] = value
             if configuration.id == value.id { configuration = value }
             try persist(); settingsError = nil
+            refreshAgents()
             return true
         } catch { settingsError = error.localizedDescription; return false }
     }
     func answerPermission(_ optionID: String, permissionID: UUID, tab: UUID) {
         guard permissions[tab]?.id == permissionID, let session = sessions[tab], session.requestID != nil else { return }
         agents[session.id]?.choose(optionID, permissionID: permissionID)
+    }
+    private func agentRuntime(_ configuration: AIConfiguration, sessionID: UUID) -> ACPRuntime {
+        let agent = configuration.agent!
+        if agents[sessionID]?.configuration != agent {
+            agents.removeValue(forKey: sessionID)?.close()
+        }
+        let runtime = agents[sessionID] ?? ACPRuntime(agent)
+        agents[sessionID] = runtime
+        observeAgent(runtime, sessionID: sessionID)
+        return runtime
+    }
+    private func observeAgent(_ runtime: ACPRuntime, sessionID: UUID? = nil) {
+        runtime.stateChanged = { [weak self] in self?.agentStateRevision += 1 }
+        runtime.optionsChanged = { [weak self] options in
+            guard let self else { return }
+            self.agentStateRevision += 1
+            guard let sessionID else { return }
+            for owner in Array(self.sessions.keys) where self.sessions[owner]?.id == sessionID {
+                self.sessions[owner]?.agentOptions = options
+            }
+        }
+    }
+    private func refreshAgents() {
+        let enabled = providers.filter { $0.agent?.enabled == true }
+        for id in Array(preparedAgents.keys) where
+            !enabled.contains(where: { $0.id == id && $0.agent == preparedAgents[id]?.runtime.configuration }) {
+            let prepared = preparedAgents.removeValue(forKey: id)
+            prepared?.task?.cancel(); prepared?.runtime.close()
+        }
+        for provider in enabled where preparedAgents[provider.id] == nil { prepareAgent(provider) }
+        for owner in activeAgentOwners { restoreAgentSession(owner) }
+        agentStateRevision += 1
+    }
+    func restoreAgentSession(_ owner: UUID) {
+        activeAgentOwners.insert(owner)
+        guard let session = sessions[owner], let binding = session.agentBinding,
+              agents[session.id] == nil, session.requestID == nil, session.isArchived != true,
+              providers.contains(where: { $0.id == binding.providerID && $0.agent?.enabled == true }) else { return }
+        configureAgent(tab: owner)
+    }
+    private func prepareAgent(_ provider: AIConfiguration) {
+        guard let config = provider.agent, config.enabled else { return }
+        let prepared = PreparedAgent(config)
+        preparedAgents[provider.id] = prepared
+        observeAgent(prepared.runtime)
+        prepared.task = Task {
+            do { return try await prepared.runtime.connect(providerID: provider.id, binding: nil) }
+            catch { return nil }
+        }
+    }
+    func agentState(for owner: UUID) -> ACPConnectionState {
+        if isConfiguringAgent(for: owner) { return .connecting }
+        if let id = sessions[owner]?.id, let runtime = agents[id] { return runtime.connectionState }
+        // Provider discovery describes a new session, never a restored conversation.
+        if sessions[owner]?.agentBinding != nil { return .idle }
+        let provider = provider(for: owner)
+        guard provider.agent?.enabled == true else { return .idle }
+        return preparedAgents[provider.id]?.runtime.connectionState ?? .idle
+    }
+    func isConfiguringAgent(for owner: UUID) -> Bool {
+        configuringAgents.contains(owner) || sessions[owner].map { session in
+            configuringAgents.contains { sessions[$0]?.id == session.id }
+        } == true
+    }
+    func agentOptions(for owner: UUID) -> [ACPConfigOption] {
+        if let session = sessions[owner], session.agentBinding != nil || !session.agentOptions.isEmpty {
+            return session.agentOptions
+        }
+        return preparedAgents[provider(for: owner).id]?.runtime.options ?? []
+    }
+    private func connectedAgent(_ provider: AIConfiguration, sessionID: UUID,
+                                binding: ACPSessionBinding?) async throws -> ACPRuntime {
+        if agents[sessionID] == nil, binding == nil,
+           let prepared = preparedAgents[provider.id], prepared.runtime.configuration == provider.agent {
+            let connected = await prepared.task?.value
+            try Task.checkCancellation()
+            // Another conversation or a settings change may have claimed/replaced it while awaiting.
+            if let connected, prepared.runtime.connectionState == .ready,
+               agents[sessionID] == nil, preparedAgents[provider.id] === prepared {
+                preparedAgents.removeValue(forKey: provider.id)
+                agents[sessionID] = prepared.runtime
+                observeAgent(prepared.runtime, sessionID: sessionID)
+                for owner in Array(sessions.keys) where sessions[owner]?.id == sessionID {
+                    sessions[owner]?.agentBinding = connected
+                    sessions[owner]?.agentOptions = prepared.runtime.options
+                }
+                prepareAgent(provider)
+            }
+        }
+        return agentRuntime(provider, sessionID: sessionID)
+    }
+    func configureAgent(tab: UUID, option: String? = nil, value: String? = nil) {
+        let provider = provider(for: tab)
+        guard let agent = provider.agent, agent.enabled, sessions[tab]?.requestID == nil,
+              sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab) else { return }
+        if option == nil, value == nil, sessions[tab]?.agentBinding == nil {
+            if case .failed = preparedAgents[provider.id]?.runtime.connectionState {
+                preparedAgents.removeValue(forKey: provider.id)?.runtime.close()
+                prepareAgent(provider)
+            }
+            return
+        }
+        // The empty chat already displays this identity; connecting must not close its picker.
+        if sessions[tab] == nil { sessions[tab] = AISession(id: tab, providerID: provider.id, model: "") }
+        let sessionID = sessions[tab]!.id, binding = sessions[tab]?.agentBinding
+        configuringAgents.insert(tab)
+        sessions[tab]?.error = nil
+        agentConfigurationTasks[tab] = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.agentConfigurationTasks.removeValue(forKey: tab)
+                self.configuringAgents.remove(tab)
+            }
+            do {
+                let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding)
+                let connected = try await runtime.connect(providerID: provider.id, binding: self.sessions[tab]?.agentBinding)
+                try Task.checkCancellation()
+                guard self.sessions[tab]?.id == sessionID else { return }
+                self.sessions[tab]?.agentBinding = connected
+                self.sessions[tab]?.agentOptions = runtime.options
+                if let option, let value { try await runtime.setOption(option, value: value) }
+                try Task.checkCancellation()
+                self.saveConversations()
+            } catch {
+                if !Task.isCancelled, self.sessions[tab]?.id == sessionID {
+                    self.sessions[tab]?.error = (error as? PerchError)?.message ?? "无法读取 Agent 配置，请检查 Agent 登录状态。"
+                }
+            }
+        }
     }
     func deleteProvider(_ id: UUID) {
         guard let value = providers.first(where: { $0.id == id }) else { return }
@@ -479,6 +682,7 @@ final class AIController: ObservableObject {
             providers.removeAll { $0.id == id }
             if configuration.id == id { configuration = providers.first ?? AIConfiguration() }
             try persist(); refreshKey()
+            refreshAgents()
         } catch { settingsError = error.localizedDescription }
     }
     @discardableResult
@@ -518,8 +722,13 @@ final class AIController: ObservableObject {
     func resetConfiguration() {
         damaged = false; defaults.removeObject(forKey: "aiConfiguration"); defaults.removeObject(forKey: "aiProviders")
         configuration = AIConfiguration(); providers = []; settingsError = nil; refreshKey()
+        refreshAgents()
     }
     func stop(_ tab: UUID) {
+        if let task = agentConfigurationTasks.removeValue(forKey: tab) {
+            task.cancel()
+            if let id = sessions[tab]?.id { agents[id]?.close() }
+        }
         if let id = sessions[tab]?.id { agents[id]?.cancel() }
         permissions.removeValue(forKey: tab)
         tasks.removeValue(forKey: tab)?.cancel()
@@ -532,6 +741,11 @@ final class AIController: ObservableObject {
         saveConversations()
     }
     func shutdown() {
+        for prepared in preparedAgents.values { prepared.task?.cancel(); prepared.runtime.close() }
+        preparedAgents.removeAll()
+        for task in modelCapabilityTasks.values { task.cancel() }
+        modelCapabilityTasks.removeAll()
+        for owner in Array(agentConfigurationTasks.keys) { stop(owner) }
         for owner in Array(tasks.keys) { stop(owner) }
         for runtime in agents.values { runtime.close() }
         agents.removeAll(); permissions.removeAll()
@@ -571,6 +785,7 @@ final class AIController: ObservableObject {
                  sidebarURL: queued.sidebarURL,
                  configurationOverride: queuedConfiguration,
                  modelOverride: queued.model,
+                 reasoningOverride: queued.reasoningEffort ?? "",
                  searchOverride: queued.searchChoice, searchConfigurationOverride: queued.searchConfiguration,
                  fromQueue: true, quote: queued.quote) {
             queuedMessages[tab, default: []].insert(queued, at: 0)
@@ -746,39 +961,70 @@ final class AIController: ObservableObject {
               credential.utf8.count <= 16384, !credential.contains("\n"), !credential.contains("\r") else {
             throw PerchError("请先输入或导入此接口的 Key。")
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        value.apiProtocol.authorize(&request, key: credential)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (bytes, response) = try await network.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw PerchError("模型列表响应无效。") }
-        guard (200..<300).contains(http.statusCode) else { throw AIStream.failure(http.statusCode) }
-        var data = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count < 2 * 1024 * 1024 else { throw PerchError("模型列表过大，请手动填写模型名称。") }
-            data.append(byte)
+        func fetch(_ url: URL) async throws -> [[String: Any]] {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 30
+            value.apiProtocol.authorize(&request, key: credential)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (bytes, response) = try await network.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { throw PerchError("模型列表响应无效。") }
+            guard (200..<300).contains(http.statusCode) else { throw AIStream.failure(http.statusCode) }
+            var data = Data()
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                guard data.count < 2 * 1024 * 1024 else { throw PerchError("模型列表过大，请手动填写模型名称。") }
+                data.append(byte)
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = (json["data"] ?? json["models"]) as? [[String: Any]], items.count <= 2048 else {
+                throw PerchError("接口未返回标准模型列表，可手动填写模型名称。")
+            }
+            return items
         }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["data"] as? [[String: Any]], items.count <= 2048 else {
-            throw PerchError("接口未返回标准模型列表，可手动填写模型名称。")
-        }
+        let items = try await fetch(url)
         var seen = Set<String>()
         let models = items.compactMap { $0["id"] as? String }
             .filter { !$0.isEmpty && $0.utf8.count <= 1024 && !$0.contains(credential) && seen.insert($0).inserted }
         guard !models.isEmpty else { throw PerchError("接口没有返回可用模型，可手动填写模型名称。") }
+        var options: [String: AIReasoningOptions] = [:]
+        for item in items {
+            if let id = item["id"] as? String, models.contains(id), let found = AIReasoningOptions.discover(item) { options[id] = found }
+        }
+        let incomplete = items.contains { item in
+            let metadata = item["metadata"] as? [String: Any] ?? [:]
+            return metadata["default_reasoning_level"] as? String != nil && AIReasoningOptions.discover(item) == nil
+        }
+        // Some compatible gateways expose supported levels only in the extended catalog.
+        // Its failure must never prevent discovery from the standard model list.
+        if incomplete, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = [URLQueryItem(name: "client_version", value: "1")]
+            if let extendedURL = parts.url, let extended = try? await fetch(extendedURL) {
+                for item in extended {
+                    if let id = (item["slug"] ?? item["id"]) as? String, models.contains(id),
+                       let found = AIReasoningOptions.discover(item) { options[id] = found }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        if let index = providers.firstIndex(where: { $0.id == value.id && $0.baseURL == value.baseURL && $0.apiProtocol == value.apiProtocol }) {
+            providers[index].reasoningOptions = options
+            if configuration.id == value.id { configuration.reasoningOptions = options }
+            try persist()
+        }
         return models
     }
 
     @discardableResult
-    func send(_ question: String, tab: UUID, browser: Browser?, usePage: Bool, attachments: [AIAttachment] = [], pages: [Browser] = [], availablePages: [Browser] = [], availablePageProvider: (() -> [Browser])? = nil, origin: AIConversationOrigin = .chat, sidebarURL: URL? = nil, configurationOverride: AIConfiguration? = nil, modelOverride: String? = nil, searchOverride: AISearchChoice? = nil, searchConfigurationOverride: AISearchConfiguration? = nil, fromQueue: Bool = false, quote: AIQuote? = nil) -> Bool {
+    func send(_ question: String, tab: UUID, browser: Browser?, usePage: Bool, attachments: [AIAttachment] = [], pages: [Browser] = [], availablePages: [Browser] = [], availablePageProvider: (() -> [Browser])? = nil, origin: AIConversationOrigin = .chat, sidebarURL: URL? = nil, configurationOverride: AIConfiguration? = nil, modelOverride: String? = nil, reasoningOverride: String? = nil, searchOverride: AISearchChoice? = nil, searchConfigurationOverride: AISearchConfiguration? = nil, fromQueue: Bool = false, quote: AIQuote? = nil) -> Bool {
         var configuration = configurationOverride ?? provider(for: tab)
         let model = modelOverride ?? model(for: tab)
+        let effort = reasoningOverride ?? reasoningEffort(for: tab)
         let search = fromQueue ? searchConfigurationOverride : searchConfiguration
         let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
         if route == .native { configuration.apiProtocol = configuration.nativeSearch.effectiveProtocol(configuration.apiProtocol) }
-        guard sessions[tab]?.isArchived != true, !damaged, providers.contains(where: { $0.id == configuration.id }),
-              configuration.models.contains(model) else { return false }
+        guard sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab), !damaged,
+              providers.contains(where: { $0.id == configuration.id }),
+              configuration.agent != nil || configuration.models.contains(model) else { return false }
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty || !attachments.isEmpty, question.count <= 8000,
               quote?.valid != false,
@@ -824,6 +1070,7 @@ final class AIController: ObservableObject {
             queuedMessages[tab, default: []].append(QueuedMessage(sessionID: sessionID, question: question, quote: quote, attachments: attachments,
                 pages: referenced.map { ($0, $0.webView.url) }, availablePages: availablePageProvider ?? { availablePages },
                 origin: origin, sidebarURL: sidebarURL, configuration: configuration, model: model,
+                reasoningEffort: effort,
                 searchChoice: route, searchConfiguration: search))
             if tasks[tab] == nil && !pausedQueues.contains(tab) { sendNextQueuedMessage(tab) }
             return true
@@ -872,8 +1119,12 @@ final class AIController: ObservableObject {
             }
         }
         session.messages.append(AIMessage(role: "user", text: question, quote: quote, attachments: attachments, timestamp: Date()))
-        session.messages.append(AIMessage(role: "assistant", text: "", providerName: "\(configuration.name) · \(model)"))
-        session.requestID = requestID; session.phase = .waiting; session.error = nil; session.updated = Date(); sessions[tab] = session
+        let agentModel = session.agentOptions.first(where: { $0.category == "model" })?.selectedLabel
+        let label = configuration.agent == nil ? "\(configuration.name) · \(model)" :
+            agentModel.map { "\(configuration.name) · \($0)" } ?? configuration.name
+        session.messages.append(AIMessage(role: "assistant", text: "", providerName: label))
+        session.requestID = requestID; session.phase = .waiting; session.error = nil; session.updated = Date()
+        sessions[tab] = session
         saveConversations()
         tasks[tab] = Task { [weak self] in
             guard let self else { return }
@@ -935,7 +1186,7 @@ final class AIController: ObservableObject {
                     let reference = self.sessions[tab]!.pageReferences![id - 1]
                     return ["reference_id": id, "title": reference.title, "url": Self.pageURL(toolReferences[offset].1)?.absoluteString ?? ""]
                 }
-                let input = AITurnInput(configuration: configuration, model: model, key: key,
+                let input = AITurnInput(configuration: configuration, model: model, reasoningEffort: effort, key: key,
                     search: search, searchKey: searchKey, route: route, history: history,
                     content: content, attachments: attachments,
                     pages: AIBrowserAccess(references: toolReferences, referenceIDs: referenceIDs, available: available),
@@ -957,12 +1208,9 @@ final class AIController: ObservableObject {
                     self.scheduleConversationSave()
                 }
                 defer { input.pages.invalidate() }
-                if let agent = configuration.agent {
-                    if self.agents[sessionID]?.configuration != agent {
-                        self.agents.removeValue(forKey: sessionID)?.close()
-                    }
-                    let runtime = self.agents[sessionID] ?? ACPRuntime(agent)
-                    self.agents[sessionID] = runtime
+                if configuration.agent != nil {
+                    let runtime = try await self.connectedAgent(configuration, sessionID: sessionID,
+                        binding: self.sessions[tab]?.agentBinding)
                     try await runtime.run(input, binding: self.sessions[tab]?.agentBinding, emit: emit)
                 } else {
                     try await self.modelRuntime.run(input, emit: emit)

@@ -1,5 +1,22 @@
 import Foundation
 
+enum ACPConnectionState: Equatable {
+    case idle, connecting, ready, failed(String)
+
+    var status: String {
+        switch self {
+        case .idle: return "idle"
+        case .connecting: return "connecting"
+        case .ready: return "ready"
+        case .failed: return "failed"
+        }
+    }
+    var error: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
+}
+
 struct ACPConfiguration: Codable, Equatable {
     var executable = ""
     var arguments: [String] = []
@@ -27,6 +44,7 @@ struct ACPSessionBinding: Codable, Equatable {
     let providerID: UUID
     let configuration: ACPConfiguration
     let sessionID: String
+    var copiedHistoryPending: Bool? = nil
 }
 
 struct AIAgentTool: Codable, Identifiable {
@@ -34,6 +52,67 @@ struct AIAgentTool: Codable, Identifiable {
     var title: String
     var status: String
     var detail: String?
+    var input: String?
+}
+
+/// Display order references existing text and tool state, never duplicates history.
+struct AIAgentBlock: Codable, Identifiable {
+    var id = UUID()
+    let kind: String
+    var start: Int = 0
+    var end: Int = 0
+    var toolID: String?
+}
+
+struct ACPConfigOption: Codable, Equatable, Identifiable {
+    struct Choice: Codable, Equatable {
+        let value: String
+        let name: String
+        var group: String?
+    }
+    let id: String
+    let name: String
+    let category: String?
+    let currentValue: String
+    let options: [Choice]
+    var selected: Choice? { options.first { $0.value == currentValue } }
+    var selectedLabel: String? {
+        selected.map { choice in
+            choice.group.map { "\($0) · \(choice.name)" } ?? choice.name
+        }
+    }
+    static func parse(_ value: Any?) throws -> [ACPConfigOption] {
+        guard let value else { return [] }
+        guard let items = value as? [[String: Any]], items.count <= 64 else {
+            throw PerchError("Agent 配置选项无效。")
+        }
+        let result = try items.compactMap { item -> ACPConfigOption? in
+            guard item["type"] as? String == "select" else { return nil }
+            guard let id = item["id"] as? String, !id.isEmpty, id.utf8.count <= 4096,
+                  let name = item["name"] as? String, name.utf8.count <= 4096,
+                  let current = item["currentValue"] as? String, current.utf8.count <= 4096,
+                  let values = item["options"] as? [[String: Any]], values.count <= 1000 else {
+                throw PerchError("Agent 选择项无效。")
+            }
+            var choices: [Choice] = []
+            for entry in values {
+                let grouped = entry["options"] as? [[String: Any]]
+                for choice in grouped ?? [entry] {
+                    guard let value = choice["value"] as? String, value.utf8.count <= 4096,
+                          let name = choice["name"] as? String, name.utf8.count <= 4096,
+                          choices.count < 4000 else { throw PerchError("Agent 模型列表无效或过长。") }
+                    let group = grouped == nil ? nil : entry["name"] as? String
+                    guard (group?.utf8.count ?? 0) <= 4096 else { throw PerchError("Agent 分组名称过长。") }
+                    choices.append(Choice(value: value, name: name, group: group))
+                }
+            }
+            guard Set(choices.map(\.value)).count == choices.count else { throw PerchError("Agent 配置值重复。") }
+            return ACPConfigOption(id: id, name: name, category: item["category"] as? String,
+                                   currentValue: current, options: choices)
+        }
+        guard Set(result.map(\.id)).count == result.count else { throw PerchError("Agent 配置项重复。") }
+        return result
+    }
 }
 
 struct AIAgentPlanEntry: Codable {

@@ -58,6 +58,7 @@ struct AIMessage: Identifiable, Codable {
     var agentPlan: [AIAgentPlanEntry]?
     var agentNotice: String?
     var agentStopReason: String?
+    var agentBlocks: [AIAgentBlock]?
 }
 
 struct AIPageToolRound: Codable {
@@ -146,10 +147,13 @@ struct AISession: Codable, Identifiable {
     var searchEnabled: Bool?
     var providerID: UUID?
     var model: String?
+    var reasoningEffort: String?
     var agentBinding: ACPSessionBinding?
+    // Cached only for the live connection; the Agent owns persisted selections.
+    var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, agentBinding }
+    enum CodingKeys: String, CodingKey { case id, updated, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, messages[index].agentStopReason == nil,
@@ -218,6 +222,34 @@ struct AIConversationArchive: Codable {
 struct AIModelSelection: Codable {
     var providerID: UUID
     var model: String
+    var reasoningEffort: String?
+}
+
+extension AIConversationArchive {
+    // Changing an executor used to clone a conversation without generating new
+    // message identities. Legitimate forks generate fresh message IDs instead.
+    func repairingModelSwitchCopies() throws -> (archive: AIConversationArchive, removed: Int) {
+        var result = self, canonical: [String: [(UUID, Data)]] = [:], redirects: [UUID: UUID] = [:]
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        for session in conversations.values.sorted(by: {
+            $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated < $1.updated
+        }) where !session.messages.isEmpty {
+            let key = session.messages.map { $0.id.uuidString }.joined(separator: ",")
+            var identity = session
+            identity.id = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!; identity.updated = Date(timeIntervalSince1970: 0)
+            identity.providerID = nil; identity.model = nil; identity.reasoningEffort = nil
+            identity.agentBinding = nil; identity.readingPosition = nil
+            let data = try encoder.encode(identity)
+            if let previous = canonical[key]?.first(where: { $0.1 == data }) {
+                redirects[session.id] = previous.0
+            } else { canonical[key, default: []].append((session.id, data)) }
+        }
+        for id in redirects.keys { result.conversations.removeValue(forKey: id) }
+        for (owner, id) in tabs {
+            if let destination = redirects[id] { result.tabs[owner] = destination }
+        }
+        return (result, redirects.count)
+    }
 }
 
 struct AIChatDraft: Codable {

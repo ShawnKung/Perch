@@ -522,6 +522,7 @@ enum AIChatPageSelfCheck {
         print("PASS: native Tab focuses search picker; icon/highlight centers and native select hit area align")
         try await toolbarCursor(fixture: fixture, web: web)
         try await fixture.click("#model-button", web: web)
+        try await fixture.click("[data-model-pane='model']", web: web)
         try await fixture.key(48, "\t", flags: .shift)
         try await fixture.key(48, "\t")
         try await check(web, """
@@ -537,6 +538,9 @@ enum AIChatPageSelfCheck {
             }
         }
         try await fixture.click("#model-list button", web: web)
+        try await waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await fixture.click("#model-button", web: web)
+        try await waitFor(web, "document.getElementById('models').hidden")
         print("PASS: native keyboard focus keeps model search borderless and model selection works")
         _ = try await web.callAsyncJavaScript("""
             const scroll=document.getElementById('scroll'), body=document.querySelector('.assistant .markdown'),
@@ -702,9 +706,18 @@ enum AIChatPageSelfCheck {
         try await fixture.click("#search-enabled", web: web)
         try await AISelfCheck.wait { store.ai.searchEnabled(for: owner) == beforeSearch }
         try await fixture.click("#model-button", web: web)
+        try await check(web, """
+            document.getElementById('models').dataset.pane==='root' &&
+                document.querySelectorAll('#model-list .model-setting').length===1 &&
+                document.getElementById('model-search').hidden
+            """, "模型选择一级菜单不符合能力声明")
+        try await fixture.click("[data-model-pane='model']", web: web)
         try await check(web,"!document.getElementById('models').hidden && document.activeElement.id==='model-search'","模型搜索未获得焦点")
         try await fixture.click("#model-list button", web: web)
-        try await check(web,"document.getElementById('models').hidden","选择模型后弹层未关闭")
+        try await waitFor(web,"document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await check(web, "document.activeElement.dataset.modelPane==='model'", "选模型后没有返回一级菜单对应行")
+        try await fixture.click("#model-button", web: web)
+        try await waitFor(web,"document.getElementById('models').hidden")
         let retainedDraft = store.ai.drafts[owner]
         _ = try await web.callAsyncJavaScript("""
             window.webkit.messageHandlers.perchInternal.postMessage({action:'draft',owner:'wrong-owner',

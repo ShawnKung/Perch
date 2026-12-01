@@ -22,8 +22,24 @@ def agent():
     server = None
     turns = 0
     permission_prompt = None
-    saved = pathlib.Path("agent-sessions.json")
-    sessions = json.loads(saved.read_text()) if saved.exists() else {}
+    saved = pathlib.Path("agent-sessions")
+    saved.mkdir(exist_ok=True)
+    config_file = pathlib.Path("agent-config")
+    config_file.mkdir(exist_ok=True)
+    efforts = {}
+
+    def options():
+        if mode == "no-options":
+            return []
+        return [
+            {"id": "model", "name": "Model", "category": "model", "type": "select",
+             "currentValue": (config_file / current).read_text() if (config_file / current).exists() else "fast",
+             "options": [{"group": "fixture", "name": "Fixture provider", "options": [
+                 {"value": "fast", "name": "Fast"}, {"value": "smart", "name": "Smart"},
+                 {"value": "rejected", "name": "Unavailable"}]}]},
+            {"id": "effort", "name": "Reasoning", "category": "thought_level", "type": "select",
+             "currentValue": efforts.get(current, ""), "options": [{"value": "", "name": "Default"}, {"value": "high", "name": "High"}]},
+            {"id": "future", "type": "unsupported"}]
 
     def send(value):
         data = (json.dumps(dict(jsonrpc="2.0", **value), ensure_ascii=False) + "\n").encode()
@@ -58,6 +74,10 @@ def agent():
             assert request["params"]["clientCapabilities"] == {}
             if mode == "handshake-hang":
                 continue
+            if mode == "slow":
+                time.sleep(2)
+            if mode == "version":
+                time.sleep(0.15)
             answer(request, {"protocolVersion": 2 if mode == "version" else 1,
                              "agentCapabilities": {
                                  "loadSession": mode != "no-resume",
@@ -69,22 +89,36 @@ def agent():
             assert pathlib.Path(params["cwd"]).is_absolute()
             if method == "session/new":
                 current, turns = str(uuid.uuid4()), 0
-                sessions[current] = turns
             else:
                 current = params["sessionId"]
-                if current not in sessions:
+                if not (saved / current).exists():
                     send({"id": request["id"], "error": {"code": -32001, "message": "missing session"}})
                     continue
-                turns = sessions[current]
+                turns = int((saved / current).read_text())
                 if method == "session/load":
                     text("HISTORY_REPLAY_MUST_NOT_APPEND")
-            saved.write_text(json.dumps(sessions))
-            answer(request, {"sessionId": current} if method == "session/new" else {})
+            (saved / current).write_text(str(turns))
+            answer(request, dict(configOptions=options(), **({"sessionId": current} if method == "session/new" else {})))
+            if mode == "disconnect":
+                time.sleep(1)
+                return
+        elif method == "session/set_config_option":
+            assert params["sessionId"] == current
+            if params["value"] == "rejected":
+                send({"id": request["id"], "error": {"code": -32602, "message": "synthetic secret"}})
+                continue
+            if params["configId"] == "effort":
+                assert params["value"] in ("", "high")
+                efforts[current] = params["value"]
+            else:
+                assert params["configId"] == "model" and params["value"] in ("fast", "smart")
+                (config_file / current).write_text(params["value"])
+            update("config_option_update", configOptions=options())
+            answer(request, {"configOptions": options()})
         elif method == "session/prompt":
             assert params["sessionId"] == current
             turns += 1
-            sessions[current] = turns
-            saved.write_text(json.dumps(sessions))
+            (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
             if "EOF fixture" in prompt:
                 text("partial")
@@ -109,7 +143,19 @@ def agent():
                     "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"},
                                 {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}]}})
                 continue
-            if "snapshot fixture" in prompt:
+            if "timeline fixture" in prompt:
+                update("agent_thought_chunk", content={"type": "text", "text": "先检查。"})
+                text("我先检查 👩🏽‍💻。\n\n")
+                update("tool_call", toolCallId="read", title="读取夹具", status="in_progress",
+                       rawInput={"path": "fixture.txt"})
+                text("读取完成。\n\n")
+                update("agent_thought_chunk", content={"type": "text", "text": "继续验证。"})
+                update("tool_call", toolCallId="verify", title="验证夹具", status="pending")
+                update("tool_call_update", toolCallId="read", status="completed",
+                       content=[{"type": "content", "content": {"type": "text", "text": "安全的合成结果"}}])
+                text("最终回答。")
+                update("tool_call_update", toolCallId="verify", status="completed")
+            elif "snapshot fixture" in prompt:
                 assert server is None and "Synthetic browser content" in prompt
                 text("Snapshot verified")
             elif "browser fixture" in prompt:

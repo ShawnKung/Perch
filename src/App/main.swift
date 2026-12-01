@@ -763,6 +763,7 @@ final class Store: ObservableObject {
                 persistTabs()
             } else { homeAIVisible = newValue }
             if newValue && !wasVisible { referenceCurrentPage() }
+            if newValue { ai.restoreAgentSession(chatOwner) }
         }
     }
     @Published var selected: UUID? { didSet {
@@ -779,6 +780,7 @@ final class Store: ObservableObject {
         if oldValue != selected, let oldValue { browsers[oldValue]?.passwordBridge.dismiss() }
         if oldValue != selected { selectionChanged?(oldValue, selected) }
         persistTabs()
+        if isChatPage || aiVisible { ai.restoreAgentSession(chatOwner) }
     } }
     @Published var pendingAddressFocus: UUID?
     @Published var pinned = false
@@ -903,6 +905,8 @@ final class Store: ObservableObject {
             activate(id, select: false)
         }
         if tabs != restoredTabs { persistTabs() }
+        ai.restoreAgentSession(fullChatOwner)
+        if aiVisible { ai.restoreAgentSession(chatOwner) }
     }
 
     var browser: Browser? {
@@ -1097,7 +1101,10 @@ final class Store: ObservableObject {
 
     @Published var chatHistoryVisible = true
     @Published var fullChatOwner = AIController.homeID {
-        didSet { defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner") }
+        didSet {
+            defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner")
+            ai.restoreAgentSession(fullChatOwner)
+        }
     }
     var chatOwner: UUID {
         let page = tabs.first(where: { $0.id == selected })

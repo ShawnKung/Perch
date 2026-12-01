@@ -14,15 +14,7 @@ enum AIProvider: String, CaseIterable, Codable, Identifiable {
         case .custom: return ""
         }
     }
-    var model: String {
-        switch self {
-        case .openAI: return "gpt-4.1-mini"
-        case .deepSeek: return "deepseek-chat"
-        case .qwen: return "qwen-plus"
-        case .openRouter: return "openai/gpt-4.1-mini"
-        case .custom: return ""
-        }
-    }
+    var model: String { "" }
 }
 
 enum AIProtocol: String, Codable, CaseIterable, Identifiable {
@@ -53,12 +45,13 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     var provider: AIProvider = .openAI
     var baseURL = AIProvider.openAI.baseURL
     var model = AIProvider.openAI.model
-    var models: [String] = [AIProvider.openAI.model]
+    var models: [String] = []
+    var reasoningOptions: [String: AIReasoningOptions] = [:]
     var keyEnvironment: String?
     var legacyAccount: String?
     var nativeSearch: AINativeSearch = .none
     var agent: ACPConfiguration?
-    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, keyEnvironment, legacyAccount, nativeSearch, agent }
+    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, agent }
     init(provider: AIProvider = .openAI, baseURL: String = AIProvider.openAI.baseURL, model: String = AIProvider.openAI.model) {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.models = model.isEmpty ? [] : [model]
     }
@@ -72,6 +65,7 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? provider.rawValue
         apiProtocol = try c.decodeIfPresent(AIProtocol.self, forKey: .apiProtocol) ?? .openAI
         models = try c.decodeIfPresent([String].self, forKey: .models) ?? (model.isEmpty ? [] : [model])
+        reasoningOptions = try c.decodeIfPresent([String: AIReasoningOptions].self, forKey: .reasoningOptions) ?? [:]
         keyEnvironment = try c.decodeIfPresent(String.self, forKey: .keyEnvironment)
         legacyAccount = try c.decodeIfPresent(String.self, forKey: .legacyAccount)
         nativeSearch = try c.decodeIfPresent(AINativeSearch.self, forKey: .nativeSearch) ?? .none
@@ -96,6 +90,52 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
         guard var url = endpoint else { return nil }
         for _ in apiProtocol.path.split(separator: "/") { url.deleteLastPathComponent() }
         return url.appendingPathComponent("models")
+    }
+    func reasoning(for model: String) -> AIReasoningOptions? {
+        if let options = reasoningOptions[model] { return options.levels.isEmpty ? nil : options }
+        // The official endpoint documents these levels independently of model names.
+        if endpoint?.host == "api.deepseek.com" {
+            return AIReasoningOptions(levels: ["none", "low", "high", "max"], defaultLevel: "high", thinkingType: "enabled")
+        }
+        return nil
+    }
+}
+
+struct AIReasoningOptions: Codable, Equatable {
+    var levels: [String]
+    var defaultLevel: String?
+    var thinkingType: String? = nil
+    static let allowed = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    static func discover(_ item: [String: Any]) -> AIReasoningOptions? {
+        let metadata = item["metadata"] as? [String: Any] ?? [:]
+        let raw = item["supported_reasoning_levels"] ?? metadata["supported_reasoning_levels"]
+            ?? item["reasoning_efforts"] ?? metadata["reasoning_efforts"]
+        let values = (raw as? [Any] ?? []).compactMap { value -> String? in
+            value as? String ?? (value as? [String: Any])?["effort"] as? String
+        }
+        var seen = Set<String>()
+        let levels = values.filter { allowed.contains($0) && seen.insert($0).inserted }
+        guard !levels.isEmpty else { return nil }
+        let current = (item["default_reasoning_level"] ?? metadata["default_reasoning_level"]) as? String
+        return AIReasoningOptions(levels: levels, defaultLevel: current.flatMap { levels.contains($0) ? $0 : nil })
+    }
+    static func label(_ level: String) -> String {
+        ["none": "关闭", "minimal": "最低", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高"][level] ?? level
+    }
+    func apply(_ level: String?, to body: inout [String: Any], protocol apiProtocol: AIProtocol) {
+        guard let level, levels.contains(level) else { return }
+        switch apiProtocol {
+        case .openAI:
+            if thinkingType != nil { body["thinking"] = ["type": level == "none" ? "disabled" : thinkingType!] }
+            if level != "none" || thinkingType == nil { body["reasoning_effort"] = level }
+        case .responses: body["reasoning"] = ["effort": level]
+        case .anthropic:
+            if level == "none" { body["thinking"] = ["type": "disabled"] }
+            else {
+                if let thinkingType { body["thinking"] = ["type": thinkingType] }
+                body["output_config"] = ["effort": level]
+            }
+        }
     }
 }
 
