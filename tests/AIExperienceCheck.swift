@@ -16,7 +16,7 @@ private struct AIHistoryManagementProbe: View {
                       open: { _ in }, delete: { ai.archiveConversations($0) },
                       fork: { _ = ai.forkConversation($0) },
                       rename: { ai.renameConversation($0, title: $1) },
-                      pin: { ai.pinConversations($0, pinned: $1) })
+                      pin: { ai.pinConversations($0, pinned: $1) }, providers: ai.providers)
     }
 }
 
@@ -127,6 +127,8 @@ extension AISelfCheck {
                 coordinator.refresh()
             }
             try await Task.sleep(nanoseconds: 200_000_000)
+            try pressHeader("最近会话")
+            try await Task.sleep(nanoseconds: 300_000_000)
             try pressHeader("Chat")
             try await Task.sleep(nanoseconds: 300_000_000)
             guard !table.conversationIDs.contains(sessions[0].id) else { throw PerchError("Chat header did not collapse") }
@@ -236,6 +238,153 @@ extension AISelfCheck {
             }
         }
         print("PASS: native history disclosure event path, visible collapse/expand frames, full-row clicks and content refreshes")
+        var firstAgent = AIConfiguration(provider: .custom)
+        firstAgent.name = "Fixture Agent A"; firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent")
+        var secondAgent = firstAgent; secondAgent.id = UUID(); secondAgent.name = "Fixture Agent B"
+        var direct = AISession(), first = AISession(), second = AISession()
+        direct.summaryTitle = "Direct fixture"
+        first.providerID = firstAgent.id; first.origin = .web; first.summaryTitle = "Agent A fixture"
+        second.providerID = secondAgent.id; second.summaryTitle = "Agent B fixture"
+        let sessions = [direct, first, second]
+        let list = AIHistoryList(conversations: sessions, active: first.id, open: { _ in }, delete: { _ in },
+            fork: { _ in }, providers: [firstAgent, secondAgent])
+        let host = NSHostingView(rootView: list)
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func find(_ view: NSView) -> AIHistoryTable? {
+            (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+        }
+        try await wait { window.isKeyWindow && find(host)?.conversationIDs.compactMap { $0 }.count == 6 }
+        let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+        guard coordinator.rows.first(where: { $0.session?.id == first.id })?.origin == .agent(firstAgent.id),
+              coordinator.rows.first(where: { $0.session?.id == second.id })?.origin == .agent(secondAgent.id),
+              coordinator.rows.first(where: { $0.session?.id == direct.id })?.origin == .chat else {
+            throw PerchError("Agent sessions were mixed into Chat or webpage history")
+        }
+        let header = coordinator.rows.firstIndex { $0.session == nil && $0.origin == .agent(firstAgent.id) }!
+        let cell = table.view(atColumn: 0, row: header, makeIfNecessary: true) as! AIHistoryCell
+        guard cell.textField?.stringValue == firstAgent.name else { throw PerchError("History group did not use the Agent name") }
+        let location = table.convert(NSPoint(x: table.bounds.midX, y: table.rect(ofRow: header).midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        try await wait { !coordinator.rows.contains { $0.origin == .agent(firstAgent.id) && $0.session?.id == first.id } }
+        guard table.conversationIDs.contains(direct.id) && table.conversationIDs.contains(second.id) else {
+            throw PerchError("Collapsing one Agent changed another history group")
+        }
+        firstAgent.name = "Renamed fixture Agent"
+        coordinator.parent.providers = [firstAgent, secondAgent]; coordinator.refresh()
+        guard coordinator.rows.filter({ $0.session == nil }).contains(where: { coordinator.title(for: $0.origin) == firstAgent.name }),
+              coordinator.collapsed.contains(.agent(firstAgent.id)) else {
+            throw PerchError("Agent rename lost its group identity or collapsed state")
+        }
+        print("PASS: named Agent history groups, webpage isolation, native independent disclosure and rename identity")
+        let headers = coordinator.rows.filter { $0.session == nil }.map(\.origin)
+        guard headers == [.chat, .web, .agent(secondAgent.id), .agent(firstAgent.id), .recent],
+              (table.rowView(atRow: coordinator.rows.firstIndex { $0.origin == .agent(secondAgent.id) && $0.session == nil }!,
+                  makeIfNecessary: true) as? AIHistoryRow)?.separatesAgents == true,
+              (table.rowView(atRow: coordinator.rows.firstIndex { $0.origin == .web && $0.session == nil }!,
+                  makeIfNecessary: true) as? AIHistoryRow)?.separatesAgents == false else {
+            throw PerchError("History group order does not separate built-in and external conversations")
+        }
+        let suite = "dev.perch.history-group.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var directProvider = AIConfiguration(provider: .custom)
+        directProvider.name = "Direct fixture"; directProvider.models = ["fixture"]; directProvider.model = "fixture"
+        defaults.set(try JSONEncoder().encode([directProvider, firstAgent, secondAgent]), forKey: "aiProviders")
+        let ai = AIController(defaults: defaults)
+        let previous = ai.newChatOwner(context: AIController.homeID, previous: UUID())
+        ai.drafts[previous] = "Keep this draft"
+        ai.composerSelections[previous] = (2, 5, 10, true)
+        var created: AIHistoryGroup?
+        var received: AIHistoryGroup?
+        let create: (AIHistoryGroup) -> Void = { group in
+            received = group
+            let owner = ai.newChatOwner(context: AIController.homeID, previous: previous, group: group)
+            let value = ai.sessions[owner]!
+            guard owner != previous, value.messages.isEmpty,
+                  ai.drafts[previous] == "Keep this draft",
+                  ai.drafts[owner] == "Keep this draft", ai.composerSelections[owner]?.start == 2,
+                  group == .recent || AIHistoryGroup.group(for: value, archived: false, providers: ai.providers) == group else {
+                return
+            }
+            created = group
+        }
+        var liveList = list
+        liveList.providers = [firstAgent, secondAgent]
+        liveList.newChatInGroup = create
+        host.rootView = liveList
+        try await Task.sleep(nanoseconds: 200_000_000)
+        for group in headers {
+            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            try await wait { NSApp.isActive && window.isKeyWindow }
+            let index = coordinator.rows.firstIndex { $0.session == nil && $0.origin == group }!
+            table.scrollRowToVisible(index); table.layoutSubtreeIfNeeded()
+            let row = table.rowView(atRow: index, makeIfNecessary: true) as! AIHistoryRow
+            let cell = table.view(atColumn: 0, row: index, makeIfNecessary: true) as! AIHistoryCell
+            row.setHovered(false, animated: false)
+            guard cell.archiveButton?.isHidden == true else { throw PerchError("Group plus was visible without hover") }
+            let point = row.convert(NSPoint(x: 30, y: row.bounds.midY), to: nil)
+            row.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!)
+            try await Task.sleep(nanoseconds: 200_000_000)
+            guard let button = cell.archiveButton, !button.isHidden, button.isEnabled else {
+                throw PerchError("Group plus did not appear on hover")
+            }
+            let location = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let hit = host.superview.flatMap { host.hitTest($0.convert(location, from: nil)) }
+            let cellHit = cell.superview.flatMap { cell.hitTest($0.convert(location, from: nil)) }
+            guard hit === button, cellHit === button else {
+                throw PerchError("Group plus missed native hit region: \(group.rawValue), hit=\(String(describing: hit)), button=\(button.frame), point=\(location)")
+            }
+            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+                if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
+                else { NSApp.sendEvent(event) }
+            }
+            print("History group click \(group.rawValue): callback=\(received?.rawValue ?? "pending"), enabled=\(button.isEnabled), hidden=\(button.isHidden), collapsed=\(coordinator.collapsed.contains(group))")
+            try await wait { received == group }
+            guard created == group else {
+                throw PerchError("Group plus did not create its own conversation: \(group.rawValue), callback=\(received?.rawValue ?? "none")")
+            }
+            row.mouseExited(with: NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!)
+        }
+        let disabledOwner = ai.newChatOwner(context: UUID(), previous: previous, group: .agent(secondAgent.id))
+        guard disabledOwner != previous, ai.sessions[disabledOwner]?.providerID == secondAgent.id, !ai.ready(for: disabledOwner) else {
+            throw PerchError("A disabled Agent must allow its draft without enabling execution")
+        }
+        var recent = sessions
+        recent[0].userActivity = Date(timeIntervalSince1970: 1)
+        recent[1].userActivity = Date(timeIntervalSince1970: 3)
+        recent[2].userActivity = Date(timeIntervalSince1970: 2)
+        coordinator.parent = AIHistoryList(conversations: recent, active: first.id, open: { _ in },
+            delete: { _ in }, fork: { _ in }, providers: [directProvider, firstAgent, secondAgent])
+        coordinator.refresh()
+        guard coordinator.rows.filter({ $0.origin == .recent }).compactMap({ $0.session?.id }) == [first.id, second.id, direct.id] else {
+            throw PerchError("Recent history was not sorted by user activity")
+        }
+        let count = ai.conversations.count, owner = ai.newChatOwner(context: UUID(), previous: previous, group: .chat)
+        ai.updateUserDraft("New input", owner: owner)
+        guard ai.sessions[owner]?.userActivity != nil, ai.conversations.count == count + 1 else {
+            throw PerchError("Input activity duplicated history or failed to update its timestamp")
+        }
+        let recentRow = coordinator.rows.firstIndex { $0.origin == .recent && $0.session?.id == first.id }!
+        table.choose(recentRow + 1, modifiers: [])
+        table.choose(recentRow + 2, modifiers: [.shift])
+        guard table.selectedRowIndexes == IndexSet(integersIn: (recentRow + 1)...(recentRow + 2)) else {
+            throw PerchError("Recent multiselection anchored to another occurrence of the conversation")
+        }
+        print("PASS: group order, hover plus native clicks, executor binding, preserved drafts, recent activity and occurrence selection")
     }
 
     static func quoteRequests(baseURL: String) async throws {
@@ -381,10 +530,12 @@ extension AISelfCheck {
         try action("置顶会话", id: web)
         try await wait { labels().first == "置顶会话" && labels().firstIndex(of: "网页会话")! < labels().firstIndex(of: "Chat")! }
         precondition(ai.sessions[webOwner]?.origin == .web)
+        let coordinator = table.delegate as! AIHistoryList.Coordinator
         table.choose(0, modifiers: [])
-        try await wait { !table.conversationIDs.contains(id) && !table.conversationIDs.contains(web) }
+        try await wait { !coordinator.rows.contains { $0.origin == .pinned && $0.session != nil } }
+        precondition(table.conversationIDs.contains(id) && table.conversationIDs.contains(web))
         table.choose(0, modifiers: [])
-        try await wait { table.conversationIDs.contains(id) && table.conversationIDs.contains(web) }
+        try await wait { Set(coordinator.rows.filter { $0.origin == .pinned }.compactMap { $0.session?.id }) == [id, web] }
         try action("取消置顶", id: web)
         try await wait { labels().firstIndex(of: "网页会话")! > labels().firstIndex(of: "网页对话")! }
         try action("取消置顶", id: id)
@@ -515,7 +666,7 @@ extension AISelfCheck {
             ai.drafts[AIController.homeID] = "输入草稿 English 中文 🙂\n字号变化后保留选区。"
             ai.draftQuotes[AIController.homeID] = AIQuote(messageID: answer.id,
                 text: String(repeating: "长引用需要保持原有三行截断，中文 English 🙂。\n", count: 8))
-            let reference = Tab(title: "DeepSeek · 参考网页", address: "https://example.invalid")
+            let reference = Tab(title: "Fixture · 参考网页", address: "https://example.invalid")
             store.tabs.append(reference)
             ai.draftReferences[AIController.homeID] = [reference.id]
             window.makeKeyAndOrderFront(nil)

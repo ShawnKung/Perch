@@ -224,10 +224,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private func focus() { focusRequest = UUID() }
     private func cancelFiles() { fileTask?.cancel(); fileTask = nil; fileTaskID = nil }
     private func fail(_ error: Error) { fileError = (error as? PerchError)?.message ?? error.localizedDescription; update() }
-    func newChat() {
+    func newChat(group: AIHistoryGroup? = nil) {
         guard let store else { return }
         cancelFiles(); fileError = nil
-        store.newChat()
+        store.newChat(group: group)
         ai.composerFocusRequests[store.chatOwner] = UUID()
     }
     func exportMarkdown() {
@@ -350,7 +350,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "draft", "send":
             guard canEdit, let text = body["text"] as? String, let revision = body["revision"] as? Int,
                   revision >= draftRevision else { return }
-            draftRevision = revision; ai.drafts[owner] = text
+            draftRevision = revision
+            ai.updateUserDraft(text, owner: owner, origin: !fullPage && store.browser != nil ? .web : .chat)
             if action == "send" { send() }
         case "stop": ai.stop(owner)
         case "attach": attach()

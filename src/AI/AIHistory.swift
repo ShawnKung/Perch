@@ -107,6 +107,7 @@ final class AIHistoryCell: NSTableCellView {
 final class AIHistoryRow: TabSelectionRow {
     private(set) var hovered = false
     var conversation = false
+    var separatesAgents = false
     private var tracking: NSTrackingArea?
     override func layout() {
         super.layout()
@@ -127,6 +128,10 @@ final class AIHistoryRow: TabSelectionRow {
     }
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        if separatesAgents {
+            NSColor.separatorColor.setFill()
+            NSRect(x: 8, y: isFlipped ? bounds.minY : bounds.maxY - 1, width: max(0, bounds.width - 16), height: 1).fill()
+        }
         if conversation && hovered && !isSelected {
             theme.mint.withAlphaComponent(0.45).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
@@ -146,24 +151,26 @@ final class AIHistoryRow: TabSelectionRow {
 
 final class AIHistoryTable: NSTableView {
     var conversationIDs: [UUID?] = []
+    var rowIdentities: [String] = []
     var activateRow: ((Int) -> Void)?
     var makeMenu: ((Int) -> NSMenu?)?
-    private var anchor: UUID?
+    private var anchor: String?
     func choose(_ row: Int, modifiers: NSEvent.ModifierFlags) {
-        guard conversationIDs.indices.contains(row), let id = conversationIDs[row] else {
+        guard conversationIDs.indices.contains(row), conversationIDs[row] != nil else {
             if conversationIDs.indices.contains(row) { activateRow?(row) }
             return
         }
-        if modifiers.contains(.shift), let anchor, let start = conversationIDs.firstIndex(of: anchor) {
+        let identity = rowIdentities.indices.contains(row) ? rowIdentities[row] : String(row)
+        if modifiers.contains(.shift), let anchor, let start = rowIdentities.firstIndex(of: anchor) {
             let range = min(start, row)...max(start, row)
             selectRowIndexes(IndexSet(range.filter { conversationIDs[$0] != nil }), byExtendingSelection: modifiers.contains(.command) || modifiers.contains(.control))
         } else if modifiers.contains(.control) || modifiers.contains(.command) {
             if selectedRowIndexes.contains(row) { deselectRow(row) }
             else { selectRowIndexes(IndexSet(integer: row), byExtendingSelection: true) }
-            anchor = id
+            anchor = identity
         } else {
             selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            anchor = id; activateRow?(row)
+            anchor = identity; activateRow?(row)
         }
     }
     override func mouseDown(with event: NSEvent) {
@@ -174,7 +181,7 @@ final class AIHistoryTable: NSTableView {
         guard conversationIDs.indices.contains(row), conversationIDs[row] != nil else { return nil }
         if !selectedRowIndexes.contains(row) {
             selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            anchor = conversationIDs[row]
+            anchor = rowIdentities.indices.contains(row) ? rowIdentities[row] : String(row)
         }
         return makeMenu?(row)
     }
@@ -183,17 +190,33 @@ final class AIHistoryTable: NSTableView {
     }
 }
 
-enum AIHistoryGroup: String, CaseIterable {
-    case pinned, chat, web
+enum AIHistoryGroup: Hashable {
+    case pinned, chat, web, recent
+    case agent(UUID)
+    var rawValue: String {
+        switch self {
+        case .pinned: return "pinned"
+        case .chat: return "chat"
+        case .web: return "web"
+        case .recent: return "recent"
+        case .agent(let id): return "agent:\(id)"
+        }
+    }
     var title: String {
         switch self {
         case .pinned: return "置顶会话"
         case .chat: return AIConversationOrigin.chat.title
         case .web: return AIConversationOrigin.web.title
+        case .recent: return "最近会话"
+        case .agent: return "Agent"
         }
     }
-    static func group(for session: AISession, archived: Bool) -> Self {
+    static func group(for session: AISession, archived: Bool, providers: [AIConfiguration] = []) -> Self {
         if !archived && session.isPinned == true { return .pinned }
+        if let id = session.agentBinding?.providerID ??
+            session.providerID.flatMap({ id in providers.contains(where: { $0.id == id && $0.agent != nil }) ? id : nil }) {
+            return .agent(id)
+        }
         return session.origin == .web ? .web : .chat
     }
 }
@@ -208,8 +231,10 @@ struct AIHistoryList: NSViewRepresentable {
     var archived = false
     var restore: (Set<UUID>) -> Void = { _ in }
     var newChat: () -> Void = {}
+    var newChatInGroup: (AIHistoryGroup) -> Void = { _ in }
     var rename: (UUID, String) -> Void = { _, _ in }
     var pin: (Set<UUID>, Bool) -> Void = { _, _ in }
+    var providers: [AIConfiguration] = []
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = TabScrollView()
@@ -219,7 +244,7 @@ struct AIHistoryList: NSViewRepresentable {
         table.headerView = nil; table.rowHeight = 40; table.intercellSpacing = .zero
         table.backgroundColor = NSColor(Style.sidebar); table.focusRingType = .none
         table.style = .plain
-        table.floatsGroupRows = true
+        table.floatsGroupRows = false
         table.allowsMultipleSelection = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = context.coordinator; table.delegate = context.coordinator
         table.activateRow = { [weak coordinator = context.coordinator] in coordinator?.activate($0) }
@@ -264,6 +289,10 @@ struct AIHistoryList: NSViewRepresentable {
         private var renderedConversations: [AISession] = []
         init(_ parent: AIHistoryList) { self.parent = parent }
         deinit { disclosureAnimations.values.forEach { $0.stop() } }
+        func title(for group: AIHistoryGroup) -> String {
+            guard case .agent(let id) = group else { return group.title }
+            return parent.providers.first(where: { $0.id == id })?.name ?? group.title
+        }
         func sourceTitle(_ session: AISession) -> String? {
             let references = (session.pageReferences ?? []) + session.messages.flatMap(\.references)
             var seen = Set<String>()
@@ -280,9 +309,9 @@ struct AIHistoryList: NSViewRepresentable {
         func refresh(animatedOrigin: AIHistoryGroup? = nil) {
             guard let table else { return }
             let signature = parent.conversations.map {
-                "\($0.id)|\($0.title)|\(sourceTitle($0) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.origin?.rawValue ?? "chat")|\($0.isPinned == true)|\($0.requestID != nil)"
+                "\($0.id)|\($0.title)|\(sourceTitle($0) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\($0.isPinned == true)|\($0.requestID != nil)"
             } +
-                AIHistoryGroup.allCases.filter { collapsed.contains($0) }.map(\.rawValue)
+                collapsed.map(\.rawValue).sorted() + parent.providers.map { "\($0.id)|\($0.name)|\($0.agent != nil)" }
             let fontSize = PerchTheme.shared.chatFontSize
             let fontChanged = renderedFontSize != fontSize
             guard signature != renderedRows || renderedActive != parent.active || fontChanged else { return }
@@ -296,8 +325,18 @@ struct AIHistoryList: NSViewRepresentable {
             renderedRows = signature; renderedActive = parent.active; renderedFontSize = fontSize
             let selected = Set(table.selectedRowIndexes.compactMap { table.conversationIDs.indices.contains($0) ? table.conversationIDs[$0] : nil })
             let oldRows = rows
-            rows = AIHistoryGroup.allCases.flatMap { origin -> [(origin: AIHistoryGroup, session: AISession?)] in
-                let sessions = renderedConversations.filter { AIHistoryGroup.group(for: $0, archived: parent.archived) == origin }
+            let agentGroups = Set(renderedConversations.map {
+                AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers)
+            } + parent.providers.filter { $0.agent?.enabled == true }.map { .agent($0.id) })
+            .filter { if case .agent = $0 { return true }; return false }.sorted {
+                let left = title(for: $0), right = title(for: $1)
+                return left == right ? $0.rawValue < $1.rawValue : left.localizedStandardCompare(right) == .orderedAscending
+            }
+            rows = ([.pinned, .chat, .web] + agentGroups + (parent.archived ? [] : [.recent])).flatMap { origin -> [(origin: AIHistoryGroup, session: AISession?)] in
+                let sessions = origin == .recent ? renderedConversations.sorted {
+                    let left = $0.userActivity ?? $0.updated, right = $1.userActivity ?? $1.updated
+                    return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
+                } : renderedConversations.filter { AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers) == origin }
                 if origin == .pinned && sessions.isEmpty { return [] }
                 return [(origin: origin, session: nil)] + (collapsed.contains(origin) && disclosureProgress[origin] == nil ? [] :
                     sessions.map { (origin: origin, session: Optional($0)) })
@@ -308,6 +347,7 @@ struct AIHistoryList: NSViewRepresentable {
                 groupRanges[entry.origin] = (index + 1)..<end
             }
             table.conversationIDs = rows.map { $0.session?.id }
+            table.rowIdentities = rows.map { "\($0.origin.rawValue):\($0.session?.id.uuidString ?? "header")" }
             if let origin = animatedOrigin {
                 let header = oldRows.firstIndex { $0.origin == origin && $0.session == nil }!
                 let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
@@ -352,6 +392,10 @@ struct AIHistoryList: NSViewRepresentable {
             let view = AIHistoryRow()
             view.theme = theme
             view.conversation = rows[row].session != nil
+            view.separatesAgents = rows[row].session == nil && {
+                guard case .agent = rows[row].origin else { return false }
+                return !rows[..<row].contains { if case .agent = $0.origin { return true }; return false }
+            }()
             view.verticalInset = 3
             return view
         }
@@ -374,7 +418,7 @@ struct AIHistoryList: NSViewRepresentable {
             } else { textContainer = cell }
             let label = NSTextField(labelWithString: entry.session.map {
                 $0.title.isEmpty ? "附件对话" : $0.title
-            } ?? entry.origin.title)
+            } ?? title(for: entry.origin))
             label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 13), weight: entry.session == nil ? .semibold : .regular)
             label.textColor = NSColor(Style.ink); label.maximumNumberOfLines = 2; label.lineBreakMode = .byTruncatingTail
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -403,10 +447,13 @@ struct AIHistoryList: NSViewRepresentable {
                 ])
                 cell.rotateDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
             }
-            if entry.session == nil && entry.origin == .chat && !parent.archived {
-                let button = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新建对话")!, target: self, action: #selector(newConversation))
-                button.isBordered = false; button.imagePosition = .imageOnly
-                button.toolTip = "新建对话"; button.setAccessibilityLabel("在 Chat 分组新建对话")
+            if entry.session == nil && !parent.archived {
+                let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新建对话")!, target: cell, action: #selector(AIHistoryCell.archiveConversation))
+                button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
+                button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
+                button.toolTip = "新建对话"; button.setAccessibilityLabel("在 \(title(for: entry.origin)) 分组新建对话")
+                cell.archive = { [weak self] in self?.parent.newChatInGroup(entry.origin) }
+                cell.archiveButton = button
                 button.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(button)
                 NSLayoutConstraint.activate([

@@ -131,6 +131,7 @@ enum AIResponsePhase: String {
 struct AISession: Codable, Identifiable {
     var id = UUID()
     var updated = Date()
+    var userActivity: Date?
     var messages: [AIMessage] = []
     var requestID: UUID?
     var phase: AIResponsePhase?
@@ -153,7 +154,7 @@ struct AISession: Codable, Identifiable {
     var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, messages[index].agentStopReason == nil,

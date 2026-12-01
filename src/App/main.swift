@@ -1139,10 +1139,10 @@ final class Store: ObservableObject {
         ai.draftQuotes[chatOwner] = quote
         ai.composerFocusRequests[chatOwner] = UUID()
     }
-    func newChat() {
+    func newChat(group: AIHistoryGroup? = nil) {
         let previous = chatOwner
         let context = isChatPage || browser == nil ? AIController.homeID : selected ?? AIController.homeID
-        let owner = ai.newChatOwner(context: context, previous: previous)
+        let owner = ai.newChatOwner(context: context, previous: previous, group: group)
         if let index = tabs.firstIndex(where: { $0.id == selected }) {
             if isChatPage { fullChatOwner = owner }
             else { tabs[index].aiOwner = owner }

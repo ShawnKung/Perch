@@ -414,7 +414,26 @@ final class AIController: ObservableObject {
             } catch { /* Model discovery is optional; saved models remain usable. */ }
         }
     }
-    func newChatOwner(context: UUID, previous: UUID) -> UUID {
+    func newChatOwner(context: UUID, previous: UUID, group: AIHistoryGroup? = nil) -> UUID {
+        if let group {
+            let provider: AIConfiguration?
+            switch group {
+            case .agent(let id): provider = providers.first { $0.id == id && $0.agent != nil }
+            case .chat, .web: provider = providers.first { $0.agent == nil && $0.id == configuration.id } ?? providers.first { $0.agent == nil }
+            case .pinned, .recent: provider = self.provider(for: previous)
+            }
+            guard let provider else { return previous }
+            let owner = UUID()
+            let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
+                providerID: provider.id, model: provider.agent == nil ? provider.model : "")
+            sessions[owner] = session; conversations[session.id] = session
+            drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
+            draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
+            draftQuotes[owner] = draftQuotes[previous]; composerSelections[owner] = composerSelections[previous]
+            newChatOwners[context] = owner
+            saveConversations()
+            return owner
+        }
         let draft = AIChatDraft(text: drafts[previous] ?? "", files: draftFiles[previous] ?? [],
             references: draftReferences[previous] ?? [], closedReferences: draftClosedReferences[previous] ?? [],
             quote: draftQuotes[previous])
@@ -435,6 +454,20 @@ final class AIController: ObservableObject {
         if savedOwner == nil || savedOwner == owner { newChatOwners[context] = owner }
         saveConversations()
         return owner
+    }
+    func updateUserDraft(_ text: String, owner: UUID, origin: AIConversationOrigin = .chat) {
+        guard drafts[owner] != text else { return }
+        if sessions[owner] == nil && !text.isEmpty {
+            sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner))
+        }
+        drafts[owner] = text
+        guard let session = sessions[owner] else { return }
+        let now = Date()
+        if !text.isEmpty && conversations[session.id] == nil { conversations[session.id] = session }
+        conversations[session.id]?.userActivity = now
+        for key in Array(sessions.keys) where sessions[key]?.id == session.id {
+            sessions[key]?.userActivity = now
+        }
     }
     func ready(for tab: UUID) -> Bool {
         let value = provider(for: tab)
@@ -1124,7 +1157,7 @@ final class AIController: ObservableObject {
             agentModel.map { "\(configuration.name) · \($0)" } ?? configuration.name
         session.messages.append(AIMessage(role: "assistant", text: "", providerName: label))
         session.requestID = requestID; session.phase = .waiting; session.error = nil; session.updated = Date()
-        sessions[tab] = session
+        session.userActivity = session.updated; sessions[tab] = session
         saveConversations()
         tasks[tab] = Task { [weak self] in
             guard let self else { return }
