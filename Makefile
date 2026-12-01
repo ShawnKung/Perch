@@ -2,14 +2,16 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 # GUI checks share focus, and builds/installations share the same app bundle.
 .NOTPARALLEL:
-.PHONY: help build verify test check test-ai test-acp test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
+.PHONY: help build build-self-test verify verify-self-test test check test-ai test-acp test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
 
 APP := build/Perch.app
-BIN := $(APP)/Contents/MacOS/Perch
+TEST_APP := build/self-test/Perch.app
+BIN := $(TEST_APP)/Contents/MacOS/Perch
 
 help:
 	@printf '%s\n' \
 	  'make build         编译、打包并签名 build/Perch.app' \
+	  'make build-self-test 编译包含全部自检及隔离预览的开发包' \
 	  'make install       编译、自检并更新 /Applications/Perch.app，随后启动' \
 	  'make reinstall     同 install，重新编译、安装并启动' \
 	  'make run           启动已安装的 /Applications/Perch.app' \
@@ -31,11 +33,18 @@ help:
 build:
 	@bash build.sh
 
+build-self-test:
+	@bash build.sh --self-test
+
 verify: build
 	@plutil -lint "$(APP)/Contents/Info.plist"
 	@codesign --verify --deep --strict "$(APP)"
 
-test: verify
+verify-self-test: build-self-test
+	@plutil -lint "$(TEST_APP)/Contents/Info.plist"
+	@codesign --verify --deep --strict "$(TEST_APP)"
+
+test: verify verify-self-test
 	@"$(BIN)" --self-test
 	@"$(BIN)" --update-self-test
 	@"$(BIN)" --home-page-state-self-test
@@ -57,40 +66,40 @@ check: test
 	@"$(BIN)" --update-ui-self-test
 	@"$(BIN)" --window-self-test
 
-test-web: verify
+test-web: verify-self-test
 	@"$(BIN)" --web-self-test
 	@"$(BIN)" --web-tabs-self-test
 	@"$(BIN)" --scroll-self-test
 
-test-ai: verify
+test-ai: verify-self-test
 	@"$(BIN)" --ai-history-self-test
 	@"$(BIN)" --ai-typography-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --background-only
 	@python3 tests/ai-self-check.py "$(BIN)"
 
-test-acp: verify
+test-acp: verify-self-test
 	@python3 tests/acp-self-check.py "$(BIN)"
 
-test-navigation: verify
+test-navigation: verify-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --navigation
 
-test-downloads: verify
+test-downloads: verify-self-test
 	@python3 tests/download-self-check.py "$(BIN)"
 
-test-history: verify
+test-history: verify-self-test
 	@"$(BIN)" --history-page-self-test
 
-test-settings: verify
+test-settings: verify-self-test
 	@"$(BIN)" --settings-page-self-test
 
-test-ui: verify
+test-ui: verify-self-test
 	@"$(BIN)" --ui-self-test --compact
 	@"$(BIN)" --update-ui-self-test
 
-test-window: verify
+test-window: verify-self-test
 	@"$(BIN)" --window-self-test
 
-test-keychain: verify
+test-keychain: verify-self-test
 	@"$(BIN)" --keychain-self-test
 
 install: test
@@ -101,7 +110,7 @@ reinstall: install
 run:
 	@open "/Applications/Perch.app"
 
-preview: verify
+preview: verify-self-test
 	@"$(BIN)" --ui-preview $(ARGS)
 
 clean:

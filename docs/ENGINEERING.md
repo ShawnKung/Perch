@@ -94,9 +94,9 @@
 - 历史行从实时会话读取运行状态：生成中右侧常显原生转圈，悬停不替换成归档；空闲时文字占满，悬停才渐显归档并为图标让位。图标位于行高亮内；减少动态效果时静态显示运行标记，动画随视图离窗暂停。
 - 澄清工具在完整工具流验证后保存 awaiting_user 结果并结束本轮，答案作为新一轮续聊。后续建议的直接发送和填入草稿使用独立点击区域，不能冒泡触发彼此。
 
-验证入口：`python3 tests/ai-self-check.py build/Perch.app/Contents/MacOS/Perch --composer-only`；同一服务也提供 `--background-only`、`--streaming-only`、`--experience-only` 及完整 AI 回归。后台专项使用独立 owner 与可控 SSE 阶段，覆盖历史行鼠标选择、跨会话/网页/侧栏切换、关闭重开、FIFO、显式停止、删除和工具后续轮次。
+验证入口：`python3 tests/ai-self-check.py build/self-test/Perch.app/Contents/MacOS/Perch --composer-only`；同一服务也提供 `--background-only`、`--streaming-only`、`--experience-only` 及完整 AI 回归。后台专项使用独立 owner 与可控 SSE 阶段，覆盖历史行鼠标选择、跨会话/网页/侧栏切换、关闭重开、FIFO、显式停止、删除和工具后续轮次。
 
-HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `python3 tests/ai-self-check.py build/Perch.app/Contents/MacOS/Perch --chat-html-only`。桥仅接受 `perch-chat://conversation/` 的主框架与当前 owner/会话 ID，位于隔离的 `.defaultClient` world；普通页面世界和生成文件的沙箱子框架没有宿主能力。模型内容经 DOMPurify 净化，操作控件只由受信任脚本创建。WebContent 进程终止后从 Swift 状态恢复页面，不重新发送请求。
+HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `python3 tests/ai-self-check.py build/self-test/Perch.app/Contents/MacOS/Perch --chat-html-only`。桥仅接受 `perch-chat://conversation/` 的主框架与当前 owner/会话 ID，位于隔离的 `.defaultClient` world；普通页面世界和生成文件的沙箱子框架没有宿主能力。模型内容经 DOMPurify 净化，操作控件只由受信任脚本创建。WebContent 进程终止后从 Swift 状态恢复页面，不重新发送请求。
 
 嵌入式 WebKit 存在原生命中正确但 DOM 悬停不稳定的既有兼容边界；Chat 与独立 Markdown 共用 `AIWebHoverTracker`，在实际窗口命中后同步来源和消息悬浮操作，离窗清理监听。Chat 底部工具栏使用箭头光标；原生悬停根据 DOM 命中恢复箭头，并用事件修订号丢弃过期回复，避免覆盖随后进入文本区的光标。来源目标按 DOM 节点弱引用登记，支持多条消息和多个来源列表；纯悬浮事件不触发会话状态重绘。
 
@@ -161,12 +161,12 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - 图表窗口独立于 Markdown 生命周期，关闭移除桥和引用。HTML/SVG 文件预览使用 nonPersistent WebKit 和 sandbox=allow-scripts，不允许 same-origin、网络、文件系统、弹窗、下载或宿主桥。
 - 主题通过 PerchTheme 同步原生 UI 与应用自身 Markdown/图表，原生标签显式刷新；不重建网页或聊天、不改变阅读位置和图表状态，不向真实网页注入主题。
 - Chat 正文字号由 BrowserSettings 持久化，默认 13 pt，历史标题默认 13 pt；PerchTheme 同步原生文本和 Markdown CSS 变量，其他文字相对正文等比例缩放，行高随文字调整。「AI 聊天」标题固定 13 pt，完整页放在历史侧栏顶部，网页侧栏放在自身顶栏，不随正文字号调整。带来源的历史标题和来源整体垂直居中。更新字号重新排版，不重建内容或清空草稿与选区；图表视口保持独立。
-- 主程序体积优化使用既有编译与符号裁剪方案，并在 LTO 中额外运行一轮 LLVM [MachineOutliner](https://llvm.org/docs/doxygen/MachineOutliner.html) 合并重复机器指令；保留运行时检查、类型元数据、异常展开及全部自检。Markdown 资源采用 LZMA 无损压缩并缓存解压结果。每次构建重建包内资源目录，避免旧资源残留。
+- 主程序体积优化使用既有编译与符号裁剪方案，并在 LTO 中额外运行一轮 LLVM [MachineOutliner](https://llvm.org/docs/doxygen/MachineOutliner.html) 合并重复机器指令；保留运行时检查、类型元数据及异常展开。`build.sh` 默认生成正式包 `build/Perch.app`；`--self-test` 使用 `-D PERCH_SELF_TEST` 将全部测试源与测试启动分发编入 `build/self-test/Perch.app`，正常启动代码、资源和独立钥匙串组件共用。自检与隔离预览完整保留在开发包，Makefile 自动选择对应包；安装与 CI 发布只使用正式包。条件编译依据 [Swift 官方说明](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/statements/#Conditional-Compilation-Block)。Markdown 资源采用 LZMA 无损压缩并缓存解压结果。每次构建重建包内资源目录，避免旧资源残留。
 - 内部页面的 HTML、CSS 和 JavaScript 同样使用 LZMA 无损打包；构建核对每个文件解压后的字节，运行时首次读取后共享解压结果，网页的桥接与内容保持一致。
 - ICNS 在 zlib 的标准压缩策略中选择最小 PNG 数据，并验证解压字节及其他 chunks 不变；不能通过删除自检、图标尺寸、语言或图类型缩小体积。
 
-验证入口：`build/Perch.app/Contents/MacOS/Perch --ai-markdown-self-test`，字号专项为 `--ai-typography-self-test`，文件专项为 Python 服务的 `--files-only`。通过 `open -W` 启动时，必须核对应用自检完成断言和 FAIL，不能把 open 的退出码或焦点超时视为成功。
+验证入口：`build/self-test/Perch.app/Contents/MacOS/Perch --ai-markdown-self-test`，字号专项为 `--ai-typography-self-test`，文件专项为 Python 服务的 `--files-only`。通过 `open -W` 启动时，必须核对应用自检完成断言和 FAIL，不能把 open 的退出码或焦点超时视为成功。
 
 自动自检及 `--verify-preview` 使用 `SelfCheckApplication` 在应用事件分发入口按事件来源进程过滤桌面鼠标、滚轮和键盘输入，保留夹具通过 `NSApp.sendEvent` 派发的进程内事件及正常窗口生命周期通知。交互预览和正常运行不启用过滤；自检仍需串行运行，并在输入前确认窗口获得焦点，不移动系统鼠标或向系统注入事件。
 
-书签编辑专项 `--ui-preview --verify-bookmark-editor --verify-preview` 通过 HTML 卡片几何定位首页按钮，再走原生菜单、编辑及点击事件。若直接运行二进制出现应用失去激活、子窗口提前关闭，可通过 `open -n -W --stdout /tmp/perch-bookmarks.log --stderr /tmp/perch-bookmarks.err build/Perch.app --args --ui-preview --verify-bookmark-editor --verify-preview` 标准启动；检查日志中两条书签编辑最终 PASS，不以启动器退出码代替断言。阅读位置专项先通过原生点击激活阅读视口，再用滚轮退出底部跟随并建立持久化锚点，避免初始化布局与夹具直接设置 scrollTop 竞争。
+书签编辑专项 `--ui-preview --verify-bookmark-editor --verify-preview` 通过 HTML 卡片几何定位首页按钮，再走原生菜单、编辑及点击事件。若直接运行二进制出现应用失去激活、子窗口提前关闭，可通过 `open -n -W --stdout /tmp/perch-bookmarks.log --stderr /tmp/perch-bookmarks.err build/self-test/Perch.app --args --ui-preview --verify-bookmark-editor --verify-preview` 标准启动；检查日志中两条书签编辑最终 PASS，不以启动器退出码代替断言。阅读位置专项先通过原生点击激活阅读视口，再用滚轮退出底部跟随并建立持久化锚点，避免初始化布局与夹具直接设置 scrollTop 竞争。

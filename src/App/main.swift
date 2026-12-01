@@ -3217,12 +3217,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 enum Perch {
 @MainActor
 static func main() throws {
+#if PERCH_SELF_TEST
 if CommandLine.arguments.contains(where: { $0.hasSuffix("-self-test") || $0 == "--verify-preview" }) {
     _ = SelfCheckApplication.shared
 }
+#endif
 var appearanceDefaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
 appearanceDefaults["AppleShowScrollBars"] = "WhenScrolling"
 UserDefaults.standard.setVolatileDomain(appearanceDefaults, forName: UserDefaults.argumentDomain)
+#if PERCH_SELF_TEST
 if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandLine.arguments.count > index + 3 {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -3511,10 +3514,18 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     let check = WebSelfCheck()
     withExtendedLifetime(check) { app.run() }
 } else {
+    runApplication()
+}
+#else
+runApplication()
+#endif
+}
+
+@MainActor
+private static func runApplication() {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
-}
 }
 }

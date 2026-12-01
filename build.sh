@@ -2,7 +2,20 @@
 set -euo pipefail
 ROOT="$(dirname "$(realpath "$0")")"
 APP="$ROOT/build/Perch.app"
-printf '[%s] [编译中] Perch\n' "$(date '+%H:%M:%S')"
+SELF_TEST=0
+RUN=0
+for argument in "$@"; do
+  case "$argument" in
+    --self-test) SELF_TEST=1; APP="$ROOT/build/self-test/Perch.app" ;;
+    --run) RUN=1 ;;
+    *) printf '未知构建参数：%s\n' "$argument" >&2; exit 1 ;;
+  esac
+done
+ENTRY_SOURCES=("$ROOT/src/App/main.swift")
+if [[ "$SELF_TEST" == 1 ]]; then
+  ENTRY_SOURCES+=(-D PERCH_SELF_TEST "$ROOT"/tests/*.swift)
+fi
+printf '[%s] [编译中] %s\n' "$(date '+%H:%M:%S')" "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Cache the vault executable so browser updates do not change its Keychain identity.
 VAULT_HASH="$(shasum -a 256 "$ROOT/src/Helpers/VaultHelper.swift" | cut -d' ' -f1)"
@@ -36,8 +49,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   "$ROOT/src/App/Library.swift" "$ROOT/src/App/UpdateCheck.swift" "$ROOT/src/Browser/Bookmarks.swift" "$ROOT/src/Browser/LinkPreview.swift" \
   "$ROOT/src/Browser/Passwords.swift" "$ROOT/src/Browser/ScrollRouting.swift" "$ROOT/src/Browser/AddressSuggestions.swift" \
   "$ROOT/src/Browser/NativeTabs.swift" "$ROOT/src/Browser/DragPreview.swift" "$ROOT/src/Browser/HomePage.swift" "$ROOT/src/Browser/TabContents.swift" "$ROOT/src/Browser/Favicon.swift" "$ROOT/src/Browser/ImportView.swift" \
-  "$ROOT/tests/SelfTests.swift" "$ROOT/tests/ACPIntegrationCheck.swift" "$ROOT/tests/HistoryPageSelfCheck.swift" "$ROOT/tests/SettingsPageSelfCheck.swift" "$ROOT/tests/AIChatPageSelfCheck.swift" "$ROOT/tests/HomePageSelfCheck.swift" "$ROOT/tests/DownloadSelfCheck.swift" "$ROOT/tests/UpdateSelfCheck.swift" "$ROOT/tests/BackupSelfCheck.swift" "$ROOT/tests/ScrollSelfCheck.swift" "$ROOT/tests/AISelfCheck.swift" "$ROOT/tests/AIExperienceCheck.swift" \
-  "$ROOT/src/App/main.swift" \
+  "${ENTRY_SOURCES[@]}" \
   -framework AppKit -framework SwiftUI -framework WebKit -framework PDFKit -framework Carbon -framework ServiceManagement -framework Security -lsqlite3 \
   -o "$APP/Contents/MacOS/Perch"
 xcrun strip -S -x "$APP/Contents/MacOS/Perch"
@@ -71,4 +83,4 @@ for directory in CommandLine.arguments.dropFirst() {
 ' "$APP/Contents/Resources/markdown" "$APP/Contents/Resources/internal"
 bash "$ROOT/scripts/sign-app.sh" "$APP"
 printf '[%s] [完成] %s\n' "$(date '+%H:%M:%S')" "$APP"
-if [[ "${1:-}" == "--run" ]]; then open "$APP"; fi
+if [[ "$RUN" == 1 ]]; then open "$APP"; fi

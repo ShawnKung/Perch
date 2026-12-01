@@ -100,7 +100,7 @@ Makefile        常用开发命令
 
 运行 `make test` 检查编译、签名和隔离数据自检，`make check` 运行完整回归，`make help` 查看专项检查和预览命令。GUI 回归需要可用的 macOS 桌面会话；检查只使用隔离配置和合成数据。
 
-源码仍通过 `swiftc` 构建，无需 Xcode 工程或 Swift Package。新增 Swift 文件时更新 `build.sh` 中对应的编译列表；Swift 自检随主程序编译，钥匙串组件单独构建。更多协作约定见 [AGENTS.md](AGENTS.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+源码仍通过 `swiftc` 构建，无需 Xcode 工程或 Swift Package。新增应用 Swift 文件时更新 `build.sh` 中对应的编译列表；正式包为 `build/Perch.app`，`make build-self-test` 将全部 Swift 自检与隔离预览编入 `build/self-test/Perch.app`，钥匙串组件单独构建。测试命令自动使用自检包，安装与发布使用正式包。更多协作约定见 [AGENTS.md](AGENTS.md)，贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 隐私
 
