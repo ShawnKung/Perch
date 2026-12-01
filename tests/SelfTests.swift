@@ -1355,6 +1355,9 @@ final class LayoutSelfCheck {
                 if CommandLine.arguments.contains("--verify-tab-burst") {
                     await verifyTabBurst()
                 }
+                if CommandLine.arguments.contains("--verify-tab-insertion") {
+                    await verifyTabInsertion()
+                }
                 if CommandLine.arguments.contains("--compact") && CommandLine.arguments.contains("--verify-preview") {
                     verify(width: 32)
                     print("PASS: collapsed tab icon and highlight centers align")
@@ -3299,6 +3302,59 @@ final class LayoutSelfCheck {
         await settle()
         print("PASS: native close-button wipes, continuous insertion/removal of the new-tab button, stable moving-row hover and activation history")
         fflush(stdout)
+    }
+    private func verifyTabInsertion() async {
+        let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
+        defer { store.tabs = savedTabs; store.tabGroups = savedGroups; store.selected = savedSelection }
+        let fixture = HomePageFixture(store: store, panel: panel)
+        for count in [4, 14, 18, 30] {
+            store.tabs = (0..<count).map { Tab(title: "插入合成 \($0)", address: "") }
+            store.tabGroups = []
+            let source = store.tabs.last!.id
+            store.tabs[count - 1].address = "http://127.0.0.1:9/insertion-source"
+            store.activate(source)
+            await settle()
+            let web = store.cachedBrowser(for: source)!.webView
+            web.loadHTMLString("""
+                <title>Insertion fixture</title>
+                <a id="insert" target="_blank" href="http://127.0.0.1:9/insertion-target"
+                   style="display:block;padding:40px">Open synthetic tab</a>
+                """, baseURL: URL(string: "http://127.0.0.1:9"))
+            try! await AISelfCheck.wait { !web.isLoading && web.title == "Insertion fixture" }
+            await settle()
+            let list = table()
+            let clip = list.enclosingScrollView!.contentView
+            list.scrollRowToVisible(list.ids.firstIndex(of: source)!)
+            await settle()
+            var samples: [(top: CGFloat, offset: CGFloat, height: CGFloat, document: CGFloat)] = []
+            func sample() {
+                let row = list.ids.firstIndex(of: source)!
+                let point = list.convert(NSPoint(x: 0, y: list.rect(ofRow: row).minY), to: panel.contentView!)
+                samples.append((panel.contentView!.isFlipped ? point.y : panel.contentView!.bounds.maxY - point.y, clip.bounds.minY,
+                                clip.bounds.height, list.bounds.height))
+            }
+            sample()
+            let timer = Timer(timeInterval: 0.008, repeats: true) { _ in
+                MainActor.assumeIsolated { sample() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            try! await fixture.click("#insert", web: web)
+            await settle()
+            timer.invalidate()
+            sample()
+            precondition(store.tabs.count == count + 1 && store.tabs[count].id != source,
+                         "Native target-blank click must insert immediately after its source")
+            let first = samples[0].top
+            let descent = samples.map { $0.top - first }.max()!
+            precondition(descent <= 0.5, "A bottom-tab insertion must not move existing rows down")
+            for (previous, next) in zip(samples, samples.dropFirst()) {
+                precondition(next.offset >= previous.offset - 0.5,
+                             "Insertion scrolling must not rebound as the viewport grows")
+            }
+            print("MEASURE: insertion count=\(count), descent=\(descent), start=\(samples[0]), end=\(samples.last!)")
+            fflush(stdout)
+        }
+        print("PASS: native bottom-tab links insert immediately after the source without list displacement or scroll rebound")
     }
     private func verifyTabBurst() async {
         SelfTests.prepareAccessibility()

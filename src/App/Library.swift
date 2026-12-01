@@ -128,7 +128,8 @@ struct TabSidebar: View, Animatable {
         GeometryReader { geometry in
             let availableHeight = max(0, geometry.size.height - 81 - (store.availableUpdate == nil ? 0 : 40))
             VStack(alignment: .leading, spacing: 4) {
-                NativeTabList(store: store, compact: compact, expansion: expansion)
+                NativeTabList(store: store, compact: compact, expansion: expansion,
+                              targetViewportHeight: min(CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight, availableHeight))
                     .frame(height: min(contentHeight, availableHeight))
                     .padding(.leading, -2 - TabListContainer.railGutter)
                     .padding(.trailing, -2)

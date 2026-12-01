@@ -397,6 +397,7 @@ final class TabListContainer: NSView {
     private let bottomFade = CAGradientLayer()
     var insertionToReveal: UUID?
     var insertingRows = false
+    var targetViewportHeight: CGFloat = 0
     override var isFlipped: Bool { true }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -431,7 +432,12 @@ final class TabListContainer: NSView {
         let bottom = min(rect.maxY + Self.bottomFadeHeight, table.convert(table.bounds, to: clip).maxY)
         var target = viewport
         if rect.minY < viewport.minY { target.origin.y = rect.minY }
-        else if bottom > viewport.maxY { target.origin.y += bottom - viewport.maxY }
+        // The row wipe and SwiftUI viewport have independent animation clocks.
+        // Reveal against the final viewport so short lists do not scroll and rebound
+        // while the growing viewport catches up with the new row.
+        else if bottom > viewport.minY + max(viewport.height, targetViewportHeight) {
+            target.origin.y += bottom - viewport.minY - max(viewport.height, targetViewportHeight)
+        }
         if target.origin != viewport.origin {
             clip.scroll(to: clip.constrainBoundsRect(target).origin)
             scroll.reflectScrolledClipView(clip)
@@ -856,6 +862,7 @@ struct NativeTabList: NSViewRepresentable {
     @ObservedObject var store: Store
     var compact = false
     var expansion: CGFloat = 1
+    var targetViewportHeight: CGFloat = 0
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeNSView(context: Context) -> TabListContainer {
         let table = TabTable()
@@ -910,6 +917,7 @@ struct NativeTabList: NSViewRepresentable {
     }
     func updateNSView(_ container: TabListContainer, context: Context) {
         container.expansion = expansion
+        container.targetViewportHeight = targetViewportHeight
         let scroll = container.scroll
         guard let table = scroll.documentView as? TabTable else { return }
         scroll.hasVerticalScroller = false
