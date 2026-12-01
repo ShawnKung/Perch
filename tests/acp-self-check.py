@@ -143,7 +143,22 @@ def agent():
                     "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"},
                                 {"optionId": "deny", "name": "拒绝", "kind": "reject_once"}]}})
                 continue
-            if "timeline fixture" in prompt:
+            if "local files fixture" in prompt:
+                report = pathlib.Path("reports") / "说明 file.md"
+                report.parent.mkdir(exist_ok=True)
+                report.write_text("Synthetic local file\n", encoding="utf-8")
+                located = pathlib.Path("located") / "定位.md"
+                located.parent.mkdir(exist_ok=True)
+                located.write_text("Synthetic located file\n", encoding="utf-8")
+                update("tool_call", toolCallId="files", title="生成文档", status="in_progress",
+                       locations=[{"path": str(located.resolve()), "line": 1}])
+                update("tool_call_update", toolCallId="files", status="completed")
+                text(f"[相对文件](<reports/说明 file.md>) [绝对文件](<{report.resolve()}>) "
+                     f"[定位文件](定位.md) [丢失文件](missing.md) "
+                     "[远程文件](file://remote.invalid/report.md) [不支持](javascript:alert%281%29)\n\n")
+                update("agent_message_chunk", content={"type": "resource_link", "name": "文件 URI",
+                                                       "uri": report.resolve().as_uri()})
+            elif "timeline fixture" in prompt:
                 update("agent_thought_chunk", content={"type": "text", "text": "先检查。"})
                 text("我先检查 👩🏽‍💻。\n\n")
                 update("tool_call", toolCallId="read", title="读取夹具", status="in_progress",

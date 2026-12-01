@@ -58,6 +58,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var draftRevision = 0
     private var thumbnails: [UUID: String] = [:]
     private var savedFiles: [UUID: URL] = [:]
+    var openLocalFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    var revealLocalFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var presentLocalFileMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
+        menu.popUp(positioning: nil, at: point, in: web)
+    }
     let markdown = AIMarkdownView.Coordinator(height: .constant(0))
     private var ai: AIController { controllerAI! }
     private var session: AISession { ai.sessions[owner] ?? AISession(id: owner) }
@@ -414,6 +419,24 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "settings": ai.select(ai.provider(for: owner).id); store.openSettings(.ai)
         case "open":
             if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+        case "openFile", "fileMenu":
+            guard let id, let raw = body["path"] as? String,
+                  let message = session.messages.first(where: { $0.id == id && $0.role == "assistant" }) else { return }
+            let locations = (message.agentTools ?? []).flatMap { $0.locations ?? [] }
+            guard !raw.isEmpty, message.text.contains(raw) || locations.contains(where: { $0.path == raw }) else { return }
+            do {
+                let target = locations.contains(where: { $0.path == raw }) ? URL(fileURLWithPath: raw).absoluteString : raw
+                let url = try AILocalFileLink.resolve(target, directory: session.agentBinding?.configuration.directory, locations: locations)
+                fileError = nil
+                if action == "fileMenu" {
+                    guard let x = body["x"] as? Double, let y = body["y"] as? Double,
+                          x.isFinite, y.isFinite, x >= 0, y >= 0, x <= web.bounds.width, y <= web.bounds.height else { return }
+                    let point = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y)
+                    presentLocalFileMenu(localFileMenu(url), point, web)
+                } else {
+                    guard openLocalFile(url) else { throw PerchError("无法打开文件：\(url.lastPathComponent)") }
+                }
+            } catch { fail(error) }
         case "file": fileAction(body)
         case "markdown":
             // Share native exports, table/diagram viewers and citation previews with the existing renderer.
@@ -427,6 +450,28 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         default: break
         }
         update()
+    }
+    private final class LocalFileAction: NSObject {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
+        @objc func activateFile(_ sender: Any?) { run() }
+    }
+    private func localFileMenu(_ url: URL) -> NSMenu {
+        let menu = NSMenu()
+        for (title, reveal) in [("打开", false), ("在 Finder 中显示", true)] {
+            let action = LocalFileAction { [weak self] in
+                guard let self else { return }
+                do {
+                    let current = try AILocalFileLink.resolve(url.absoluteString, directory: nil)
+                    if reveal { self.revealLocalFile(current) }
+                    else if !self.openLocalFile(current) { throw PerchError("无法打开文件：\(current.lastPathComponent)") }
+                    self.fileError = nil; self.update()
+                } catch { self.fail(error) }
+            }
+            let item = menu.addItem(withTitle: title, action: #selector(LocalFileAction.activateFile(_:)), keyEquivalent: "")
+            item.target = action; item.representedObject = action
+        }
+        return menu
     }
     private func fileAction(_ body: [String: Any]) {
         guard let raw = body["message"] as? String, let messageID = UUID(uuidString: raw),

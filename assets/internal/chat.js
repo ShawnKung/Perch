@@ -80,6 +80,13 @@
     } catch (_) {}
     return a;
   }
+  function localFileLink(a,path,messageID) {
+    a.title=path;
+    a.onclick=event=>{event.preventDefault();send('openFile',{id:messageID,path});};
+    a.oncontextmenu=event=>{
+      event.preventDefault();send('fileMenu',{id:messageID,path,x:event.clientX,y:event.clientY});
+    };
+  }
   window.answerRootForSelection = selection => {
     const element = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
     const answer=element?.closest('.markdown');
@@ -295,7 +302,19 @@
     card.pending = null; card.markdownText = value.text; card.sourcesKey = signature(value.searchSources || []);
     const revision = ++card.revision, root = card.body;
     const diagramStates = new Map(Array.from(root.querySelectorAll('.mermaid-diagram'), d => [d.dataset.source,d]));
-    root.innerHTML = DOMPurify.sanitize(marked.parse(value.text,{gfm:true,breaks:true}),{
+    // Keep local destinations out of navigable URLs; only the native bridge opens files.
+    const fileLinks = new Map(), renderer = new marked.Renderer(), renderLink = renderer.link;
+    renderer.link = function(token) {
+      const raw = token.href;
+      if (raw && !raw.startsWith('#') && !raw.startsWith('//') &&
+          (!/^[a-z][a-z0-9+.-]*:/i.test(raw) || /^file:/i.test(raw))) {
+        const key = '#perch-local-'+fileLinks.size;
+        fileLinks.set(key,raw);
+        return renderLink.call(this,{...token,href:key});
+      }
+      return renderLink.call(this,token);
+    };
+    root.innerHTML = DOMPurify.sanitize(marked.parse(value.text,{gfm:true,breaks:true,renderer}),{
       USE_PROFILES:{html:true}, FORBID_TAGS:['style','form','iframe','img','button','input','select','textarea'], FORBID_ATTR:['style','id','name']
     });
     root.querySelectorAll('pre').forEach(pre => {
@@ -307,6 +326,11 @@
     });
     root.querySelectorAll('table').forEach(enhanceTable);
     root.querySelectorAll('a').forEach(a => {
+      const path = fileLinks.get(a.getAttribute('href'));
+      if (path) {
+        localFileLink(a,path,value.id);
+        return;
+      }
       try {
         const url = new URL(a.href);
         if (!['http:','https:'].includes(url.protocol) || url.username || url.password) { a.removeAttribute('href'); return; }
@@ -368,16 +392,23 @@
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
-  function updateTool(details,tool) {
+  function updateTool(details,tool,messageID) {
     if(!details.firstChild) {
-      details.append(node('summary'),node('pre','plain-text'));
+      details.append(node('summary'),node('pre','plain-text'),node('div','tool-files small'));
       anchorDisclosure(details.firstChild);
     }
     details.dataset.tool=tool.id;
     text(details.firstChild,`${toolLabels[tool.status]||tool.status} · ${tool.title}`);
     details.classList.toggle('running',['pending','in_progress'].includes(tool.status));
-    text(details.lastChild,[tool.input&&'输入\n'+tool.input,tool.detail&&'结果\n'+tool.detail].filter(Boolean).join('\n\n'));
-    details.lastChild.hidden=!tool.input&&!tool.detail;
+    const content = details.children[1], files = details.children[2];
+    text(content,[tool.input&&'输入\n'+tool.input,tool.detail&&'结果\n'+tool.detail].filter(Boolean).join('\n\n'));
+    content.hidden=!tool.input&&!tool.detail;
+    preserve('signature',files,signature(tool.locations),()=>{
+      files.replaceChildren(...(tool.locations||[]).map(location=>{
+        const a=node('a','',location.path);a.href='#';localFileLink(a,location.path,messageID);
+        return a;
+      }));
+    });
   }
   function updateTimeline(card,value,active) {
     const retained=new Set();
@@ -408,7 +439,7 @@
         reasoning(part,(value.reasoning||'').slice(Math.max(0,block.start),block.end),running);
       } else if(block.kind==='tool') {
         const tool=(value.agentTools||[]).find(tool=>tool.id===block.toolID);
-        if(tool)updateTool(part.root,tool);
+        if(tool)updateTool(part.root,tool,value.id);
       } else if(block.kind==='plan') {
         preserve('signature',part.root,signature(value.agentPlan),()=>{
           part.root.replaceChildren(...(value.agentPlan||[]).map(item=>
@@ -482,7 +513,7 @@
       for(const tool of timeline?[]:value.agentTools||[]){
         const details=node('details');
         details.dataset.tool=tool.id;details.open=opened.has(tool.id);
-        updateTool(details,tool);
+        updateTool(details,tool,value.id);
         card.agent.append(details);
       }
       if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));

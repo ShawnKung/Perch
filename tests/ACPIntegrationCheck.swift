@@ -5,6 +5,40 @@ import WebKit
 /// Exercises actual subprocess/JSON-RPC, loopback MCP and isolated WebKit events.
 @MainActor
 enum ACPIntegrationCheck {
+    static func localFileResolution(directory: URL) throws {
+        let file = directory.appendingPathComponent("说明 file.md")
+        try Data("Synthetic document".utf8).write(to: file)
+        let expected = file.resolvingSymlinksInPath()
+        for raw in ["说明 file.md", "./说明%20file.md", file.path, file.absoluteString + "#L12"] {
+            let resolved = try AILocalFileLink.resolve(raw, directory: directory.path)
+            precondition(resolved == expected)
+        }
+        let location = AIAgentFileLocation(path: expected.path, line: 12)
+        let located = try AILocalFileLink.resolve("说明 file.md", directory: nil, locations: [location])
+        precondition(located == expected)
+        let other = AIAgentFileLocation(path: directory.appendingPathComponent("other/说明 file.md").path)
+        for (raw, base, locations) in [
+            ("missing.md", directory.path as String?, []),
+            ("说明 file.md", nil, []),
+            ("说明 file.md", directory.path, [location, other]),
+            ("file://remote.invalid/说明.md", directory.path, []),
+            ("//remote.invalid/说明.md", directory.path, []),
+            ("javascript:alert(1)", directory.path, []),
+            ("https://example.com/file.md", directory.path, []),
+            ("#heading", directory.path, []),
+            ("file:///tmp/%00.md", directory.path, []),
+            ("file:///tmp/file.md?open=1", directory.path, [])
+        ] as [(String, String?, [AIAgentFileLocation])] {
+            var rejected = false
+            do { _ = try AILocalFileLink.resolve(raw, directory: base, locations: locations) }
+            catch { rejected = true }
+            precondition(rejected)
+        }
+        let oldTool = try JSONDecoder().decode(AIAgentTool.self,
+            from: Data(#"{"id":"legacy","title":"Read","status":"completed"}"#.utf8))
+        precondition(oldTool.locations == nil)
+        print("PASS: local path/URI/Unicode/space/fragment resolution, unique ACP location, ambiguous/missing/remote/scheme rejection and legacy tool decode")
+    }
     static func run(python: String, script: String, pageURL: String) async throws {
         setbuf(stdout, nil)
         guard python.hasPrefix("/"), script.hasPrefix("/"), URL(string: pageURL)?.host == "127.0.0.1" else {
@@ -15,6 +49,7 @@ enum ACPIntegrationCheck {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-acp-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        try localFileResolution(directory: directory)
         let ai = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { ai.shutdown() }
         func configure(_ controller: AIController, mode: String = "normal") -> AIConfiguration {
@@ -389,6 +424,133 @@ enum ACPIntegrationCheck {
             "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'")
         try await AIChatPageSelfCheck.check(web, "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'", "工具与思考干扰了回答引用偏移")
         print("PASS: interleaved thought/text/tool order, UTF-16 boundaries, late tool updates, native disclosure identity and quoted answer offsets")
+
+        let local = try await send(store.ai, "local files fixture", owner: uiOwner)
+        guard local.error == nil, let localMessage = local.messages.last,
+              let locations = localMessage.agentTools?.first?.locations,
+              locations.count == 1, locations[0].line == 1 else {
+            throw PerchError("Local fixture failed: error=\(local.error ?? "none"), tools=\(local.messages.last?.agentTools?.count ?? -1), locations=\(local.messages.last?.agentTools?.first?.locations?.count ?? -1)")
+        }
+        let restoredLocal = try JSONDecoder().decode(AISession.self, from: JSONEncoder().encode(local))
+        precondition(restoredLocal.agentBinding == local.agentBinding &&
+                     restoredLocal.messages.last?.agentTools?.first?.locations == locations)
+        let controller = web.controller!
+        let defaultOpen = controller.openLocalFile
+        let defaultReveal = controller.revealLocalFile, defaultMenu = controller.presentLocalFileMenu
+        var opened: [URL] = []
+        var revealed: [URL] = [], fileMenu: NSMenu?
+        controller.openLocalFile = { opened.append($0); return true }
+        controller.revealLocalFile = { revealed.append($0) }
+        controller.presentLocalFileMenu = { menu, _, _ in fileMenu = menu }
+        defer {
+            controller.openLocalFile = defaultOpen; controller.revealLocalFile = defaultReveal
+            controller.presentLocalFileMenu = defaultMenu
+        }
+        let localSelector = ".assistant:last-of-type"
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .markdown')?.textContent.includes('文件 URI')")
+        func prepareFile(_ label: String) async throws {
+            _ = try await web.callAsyncJavaScript("""
+                document.querySelectorAll('[data-test-file]').forEach(a=>a.removeAttribute('data-test-file'));
+                const a=[...document.querySelectorAll(selector+' a')].find(a=>a.textContent===label);
+                if(!a)throw new Error('Missing file link: '+label);
+                a.dataset.testFile='true';a.scrollIntoView({block:'center'});return true;
+                """, arguments: ["selector": localSelector, "label": label], in: nil, contentWorld: .defaultClient)
+        }
+        func filePoint() async throws -> NSPoint {
+            let point = try await web.callAsyncJavaScript("""
+                const a=document.querySelector('[data-test-file]'),r=[...a.getClientRects()].find(r=>r.width>0&&r.height>0);
+                const x=r.left+r.width/2,y=r.top+r.height/2;
+                if(document.elementFromPoint(x,y)?.closest('a')!==a)throw new Error('File link native point misses its text');
+                return {x,y};
+                """, arguments: [:], in: nil, contentWorld: .defaultClient) as! [String: Double]
+            return web.convert(NSPoint(x: point["x"]!, y: web.isFlipped ? point["y"]! : web.bounds.height - point["y"]!), to: nil)
+        }
+        func clickFile(_ label: String) async throws {
+            try await prepareFile(label)
+            try await fixture.focus()
+            let point = try await filePoint()
+            fixture.mouse(.mouseMoved, at: point)
+            try await Task.sleep(nanoseconds: 40_000_000)
+            fixture.mouse(.leftMouseDown, at: point)
+            try await Task.sleep(nanoseconds: 40_000_000)
+            fixture.mouse(.leftMouseUp, at: point)
+            try await Task.sleep(nanoseconds: 120_000_000)
+        }
+        // No file is opened until a native click reaches its link.
+        precondition(opened.isEmpty)
+        for label in ["相对文件", "绝对文件", "文件 URI"] {
+            let count = opened.count
+            try await clickFile(label)
+            try await AISelfCheck.wait { opened.count == count + 1 }
+            guard opened.last?.path == directory.appendingPathComponent("reports/说明 file.md").resolvingSymlinksInPath().path else {
+                throw PerchError("Native \(label) opened unexpected path: \(opened.last?.path ?? "none")")
+            }
+            print("PASS: native local \(label) click")
+        }
+        let locatedURL = URL(fileURLWithPath: locations[0].path).resolvingSymlinksInPath()
+        try await clickFile("定位文件")
+        try await AISelfCheck.wait { opened.count == 4 }
+        guard opened.last == locatedURL else {
+            throw PerchError("ACP location mismatch: actual=\(opened.last?.path ?? "none"), expected=\(locatedURL.path)")
+        }
+        try await fixture.click(localSelector + " [data-tool='files'] summary", web: web)
+        try await fixture.click(localSelector + " .tool-files a", web: web)
+        guard opened.count == 5 && opened.last == locatedURL else {
+            throw PerchError("Native tool file click failed: count=\(opened.count), path=\(opened.last?.path ?? "none")")
+        }
+        print("PASS: native local filename and tool location clicks")
+        try await prepareFile("相对文件")
+        _ = try await web.callAsyncJavaScript("document.querySelector('[data-test-file]').scrollIntoView({block:'center'});return true",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        let menuPoint = try await filePoint()
+        fixture.mouse(.mouseMoved, at: menuPoint)
+        fixture.mouse(.rightMouseDown, at: menuPoint)
+        fixture.mouse(.rightMouseUp, at: menuPoint)
+        try await AISelfCheck.wait { fileMenu != nil }
+        guard fileMenu!.items.map(\.title) == ["打开", "在 Finder 中显示"] && opened.count == 5 else {
+            throw PerchError("Native right click changed open count or menu: count=\(opened.count), titles=\(fileMenu!.items.map(\.title))")
+        }
+        let openItem = fileMenu!.items[0], revealItem = fileMenu!.items[1]
+        guard NSStringFromSelector(openItem.action!) == "activateFile:",
+              NSStringFromSelector(revealItem.action!) == "activateFile:" else {
+            throw PerchError("File menu action resolved to an unexpected Objective-C selector")
+        }
+        print("PASS: native right click reaches the two-item file menu")
+        _ = revealItem.target?.perform(revealItem.action!, with: revealItem)
+        guard revealed.count == 1 && revealed[0] == opened[0] && opened.count == 5 else {
+            throw PerchError("Finder action failed: revealed=\(revealed.count), opened=\(opened.count)")
+        }
+        _ = openItem.target?.perform(openItem.action!, with: openItem)
+        guard opened.count == 6 && opened.last == opened[0] else { throw PerchError("Native file menu open action failed") }
+        let openedCount = opened.count
+        let protectedDraft = store.ai.drafts[uiOwner], protectedOwner = store.chatOwner, selected = store.selected
+        try await clickFile("丢失文件")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('file-error').textContent.includes('不存在')")
+        try await clickFile("远程文件")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('file-error').textContent.includes('本机')")
+        precondition(opened.count == openedCount && store.ai.drafts[uiOwner] == protectedDraft &&
+                     store.chatOwner == protectedOwner && store.selected == selected)
+        try await AIChatPageSelfCheck.check(web,
+            "![...document.querySelectorAll('.assistant:last-of-type a')].find(a=>a.textContent==='不支持')?.hasAttribute('href')",
+            "Unsupported file link protocol remained clickable")
+        let neverOpen = directory.appendingPathComponent("not-in-message.md")
+        try Data("Fixture".utf8).write(to: neverOpen)
+        _ = try await web.callAsyncJavaScript("""
+            window.webkit.messageHandlers.perchInternal.postMessage({action:'openFile',owner,conversation,
+                id,path});return true;
+            """, arguments: ["owner": uiOwner.uuidString, "conversation": local.id.uuidString,
+                "id": localMessage.id.uuidString, "path": neverOpen.path], in: nil, contentWorld: .defaultClient)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        precondition(opened.count == openedCount)
+        controller.openLocalFile = { _ in false }
+        try await clickFile("相对文件")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('file-error').textContent.includes('无法打开')")
+        try FileManager.default.removeItem(at: opened[0])
+        _ = revealItem.target?.perform(revealItem.action!, with: revealItem)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('file-error').textContent.includes('不存在')")
+        precondition(revealed.count == 1)
+        controller.openLocalFile = defaultOpen
+        print("PASS: native left/right file link events, open/Finder menu actions, local Markdown/absolute/file URI and ACP locations, metadata round trip, missing/remote/forged rejection and unchanged conversation/draft")
 
         precondition(store.ai.send("permission fixture", tab: uiOwner, browser: nil, usePage: false))
         try await AISelfCheck.wait { store.ai.permissions[uiOwner] != nil }

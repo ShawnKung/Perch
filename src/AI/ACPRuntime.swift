@@ -238,6 +238,10 @@ final class ACPRuntime {
             var tool = index.map { tools[$0] } ?? AIAgentTool(id: id, title: "工具调用", status: "pending")
             if let title = update["title"] as? String { tool.title = String(title.prefix(1000)) }
             if let status = update["status"] as? String { tool.status = String(status.prefix(64)) }
+            if let locations = update["locations"] {
+                guard let values = locations as? [[String: Any]] else { throw PerchError("Agent 文件位置无效。") }
+                tool.locations = try AIAgentFileLocation.parse(values)
+            }
             if let input = update["rawInput"] {
                 if let input = input as? String { tool.input = String(input.prefix(8000)) }
                 else if JSONSerialization.isValidJSONObject(input) {
@@ -246,6 +250,10 @@ final class ACPRuntime {
                 }
             }
             if let content = update["content"] as? [[String: Any]] {
+                if update["locations"] == nil {
+                    let paths = content.filter { $0["type"] as? String == "diff" }.compactMap { $0["path"] as? String }
+                    if !paths.isEmpty { tool.locations = try AIAgentFileLocation.parse(paths.map { ["path": $0] }) }
+                }
                 tool.detail = String(try content.map { item in
                     if let content = item["content"] as? [String: Any] { return try contentText(content) }
                     if item["type"] as? String == "diff" {
@@ -284,7 +292,12 @@ final class ACPRuntime {
         switch content["type"] as? String {
         case "text": return content["text"] as? String ?? ""
         case "resource_link":
-            return "\n\(content["name"] as? String ?? "资源")：\(content["uri"] as? String ?? "")\n"
+            let name = (content["name"] as? String ?? "资源").replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+                .replacingOccurrences(of: "\n", with: " ")
+            let uri = (content["uri"] as? String ?? "").replacingOccurrences(of: "<", with: "%3C")
+                .replacingOccurrences(of: ">", with: "%3E").replacingOccurrences(of: "\n", with: "%0A")
+            return "\n[\(name)](<\(uri)>)\n"
         case "resource":
             let resource = content["resource"] as? [String: Any] ?? [:]
             return "\n\(resource["text"] as? String ?? resource["uri"] as? String ?? "二进制资源")\n"

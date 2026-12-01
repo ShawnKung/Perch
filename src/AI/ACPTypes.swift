@@ -53,6 +53,24 @@ struct AIAgentTool: Codable, Identifiable {
     var status: String
     var detail: String?
     var input: String?
+    var locations: [AIAgentFileLocation]?
+}
+
+struct AIAgentFileLocation: Codable, Equatable {
+    let path: String
+    var line: Int?
+
+    static func parse(_ values: [[String: Any]]) throws -> [Self] {
+        guard values.count <= 256 else { throw PerchError("Agent 文件位置过多。") }
+        return try values.map { value in
+            guard let path = value["path"] as? String, path.hasPrefix("/"), !path.hasPrefix("//"),
+                  path.utf8.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !path.contains("\\") else { throw PerchError("Agent 文件位置无效。") }
+            let line = value["line"] as? Int
+            guard line == nil || line! >= 0 else { throw PerchError("Agent 文件行号无效。") }
+            return Self(path: path, line: line)
+        }
+    }
 }
 
 /// Display order references existing text and tool state, never duplicates history.
