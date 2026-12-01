@@ -698,8 +698,8 @@ extension AISelfCheck {
                 try await Task.sleep(nanoseconds: 200_000_000)
                 host.layoutSubtreeIfNeeded()
                 if let table = views(host, of: AIHistoryTable.self).first {
-                    let selectedIDs = table.selectedRowIndexes.compactMap { table.conversationIDs[$0] }
-                    precondition(selectedIDs == [session.id], "Font changes must preserve the active history row")
+                    let selectedIDs = Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] })
+                    precondition(selectedIDs == [session.id], "Font changes must preserve the active conversation across history groups")
                     table.layoutSubtreeIfNeeded()
                     for row in 0..<table.numberOfRows {
                         guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? AIHistoryCell else { continue }
