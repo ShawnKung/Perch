@@ -418,7 +418,7 @@ struct PasswordPrompt: View {
                     } catch { self.error = error.localizedDescription }
                 }.keyboardShortcut(.defaultAction).disabled(password.isEmpty)
             }
-        }.padding(24).frame(width: 380)
+        }.buttonStyle(.plain).padding(24).frame(width: 380)
             .onAppear { username = candidate.username; password = candidate.password }
     }
 }

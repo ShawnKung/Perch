@@ -2138,11 +2138,17 @@ struct BrowserScreen: View {
                     Image(systemName: "wifi.exclamationmark").font(.system(size: 32)).foregroundStyle(Style.muted)
                     Text("暂时无法显示这个网页").font(.title3.weight(.semibold))
                     Text(error).font(.callout).foregroundStyle(Style.muted).multilineTextAlignment(.center)
-                    Button("重新加载") {
+                    Button {
                         if let url = URLInput.parse(browser.address) { browser.load(url) }
-                    }.buttonStyle(.borderedProminent).tint(Style.accent)
+                    } label: {
+                        Text("重新加载").padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     if let url = browser.httpAlternative {
-                        Button("使用 HTTP 打开") { browser.load(url) }.buttonStyle(.bordered)
+                        Button { browser.load(url) } label: {
+                            Text("使用 HTTP 打开").padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     }
                 }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity).background(Style.paper)
             } else {
@@ -2289,10 +2295,14 @@ struct AddSite: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { store.adding = false }.keyboardShortcut(.cancelAction)
-                Button("添加网站") {
+                Button("取消") { store.adding = false }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                Button {
                     if store.add(title: title, address: address) { store.adding = false }
-                }.buttonStyle(.borderedProminent).tint(Style.accent)
+                } label: {
+                    Text("添加网站").padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     .keyboardShortcut(.defaultAction).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(28).frame(width: 380).onAppear { focus = true }
@@ -2576,7 +2586,7 @@ struct RootView: View {
                     }
             }
         }
-        .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
+        .buttonStyle(.plain).foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $store.adding) { AddSite(store: store) }
         .sheet(item: $store.pendingPassword) { candidate in PasswordPrompt(store: store, candidate: candidate) }

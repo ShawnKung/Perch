@@ -149,7 +149,7 @@ struct AIClarificationCard: View {
                 Button("提交并继续") { submit(Array(values.prefix(clarification.questions.count))) }
                     .disabled(!enabled || clarification.response(Array(values.prefix(clarification.questions.count))) == nil)
             } else { Text("已提交").font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(Style.muted) }
-        }.padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
             .disabled(!enabled && clarification.answers == nil)
     }
 }

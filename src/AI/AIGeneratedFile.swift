@@ -170,7 +170,7 @@ struct AIGeneratedFileCard: View {
                     .buttonStyle(.plain).font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(Style.accent)
             }
             if let error { Text(error).font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(.red).textSelection(.enabled) }
-        }.font(.system(size: theme.chatFontSize)).padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).font(.system(size: theme.chatFontSize)).padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
             .onChange(of: file.content) { _ in savedURL = nil; error = nil }
     }

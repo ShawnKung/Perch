@@ -1363,6 +1363,10 @@ extension AISelfCheck {
         })()
         """) as? Bool
         precondition(tableResult == true)
+        try await AIChatPageSelfCheck.check(web, """
+            [...document.querySelectorAll('button')].every(button=>
+                ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
+            """, "独立 Markdown 视图的表格按钮仍有边框")
         let strong = try await web.evaluateJavaScript("""
         document.querySelector('strong')?.textContent==='中文句子。' &&
         document.querySelector('code')?.textContent==='**代码。**中文'

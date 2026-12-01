@@ -605,6 +605,13 @@ enum AIChatPageSelfCheck {
         try await fixture.focus()
         _ = try await web.evaluateJavaScript("document.querySelector('.code-tools button').focus()")
         try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='1'")
+        try await check(web, """
+            [...document.querySelectorAll('button')].every(button=>{
+                const style=getComputedStyle(button);
+                return style.outlineStyle==='none' &&
+                    ['Top','Right','Bottom','Left'].every(side=>style['border'+side+'Width']==='0px');
+            })
+            """, "聊天或 Markdown 工具按钮仍有边框/焦点描边")
         _ = try await web.evaluateJavaScript("document.activeElement.blur()")
         try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='0'")
         print("PASS: native code-block hover, keyboard focus, hidden pointer boundary and unchanged layout; compact composer")

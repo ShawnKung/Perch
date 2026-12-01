@@ -123,7 +123,7 @@ struct BookmarkEditorView: View {
                 Button("完成") { if draft.save() { close() } }.keyboardShortcut(.defaultAction)
             }
         }
-        .textFieldStyle(.roundedBorder).padding(20).frame(width: 340)
+        .buttonStyle(.plain).textFieldStyle(.roundedBorder).padding(20).frame(width: 340)
         .background(.white, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Style.line).allowsHitTesting(false))
         .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
@@ -503,7 +503,7 @@ private struct BookmarkWebPreview: View {
             }
         }.frame(minWidth: 640, idealWidth: 960, maxWidth: .infinity,
                 minHeight: 420, idealHeight: 640, maxHeight: .infinity)
-            .background(Style.paper).tint(Style.accent).preferredColorScheme(.light)
+            .buttonStyle(.plain).background(Style.paper).tint(Style.accent).preferredColorScheme(.light)
             .ignoresSafeArea(.container, edges: .top)
             .onDisappear { browser.webView.stopLoading() }
     }

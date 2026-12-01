@@ -466,7 +466,7 @@ struct AIHistoryList: NSViewRepresentable {
             if let session = entry.session, !parent.archived {
                 let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: "archivebox", accessibilityDescription: "归档对话")!,
                                       target: cell, action: #selector(AIHistoryCell.archiveConversation))
-                button.isBordered = false; button.imagePosition = .imageOnly
+                button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
                 button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
                 button.toolTip = "归档对话"; button.setAccessibilityLabel("归档对话")
                 button.translatesAutoresizingMaskIntoConstraints = false

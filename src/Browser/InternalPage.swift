@@ -28,10 +28,11 @@ enum InternalPage {
         }
         return contents
     }()
+    static var buttonStyle: String { assets["buttons.css"] ?? "" }
     static func document(_ name: String, style: String = "") -> Data {
         let html = assets["\(name).html"] ?? ""
         guard !html.isEmpty else { return Data("<p>页面组件缺失，请重新安装 Perch。</p>".utf8) }
-        return Data(html.replacingOccurrences(of: "/* internal.css */", with: (assets["internal.css"] ?? "") + style).utf8)
+        return Data(html.replacingOccurrences(of: "/* internal.css */", with: (assets["internal.css"] ?? "") + buttonStyle + style).utf8)
     }
     static func install(_ name: String, handler: WKScriptMessageHandler, in configuration: WKWebViewConfiguration,
                         bridge: String = "perchInternal") {

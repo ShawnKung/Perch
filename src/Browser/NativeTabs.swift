@@ -757,7 +757,11 @@ private struct TabGroupEditor: View {
                     ForEach(TabGroupColor.allCases, id: \.self) { color in
                         Button { store.editTabGroup(id, color: color) } label: {
                             Circle().fill(Color(color.color)).frame(width: 16, height: 16)
-                                .padding(3).overlay(Circle().stroke(group.color == color ? Color.primary : .clear, lineWidth: 1.5))
+                                .overlay {
+                                    if group.color == color {
+                                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                                    }
+                                }.padding(3)
                         }.buttonStyle(TabGroupMenuButtonStyle()).help(color.name).accessibilityLabel(color.name)
                             .accessibilityValue(group.color == color ? "已选中" : "")
                     }

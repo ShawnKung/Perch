@@ -1401,6 +1401,10 @@ enum AISelfCheck {
         defer { if viewerWindow.isVisible { viewerWindow.close() } }
         try await wait { (viewerWeb.navigationDelegate as? AIDiagram)?.loaded == true }
         precondition(!(viewerWeb is AIMarkdownWebView), "Diagram wheels must not use conversation scroll forwarding")
+        try await AIChatPageSelfCheck.check(viewerWeb, """
+            [...document.querySelectorAll('button')].every(button=>
+                ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
+            """, "独立图表窗口按钮仍有边框")
         let viewerInteraction = try await viewerWeb.callAsyncJavaScript("""
         const card = document.querySelector('.diagram-viewer'), image = card.querySelector('.diagram-image');
         // Background WebKit windows can suspend animation frames.
