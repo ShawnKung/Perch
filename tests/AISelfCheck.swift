@@ -256,7 +256,7 @@ enum AISelfCheck {
             precondition(ai.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
             precondition(ai.newChatOwner(context: context, previous: owner, group: .web) == webOwner)
         }
-        precondition(ai.conversations.count == 2 && ai.sessions[owner]?.id == originalID)
+        precondition(ai.conversations.isEmpty && ai.activeConversations.isEmpty && ai.sessions[owner]?.id == originalID)
         precondition(ai.drafts[owner] == "Keep the original draft" && ai.drafts[webOwner] == "Separate web draft")
         precondition(ai.draftFiles[owner]?.first?.id == attachment.id && ai.draftReferences[owner] == [reference])
         precondition(ai.draftQuotes[owner] == quote && ai.composerSelections[owner]?.start == 2)
@@ -264,18 +264,22 @@ enum AISelfCheck {
         let restored = AIController(defaults: defaults, conversationDirectory: directory)
         defer { restored.shutdown() }
         precondition(restored.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
+        precondition(restored.conversations.isEmpty && restored.recentConversations.isEmpty)
         precondition(restored.drafts[owner] == ai.drafts[owner] &&
                      restored.draftFiles[owner]?.first?.id == attachment.id && restored.draftQuotes[owner] == quote)
         precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
+        precondition(ai.activeConversations.isEmpty)
         precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)
         precondition(ai.send("Reasoning fixture", tab: owner, browser: nil, usePage: false))
+        precondition(ai.activeConversations.map(\.id) == [originalID])
         let next = ai.newChatOwner(context: context, previous: owner, group: .chat)
         precondition(next != owner && ai.sessions[next]?.messages.isEmpty == true)
         for _ in 0..<10 {
             precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == next)
             precondition(ai.newChatOwner(context: context, previous: owner) == next)
         }
-        precondition(ai.conversations.count == 3 && ai.sessions[owner]?.id == originalID)
+        precondition(ai.conversations.count == 1 && ai.activeConversations.map(\.id) == [originalID] &&
+                     ai.sessions[owner]?.id == originalID)
         try await wait { ai.sessions[owner]?.requestID == nil }
         precondition(ai.sessions[owner]?.error == nil)
         ai.archiveConversations([ai.sessions[next]!.id])
@@ -2075,15 +2079,16 @@ enum AISelfCheck {
         restoredStore.ai.drafts[legacyDraftOwner] = "Recovered legacy draft"
         restoredStore.ai.drafts[blankDraftOwner] = "Independent blank draft"
         restoredStore.ai.recoverLegacyChatDrafts([legacyDraftOwner])
-        let recovered = restoredStore.ai.activeConversations.first { $0.id == restoredStore.ai.sessions[legacyDraftOwner]?.id }
-        precondition(recovered != nil, "A legacy draft-only Chat must have a history entry after migration")
+        let recovered = restoredStore.ai.sessions[legacyDraftOwner]!
+        precondition(!restoredStore.ai.activeConversations.contains { $0.id == recovered.id },
+                     "A legacy draft-only Chat must remain hidden from history")
         restoredStore.ai.seedPreview()
         let entry = restoredStore.ai.activeConversations.first { $0.messages.first?.text == "整理下一周的计划" }!
         restoredStore.openChat(owner: blankDraftOwner)
         restoredStore.openChat(conversation: entry.id)
         precondition(restoredStore.chatOwner != blankDraftOwner && restoredStore.ai.drafts[restoredStore.chatOwner] == nil &&
                      restoredStore.ai.drafts[blankDraftOwner] == "Independent blank draft")
-        restoredStore.openChat(conversation: recovered!.id)
+        restoredStore.openChat(conversation: recovered.id)
         precondition(restoredStore.chatOwner == legacyDraftOwner && restoredStore.ai.drafts[legacyDraftOwner] == "Recovered legacy draft")
         print("PASS: migrated draft-only Chat remains accessible and opening history does not inherit another draft")
         precondition(store.ai.save(config, key: "synthetic-key"))
@@ -2606,10 +2611,13 @@ enum AISelfCheck {
         precondition(store.ai.draftFiles[newOwner]?.first?.id == draftFile.id && store.ai.model(for: newOwner) == "alternate")
         try await clickPlus()
         precondition(store.chatOwner == newOwner && store.ai.drafts[newOwner] == "加号未发送的草稿 🙂")
+        try await wait { !table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
+        precondition(!store.ai.activeConversations.contains { $0.id == store.ai.sessions[newOwner]!.id })
         print("PASS: native plus mouse clicks return to the unsent draft with text, attachment and model selected through the picker")
         store.ai.selectModel("fixture", provider: config.id, tab: newOwner)
         try await fixture.click("#send", web: fullInput)
         try await wait { store.ai.sessions[newOwner]?.messages.isEmpty == false && store.ai.drafts[newOwner] == "" }
+        try await wait { table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
         try await wait { store.ai.sessions[newOwner]?.requestID == nil }
         precondition(store.ai.sessions[newOwner]?.error == nil && store.ai.sessions[newOwner]?.messages.last?.text.isEmpty == false)
         store.ai.selectModel("alternate", provider: config.id, tab: newOwner)
@@ -2618,6 +2626,7 @@ enum AISelfCheck {
         try await wait { store.chatOwner != sentOwner }
         newOwner = store.chatOwner
         precondition(store.ai.sessions[newOwner]?.messages.isEmpty == true && (store.ai.drafts[newOwner] ?? "").isEmpty)
+        try await wait { !table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
         precondition((store.ai.draftFiles[newOwner] ?? []).isEmpty && store.ai.model(for: newOwner) == "fixture")
         precondition(store.ai.model(for: sentOwner) == "alternate",
                      "The fresh chat and the sent conversation must retain independent model choices")

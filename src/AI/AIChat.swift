@@ -152,7 +152,7 @@ final class AIController: ObservableObject {
     var recentConversations: [AISession] {
         var records = conversations
         for session in sessions.values where !session.messages.isEmpty { records[session.id] = session }
-        return records.values.sorted { $0.updated > $1.updated }
+        return records.values.filter { !$0.messages.isEmpty }.sorted { $0.updated > $1.updated }
     }
     var activeConversations: [AISession] { recentConversations.filter { $0.isArchived != true } }
     var archivedConversations: [AISession] { recentConversations.filter { $0.isArchived == true } }
@@ -166,7 +166,7 @@ final class AIController: ObservableObject {
             guard conversations[session.id] == nil else { continue }
             session.origin = .chat
             sessions[owner] = session
-            // Legacy tab bindings are going away; give draft-only conversations a history entry.
+            // Keep legacy draft IDs recoverable; empty records stay out of visible history.
             conversations[session.id] = session
             recovered = true
         }
@@ -185,7 +185,7 @@ final class AIController: ObservableObject {
         var records = conversations
         for session in sessions.values where !session.messages.isEmpty { records[session.id] = session }
         return records.values.filter { session in
-            guard session.isArchived != true else { return false }
+            guard session.isArchived != true, !session.messages.isEmpty else { return false }
             let urls = (session.webPageURLs ?? []) + session.messages.flatMap {
                 $0.references.compactMap(\.url) + ($0.sourceURL.map { [$0] } ?? [])
             }
@@ -437,14 +437,13 @@ final class AIController: ObservableObject {
                 return AIHistoryGroup.group(for: session, archived: false, providers: providers) == target
             }) {
                 newChatOwners[context] = owner
-                conversations[sessions[owner]!.id] = sessions[owner]
                 saveConversations()
                 return owner
             }
             let owner = UUID()
             let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
                 providerID: provider.id, model: provider.agent == nil ? provider.model : "")
-            sessions[owner] = session; conversations[session.id] = session
+            sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
             draftQuotes[owner] = draftQuotes[previous]; composerSelections[owner] = composerSelections[previous]
@@ -483,7 +482,7 @@ final class AIController: ObservableObject {
         drafts[owner] = text
         guard let session = sessions[owner] else { return }
         let now = Date()
-        if !text.isEmpty && conversations[session.id] == nil { conversations[session.id] = session }
+        if !session.messages.isEmpty && conversations[session.id] == nil { conversations[session.id] = session }
         conversations[session.id]?.userActivity = now
         for key in Array(sessions.keys) where sessions[key]?.id == session.id {
             sessions[key]?.userActivity = now
