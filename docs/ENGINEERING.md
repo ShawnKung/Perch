@@ -169,4 +169,10 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 
 自动自检及 `--verify-preview` 使用 `SelfCheckApplication` 在应用事件分发入口按事件来源进程过滤桌面鼠标、滚轮和键盘输入，保留夹具通过 `NSApp.sendEvent` 派发的进程内事件及正常窗口生命周期通知。交互预览和正常运行不启用过滤；自检仍需串行运行，并在输入前确认窗口获得焦点，不移动系统鼠标或向系统注入事件。
 
+这些自检在创建 NSApplication 前，通过 UserDefaults 的易失参数域设置 `ApplePersistenceIgnoreState = true`、`NSQuitAlwaysKeepsWindows = false`，隔离 AppKit 窗口恢复。断言失败结束进程后，下一次检查不会被崩溃恢复确认弹窗阻塞；用户的持久化偏好与原有窗口恢复存档不受影响。
+
+原生按钮点击复用 `SelfTests.click`：先派发悬停事件，预排释放事件供 AppKit 同步 tracking 消费，再派发按下事件；释放事件的时间戳晚于按下事件。首页方向键夹具携带平台对应的 `function` 与 `numericPad` 标志。异步网页内容和原生编辑器焦点应等待实际 DOM 或 firstResponder 就绪，再保留原有结果断言。
+
+网页点击先等待目标有实际布局尺寸，再派发悬停和点击，兼容仅悬停显示的操作按钮。设置前进/后退等待 URL 与网页分类一致；目录切换等待 Swift 保存的 scope 回传并应用到网页，再继续操作。图片粘贴前确认 composer 持有网页焦点。不要用延长固定等待或重复执行替代这些就绪条件，也不要通过强制取消菜单后直接执行已关闭菜单的动作来模拟用户选择。
+
 书签编辑专项 `--ui-preview --verify-bookmark-editor --verify-preview` 通过 HTML 卡片几何定位首页按钮，再走原生菜单、编辑及点击事件。若直接运行二进制出现应用失去激活、子窗口提前关闭，可通过 `open -n -W --stdout /tmp/perch-bookmarks.log --stderr /tmp/perch-bookmarks.err build/self-test/Perch.app --args --ui-preview --verify-bookmark-editor --verify-preview` 标准启动；检查日志中两条书签编辑最终 PASS，不以启动器退出码代替断言。阅读位置专项先通过原生点击激活阅读视口，再用滚轮退出底部跟随并建立持久化锚点，避免初始化布局与夹具直接设置 scrollTop 竞争。

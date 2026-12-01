@@ -1278,13 +1278,8 @@ enum AISelfCheck {
     }
     static func markdown() async throws {
         let coordinator = AIMarkdownView.Coordinator(height: .constant(100))
-        let web = AIMarkdownView.webView(handler: coordinator)
-        web.navigationDelegate = coordinator
-        let window = Panel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = web; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        defer { window.orderOut(nil); web.configuration.userContentController.removeScriptMessageHandler(forName: "markdown") }
-        try await wait { coordinator.loaded }
-        _ = try await web.callAsyncJavaScript("renderMarkdown(text)", arguments: ["text": """
+        // Use the initial-render path so didFinish cannot overwrite the fixture with empty text.
+        coordinator.text = """
         ## Markdown fixture
         **Bold** and [link](https://example.com)
 
@@ -1299,7 +1294,14 @@ enum AISelfCheck {
         | 1 | 2 |
 
         <script>window.unwanted = true</script>
-        """], in: nil, contentWorld: .page)
+        """
+        let web = AIMarkdownView.webView(handler: coordinator)
+        web.navigationDelegate = coordinator
+        let window = Panel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = web; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); web.configuration.userContentController.removeScriptMessageHandler(forName: "markdown") }
+        try await wait { coordinator.loaded }
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('#content table td')")
         let result = try await web.callAsyncJavaScript("""
         return !!document.querySelector('h2') && !!document.querySelector('strong') &&
           !!document.querySelector('blockquote') && document.querySelectorAll('pre button').length === 2 &&
@@ -2547,13 +2549,7 @@ enum AISelfCheck {
         let tabBeforeNew = store.selected
         func mouseClick(_ view: NSView) {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
-                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-                if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
-                else { NSApp.sendEvent(event) }
-            }
+            SelfTests.click(point, in: window)
         }
         func currentPlus() -> NSButton? {
             (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
@@ -2772,10 +2768,25 @@ enum AISelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelectorAll('.message').length===16 && document.getElementById('scroll').scrollTop>1000")
         // Leave bottom-follow mode through native input before positioning the persistence fixture.
         try await fixture.click("#scroll", web: web)
+        _ = try await web.evaluateJavaScript("""
+            document.addEventListener('wheel',event=>window.fixtureReadingWheel={
+                trusted:event.isTrusted,x:event.clientX,y:event.clientY,
+                target:event.target.className,delta:event.deltaY},true);
+            """)
         let scrollPoint = try await fixture.point("#scroll", web: web)
         try await AIChatPageSelfCheck.wheel(300, at: scrollPoint, web: web, window: window)
-        try await AIChatPageSelfCheck.waitFor(web,
-            "document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop>100")
+        do {
+            try await AIChatPageSelfCheck.waitFor(web,
+                "document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop>100")
+        } catch {
+            let state = try await web.evaluateJavaScript("""
+                JSON.stringify({wheel:window.fixtureReadingWheel,
+                    rect:document.getElementById('scroll').getBoundingClientRect(),
+                    top:document.getElementById('scroll').scrollTop,
+                    height:document.getElementById('scroll').scrollHeight})
+                """)
+            throw PerchError("Reading wheel: \(state ?? "nil"); \(error)")
+        }
         _ = try await web.evaluateJavaScript("""
             const scroller=document.getElementById('scroll'),last=document.querySelector('.message:last-of-type');
             scroller.scrollTop+=last.getBoundingClientRect().top-scroller.getBoundingClientRect().top+170;

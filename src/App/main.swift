@@ -3219,6 +3219,11 @@ enum Perch {
 static func main() throws {
 #if PERCH_SELF_TEST
 if CommandLine.arguments.contains(where: { $0.hasSuffix("-self-test") || $0 == "--verify-preview" }) {
+    // Crash-ended checks must neither restore nor overwrite the user's AppKit window state.
+    var defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    defaults["ApplePersistenceIgnoreState"] = true
+    defaults["NSQuitAlwaysKeepsWindows"] = false
+    UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain)
     _ = SelfCheckApplication.shared
 }
 #endif

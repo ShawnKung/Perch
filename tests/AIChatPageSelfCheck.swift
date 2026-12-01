@@ -902,8 +902,17 @@ enum AIChatPageSelfCheck {
             let pasteType: NSPasteboard.PasteboardType = [.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")][index]
             board.clearContents(); board.setData(bitmap.representation(using: format, properties: [:])!, forType: pasteType)
             try await fixture.click("#composer", web: web)
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
+            try await waitFor(web, "document.activeElement.id==='composer' && document.hasFocus()")
+            let handled = NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+            do {
+                try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
+            } catch {
+                let state = try await web.evaluateJavaScript("""
+                    JSON.stringify({active:document.activeElement.id,focused:document.hasFocus(),
+                        error:document.getElementById('file-error').textContent})
+                    """)
+                throw PerchError("Image paste \(pasteType.rawValue): handled=\(handled), key=\(fixture.panel.isKeyWindow), responder=\(String(describing: fixture.panel.firstResponder)), files=\(store.ai.draftFiles[owner]?.count ?? 0), types=\(board.types ?? []), DOM=\(state ?? "nil"); \(error)")
+            }
         }
         for _ in 0..<3 {
             NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)

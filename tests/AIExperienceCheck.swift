@@ -349,13 +349,7 @@ extension AISelfCheck {
             for click in 0..<2 {
                 let count = ai.conversations.count
                 received = nil; created = nil
-                for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
-                    let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
-                    if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
-                    else { NSApp.sendEvent(event) }
-                }
+                SelfTests.click(location, in: window)
                 try await wait { received == group }
                 guard created == group, click == 0 || ai.conversations.count == count else {
                     throw PerchError("Repeated group plus created another unsent conversation: \(group.rawValue)")
