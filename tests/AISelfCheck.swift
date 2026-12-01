@@ -14,6 +14,7 @@ enum AISelfCheck {
     }
     static func fileChecks(baseURL: String) async throws {
         try await reasoningCapabilities(baseURL: baseURL)
+        try await draftReuse(baseURL: baseURL)
         let suite = "dev.perch.files.selftest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-files-\(UUID())")
@@ -232,6 +233,55 @@ enum AISelfCheck {
             precondition(ai.reasoningEffort(for: tab) == nil)
         }
         print("PASS: model metadata/extended catalog, supported effort discovery, three protocol request fields, queued effort snapshot, persistence, fork, automatic and unsupported rejection")
+    }
+    static func draftReuse(baseURL: String) async throws {
+        let suite = "dev.perch.draft-reuse.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-draft-reuse-\(UUID())")
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { ai.shutdown() }
+        let config = AIConfiguration(provider: .custom, baseURL: baseURL + "/v1", model: "fixture")
+        precondition(ai.save(config, key: "synthetic-key"))
+        let context = AIController.homeID
+        let owner = ai.newChatOwner(context: context, previous: UUID(), group: .chat)
+        let originalID = ai.sessions[owner]!.id
+        let attachment = AIAttachment(name: "fixture.txt", data: Data("fixture".utf8), text: "fixture", mime: nil)
+        let reference = UUID(), quote = AIQuote(messageID: UUID(), text: "Fixture quote")
+        ai.updateUserDraft("Keep the original draft", owner: owner)
+        ai.draftFiles[owner] = [attachment]; ai.draftReferences[owner] = [reference]
+        ai.draftQuotes[owner] = quote; ai.composerSelections[owner] = (2, 5, 10, true)
+        let webOwner = ai.newChatOwner(context: context, previous: owner, group: .web)
+        ai.updateUserDraft("Separate web draft", owner: webOwner, origin: .web)
+        for _ in 0..<10 {
+            precondition(ai.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
+            precondition(ai.newChatOwner(context: context, previous: owner, group: .web) == webOwner)
+        }
+        precondition(ai.conversations.count == 2 && ai.sessions[owner]?.id == originalID)
+        precondition(ai.drafts[owner] == "Keep the original draft" && ai.drafts[webOwner] == "Separate web draft")
+        precondition(ai.draftFiles[owner]?.first?.id == attachment.id && ai.draftReferences[owner] == [reference])
+        precondition(ai.draftQuotes[owner] == quote && ai.composerSelections[owner]?.start == 2)
+        ai.saveConversations()
+        let restored = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { restored.shutdown() }
+        precondition(restored.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
+        precondition(restored.drafts[owner] == ai.drafts[owner] &&
+                     restored.draftFiles[owner]?.first?.id == attachment.id && restored.draftQuotes[owner] == quote)
+        precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
+        precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)
+        precondition(ai.send("Reasoning fixture", tab: owner, browser: nil, usePage: false))
+        let next = ai.newChatOwner(context: context, previous: owner, group: .chat)
+        precondition(next != owner && ai.sessions[next]?.messages.isEmpty == true)
+        for _ in 0..<10 {
+            precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == next)
+            precondition(ai.newChatOwner(context: context, previous: owner) == next)
+        }
+        precondition(ai.conversations.count == 3 && ai.sessions[owner]?.id == originalID)
+        try await wait { ai.sessions[owner]?.requestID == nil }
+        precondition(ai.sessions[owner]?.error == nil)
+        ai.archiveConversations([ai.sessions[next]!.id])
+        let afterArchive = ai.newChatOwner(context: context, previous: next, group: .chat)
+        precondition(afterArchive != next && ai.sessions[afterArchive]?.isArchived != true)
+        print("PASS: repeated group plus reuses unsent drafts, preserves content and selection, restores after restart and advances only after accepted send")
     }
     static func activityChecks() async throws {
         var message = AIMessage(role: "assistant", text: "")
@@ -1690,7 +1740,12 @@ enum AISelfCheck {
         restored.draftReferences[resumed] = [page]
         restored.draftClosedReferences[resumed] = [closedPage]
         restored.draftQuotes[resumed] = carriedQuote
-        let carried = restored.newChatOwner(context: AIController.homeID, previous: resumed)
+        precondition(restored.newChatOwner(context: AIController.homeID, previous: resumed) == draft &&
+                     restored.drafts[draft] == "尚未发送\n多行草稿 🙂" &&
+                     restored.drafts[resumed] == "已有会话里尚未发送的问题 🙂",
+                     "New-chat must return the saved draft without overwriting either input")
+        let carriedContext = UUID()
+        let carried = restored.newChatOwner(context: carriedContext, previous: resumed)
         precondition(carried != resumed && carried != draft && restored.sessions[carried]?.messages.isEmpty == true)
         precondition(restored.drafts[carried] == restored.drafts[resumed] &&
                      restored.draftFiles[carried]?.map(\.id) == [attachment.id] &&
@@ -1698,7 +1753,7 @@ enum AISelfCheck {
                      restored.draftClosedReferences[carried] == [closedPage] && restored.draftQuotes[carried] == carriedQuote)
         precondition(restored.sessions[resumed]?.messages.map(\.id) == legacy.messages.map(\.id))
         precondition(restored.drafts[draft] == "尚未发送\n多行草稿 🙂" &&
-                     restored.newChatOwner(context: AIController.homeID, previous: carried) == carried &&
+                     restored.newChatOwner(context: carriedContext, previous: carried) == carried &&
                      restored.newChatOwner(context: AIController.homeID, previous: otherOwner) == draft,
                      "Carrying the current input must preserve the saved draft and repeated new-chat clicks")
         let carriedRestored = AIController(defaults: defaults, conversationDirectory: directory)
@@ -2432,8 +2487,9 @@ enum AISelfCheck {
         let copy = menu.items.first { $0.title == "复制会话" }!
         let chatTabBeforeFork = store.selected
         let tabsBeforeFork = store.tabs.count
+        let conversationsBeforeFork = store.ai.recentConversations.count
         _ = copy.target?.perform(copy.action!)
-        try await wait { store.ai.recentConversations.count == 4 && store.chatOwner != editOwner }
+        try await wait { store.ai.recentConversations.count == conversationsBeforeFork + 1 && store.chatOwner != editOwner }
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
         precondition(store.selected == chatTabBeforeFork && store.tabs.count == tabsBeforeFork &&
                      store.tabs.filter(\.isChat).count == 1)
@@ -2467,6 +2523,7 @@ enum AISelfCheck {
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
         table.scrollRowToVisible(0)
+        (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
         let groupCell = table.view(atColumn: 0, row: 0, makeIfNecessary: true)!
         let plus = groupCell.subviews.compactMap { $0 as? NSButton }.first!
         historyRoot.layoutSubtreeIfNeeded()
@@ -2485,26 +2542,39 @@ enum AISelfCheck {
         let tabBeforeNew = store.selected
         func mouseClick(_ view: NSView) {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
+                else { NSApp.sendEvent(event) }
             }
         }
         func currentPlus() -> NSButton? {
-            table.view(atColumn: 0, row: 0, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSButton }.first
+            (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
+            return table.view(atColumn: 0, row: 0, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSButton }.first
         }
         func clickPlus() async throws {
+            try await fixture.focus()
             table.scrollRowToVisible(0)
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
                 guard let button = currentPlus() else { return false }
                 return button.window === window && table.visibleRect.contains(button.convert(button.bounds, to: table))
             }
+            let location = currentPlus()!.convert(NSPoint(x: 11, y: 11), to: nil)
+            fixture.mouse(.mouseMoved, at: location)
+            try await Task.sleep(nanoseconds: 40_000_000)
             let button = currentPlus()!, group = button.superview!
             let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: group.superview)
-            precondition(group.hitTest(point) === button)
+            let root = window.contentView!
+            let rootPoint = root.superview?.convert(button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil), from: nil) ?? location
+            guard group.hitTest(point) === button,
+                  root.hitTest(rootPoint) === button else {
+                throw PerchError("Chat plus missed its hit region: enabled=\(button.isEnabled), hidden=\(button.isHidden), hit=\(String(describing: root.hitTest(rootPoint))), point=\(rootPoint), frame=\(button.convert(button.bounds, to: nil))")
+            }
             mouseClick(button)
+            try await Task.sleep(nanoseconds: 120_000_000)
         }
         try await clickPlus()
         try await wait { store.ai.sessions[store.chatOwner]?.messages.isEmpty == true }
@@ -2528,7 +2598,7 @@ enum AISelfCheck {
         try await fixture.click("#model-button", web: fullInput)
         store.openChat(owner: editOwner)
         try await wait {
-            table.selectedRowIndexes.compactMap { table.conversationIDs[$0] } == [store.ai.sessions[editOwner]!.id]
+            Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] }) == [store.ai.sessions[editOwner]!.id]
         }
         try await clickPlus()
         try await wait { store.chatOwner == newOwner }
@@ -2560,21 +2630,32 @@ enum AISelfCheck {
         store.ai.draftQuotes[sentOwner] = carriedQuote
         store.openChat(owner: sentOwner)
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
+        let countBeforeReturn = store.ai.conversations.count
         try await clickPlus()
         let carriedOwner = store.chatOwner
-        precondition(carriedOwner != sentOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
-        precondition(store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
+        guard carriedOwner == newOwner && store.ai.conversations.count == countBeforeReturn else {
+            throw PerchError("Draft return changed its owner or history: ownerMatches=\(carriedOwner == newOwner), stayedOnSource=\(carriedOwner == sentOwner), messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), group=\(table.rowIdentities.first ?? ""), count=\(store.ai.conversations.count), before=\(countBeforeReturn)")
+        }
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===''")
+        guard store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
                      store.ai.sessions[carriedOwner]?.requestID == nil &&
-                     store.ai.draftFiles[carriedOwner]?.first?.id == draftFile.id &&
-                     store.ai.draftClosedReferences[carriedOwner] == [carriedPage] &&
-                     store.ai.draftQuotes[carriedOwner] == carriedQuote)
-        precondition(store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂" &&
-                     (store.ai.drafts[newOwner] ?? "").isEmpty,
-                     "The source input and separate saved draft must remain intact")
+                     (store.ai.draftFiles[carriedOwner] ?? []).isEmpty &&
+                     (store.ai.draftClosedReferences[carriedOwner] ?? []).isEmpty &&
+                     store.ai.draftQuotes[carriedOwner] == nil else {
+            throw PerchError("Draft return overwrote its content: messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), files=\(store.ai.draftFiles[carriedOwner]?.count ?? 0), pages=\(store.ai.draftClosedReferences[carriedOwner]?.count ?? 0), quote=\(store.ai.draftQuotes[carriedOwner] != nil)")
+        }
+        guard store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂" &&
+                     store.ai.draftFiles[sentOwner]?.first?.id == draftFile.id &&
+                     store.ai.draftClosedReferences[sentOwner] == [carriedPage] &&
+                     store.ai.draftQuotes[sentOwner] == carriedQuote &&
+                     (store.ai.drafts[newOwner] ?? "").isEmpty else {
+            throw PerchError("Draft return changed its source: textMatches=\(store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂"), fileMatches=\(store.ai.draftFiles[sentOwner]?.first?.id == draftFile.id), pagesMatch=\(store.ai.draftClosedReferences[sentOwner] == [carriedPage]), quoteMatches=\(store.ai.draftQuotes[sentOwner] == carriedQuote)")
+        }
         try await clickPlus()
-        precondition(store.chatOwner == carriedOwner && store.ai.draftQuotes[carriedOwner] == carriedQuote)
-        print("PASS: native new-chat button carries existing composer text, attachment and webpage/selection references without sending or overwriting saved drafts")
+        guard store.chatOwner == carriedOwner && store.ai.conversations.count == countBeforeReturn else {
+            throw PerchError("Repeated draft return added another conversation")
+        }
+        print("PASS: native new-chat button returns to the existing draft without replacing either draft or duplicating history")
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         let hoverRow = table.conversationIDs.firstIndex { $0 == store.ai.sessions[editOwner]?.id }!
         let hoverCell = table.view(atColumn: 0, row: hoverRow, makeIfNecessary: true) as! AIHistoryCell

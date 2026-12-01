@@ -423,6 +423,24 @@ final class AIController: ObservableObject {
             case .pinned, .recent: provider = self.provider(for: previous)
             }
             guard let provider else { return previous }
+            let target: AIHistoryGroup = group == .recent ?
+                (provider.agent == nil ? .chat : .agent(provider.id)) : group
+            let candidates = [newChatOwners[context], previous].compactMap { $0 } +
+                sessions.keys.sorted {
+                    let left = sessions[$0]!, right = sessions[$1]!
+                    let leftDate = left.userActivity ?? left.updated, rightDate = right.userActivity ?? right.updated
+                    return leftDate == rightDate ? $0.uuidString < $1.uuidString : leftDate > rightDate
+                }
+            if let owner = candidates.first(where: {
+                guard let session = sessions[$0], session.messages.isEmpty,
+                      session.requestID == nil, session.isArchived != true else { return false }
+                return AIHistoryGroup.group(for: session, archived: false, providers: providers) == target
+            }) {
+                newChatOwners[context] = owner
+                conversations[sessions[owner]!.id] = sessions[owner]
+                saveConversations()
+                return owner
+            }
             let owner = UUID()
             let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
                 providerID: provider.id, model: provider.agent == nil ? provider.model : "")
@@ -439,19 +457,21 @@ final class AIController: ObservableObject {
             quote: draftQuotes[previous])
         let hasDraft = !draft.text.isEmpty || !draft.files.isEmpty || !draft.references.isEmpty ||
             !draft.closedReferences.isEmpty || draft.quote != nil
-        let savedOwner = newChatOwners[context].flatMap { sessions[$0]?.messages.isEmpty == true ? $0 : nil }
-        let owner = hasDraft ? (sessions[previous]?.messages.isEmpty != false ? previous : UUID()) :
-            savedOwner ?? (sessions[previous]?.messages.isEmpty != false ? previous : UUID())
+        let savedOwner = newChatOwners[context].flatMap {
+            sessions[$0]?.messages.isEmpty == true && sessions[$0]?.isArchived != true ? $0 : nil
+        }
+        let owner = savedOwner ?? (sessions[previous]?.messages.isEmpty != false &&
+            sessions[previous]?.isArchived != true ? previous : UUID())
         if sessions[owner] == nil {
             sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner))
         }
-        if hasDraft && owner != previous {
+        if hasDraft && owner != previous && savedOwner == nil {
             drafts[owner] = draft.text; draftFiles[owner] = draft.files
             draftReferences[owner] = draft.references; draftClosedReferences[owner] = draft.closedReferences
             draftQuotes[owner] = draft.quote
+            composerSelections[owner] = composerSelections[previous]
         }
-        // Keep a different saved draft available when the current input starts its own conversation.
-        if savedOwner == nil || savedOwner == owner { newChatOwners[context] = owner }
+        newChatOwners[context] = owner
         saveConversations()
         return owner
     }

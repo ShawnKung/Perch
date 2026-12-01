@@ -303,11 +303,14 @@ extension AISelfCheck {
         ai.composerSelections[previous] = (2, 5, 10, true)
         var created: AIHistoryGroup?
         var received: AIHistoryGroup?
+        var createdOwners: [AIHistoryGroup: UUID] = [:]
         let create: (AIHistoryGroup) -> Void = { group in
             received = group
             let owner = ai.newChatOwner(context: AIController.homeID, previous: previous, group: group)
             let value = ai.sessions[owner]!
-            guard owner != previous, value.messages.isEmpty,
+            guard createdOwners[group] == nil || createdOwners[group] == owner else { return }
+            createdOwners[group] = owner
+            guard value.messages.isEmpty,
                   ai.drafts[previous] == "Keep this draft",
                   ai.drafts[owner] == "Keep this draft", ai.composerSelections[owner]?.start == 2,
                   group == .recent || AIHistoryGroup.group(for: value, archived: false, providers: ai.providers) == group else {
@@ -343,12 +346,20 @@ extension AISelfCheck {
             guard hit === button, cellHit === button else {
                 throw PerchError("Group plus missed native hit region: \(group.rawValue), hit=\(String(describing: hit)), button=\(button.frame), point=\(location)")
             }
-            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
-                let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
-                if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
-                else { NSApp.sendEvent(event) }
+            for click in 0..<2 {
+                let count = ai.conversations.count
+                received = nil; created = nil
+                for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                    let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+                    if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
+                    else { NSApp.sendEvent(event) }
+                }
+                try await wait { received == group }
+                guard created == group, click == 0 || ai.conversations.count == count else {
+                    throw PerchError("Repeated group plus created another unsent conversation: \(group.rawValue)")
+                }
             }
             print("History group click \(group.rawValue): callback=\(received?.rawValue ?? "pending"), enabled=\(button.isEnabled), hidden=\(button.isHidden), collapsed=\(coordinator.collapsed.contains(group))")
             try await wait { received == group }
@@ -375,7 +386,7 @@ extension AISelfCheck {
         }
         let count = ai.conversations.count, owner = ai.newChatOwner(context: UUID(), previous: previous, group: .chat)
         ai.updateUserDraft("New input", owner: owner)
-        guard ai.sessions[owner]?.userActivity != nil, ai.conversations.count == count + 1 else {
+        guard ai.sessions[owner]?.userActivity != nil, ai.conversations.count == count else {
             throw PerchError("Input activity duplicated history or failed to update its timestamp")
         }
         let recentRow = coordinator.rows.firstIndex { $0.origin == .recent && $0.session?.id == first.id }!
