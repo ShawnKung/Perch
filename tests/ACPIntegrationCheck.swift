@@ -413,6 +413,27 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.check(web, "document.getElementById('search-enabled').hidden", "Agent must own search policy")
         print("PASS: native WebKit permission button, stale permission rejection, Agent search UI")
 
+        let disconnected = try await send(store.ai, "EOF fixture", owner: uiOwner)
+        precondition(disconnected.error != nil)
+        store.ai.drafts[uiOwner] = "Unsent retry draft"
+        store.ai.archiveConversations([disconnected.id])
+        let retryIDs = Set(store.ai.conversations.keys)
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('retry-connection')?.textContent==='恢复并重试连接'")
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const message=document.querySelector('.assistant:last-of-type header>span').getBoundingClientRect();
+              const error=document.querySelector('#chat-status>span').getBoundingClientRect();
+              return Math.abs(error.left-message.left)<1;})()
+            """, "错误提示未与助手正文左侧对齐")
+        try await fixture.click("#retry-connection", web: web)
+        try await AISelfCheck.wait { store.ai.agentState(for: uiOwner) == .ready && !store.ai.isConfiguringAgent(for: uiOwner) }
+        precondition(store.ai.sessions[uiOwner]?.isArchived == false && store.ai.sessions[uiOwner]?.error == nil)
+        precondition(store.ai.sessions[uiOwner]?.id == disconnected.id &&
+                     store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding)
+        precondition(Set(store.ai.conversations.keys) == retryIDs && store.ai.drafts[uiOwner] == "Unsent retry draft")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && !document.getElementById('composer').readOnly")
+        print("PASS: aligned error status and native archived restore/retry connection preserve session, history, binding and unsent draft")
+
         let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
         if let error = timeline.error { throw PerchError("Timeline fixture: \(error)") }
         let ordered = timeline.messages.last!

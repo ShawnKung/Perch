@@ -191,6 +191,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["archived"] = value.isArchived == true
         state["messages"] = messages
         state["error"] = value.error ?? ""
+        state["retryConnection"] = provider.agent != nil && value.error != nil &&
+            value.requestID == nil && connection != .ready
         state["storageError"] = ai.storageError ?? ""
         state["fileError"] = fileError ?? ""
         state["loadingFiles"] = fileTask != nil
@@ -406,6 +408,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 _ = ai.answerClarification(answers, messageID: id, tab: owner, availablePages: { [weak store] in store?.loadedReferencePages ?? [] })
             }
         case "restore": ai.restoreConversations([session.id])
+        case "retryConnection":
+            guard session.error != nil, session.requestID == nil, ai.provider(for: owner).agent != nil,
+                  ai.agentState(for: owner) != .ready, !ai.isConfiguringAgent(for: owner) else { return }
+            if session.isArchived == true { ai.restoreConversations([session.id]) }
+            ai.configureAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
         case "model":

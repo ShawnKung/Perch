@@ -690,6 +690,7 @@ final class AIController: ObservableObject {
         let provider = provider(for: tab)
         guard let agent = provider.agent, agent.enabled, sessions[tab]?.requestID == nil,
               sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab) else { return }
+        sessions[tab]?.error = nil
         if option == nil, value == nil, sessions[tab]?.agentBinding == nil {
             if case .failed = preparedAgents[provider.id]?.runtime.connectionState {
                 preparedAgents.removeValue(forKey: provider.id)?.runtime.close()
@@ -701,7 +702,6 @@ final class AIController: ObservableObject {
         if sessions[tab] == nil { sessions[tab] = AISession(id: tab, providerID: provider.id, model: "") }
         let sessionID = sessions[tab]!.id, binding = sessions[tab]?.agentBinding
         configuringAgents.insert(tab)
-        sessions[tab]?.error = nil
         agentConfigurationTasks[tab] = Task { [weak self] in
             guard let self else { return }
             defer {

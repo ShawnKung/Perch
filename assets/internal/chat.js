@@ -1049,8 +1049,15 @@
     });
     let status=$('chat-status');
     if (!status) {status=node('div');status.id='chat-status';messages.append(status);}
-    text(status,state.error || (state.messages.length ? '' : '总结网页、引用选中文字，或添加文件一起提问。'));
-    status.className=state.error ? 'error detail' : 'muted detail';
+    const statusText=state.error || (state.messages.length ? '' : '总结网页、引用选中文字，或添加文件一起提问。');
+    preserve('statusValue',status,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
+      status.replaceChildren(node('span','',statusText));
+      status.className=state.error ? 'error detail' : 'muted detail';
+      if (state.retryConnection) {
+        const retry=button(state.archived?'恢复并重试连接':'重试连接',()=>send('retryConnection'));
+        retry.id='retry-connection';retry.disabled=state.agentConfiguring;status.append(retry);
+      }
+    });
     if (state.edit && state.edit !== edit) {followsBottom=false;anchor={messageID:state.edit,offset:0};}
     edit=state.edit;
     if (!composing && (changed || state.draftRevision >= revision) && (changed || composer.value !== state.draft)) {
