@@ -883,6 +883,14 @@ enum AIChatPageSelfCheck {
         try await dropFiles(Array(repeating: ["name": "extra.txt", "type": "text/plain",
             "data": droppedText.base64EncodedString()], count: 4))
         try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")
+        try await check(web, """
+            (()=>{const box=document.getElementById('composer-box');
+              return ['file-error','storage-error','length-error'].every(id=>{
+                const error=document.getElementById(id);
+                return !!(error.compareDocumentPosition(box)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+                  (!error.textContent || error.getBoundingClientRect().bottom<=box.getBoundingClientRect().top);
+              });})()
+            """, "输入校验、附件或存储错误未统一显示在输入框上方")
         precondition(store.ai.draftFiles[owner]?.count == 2)
         try await dropFiles([["name": "empty.txt", "type": "text/plain", "data": ""]])
         try await waitFor(web, "document.getElementById('file-error').textContent.includes('没有可提取')")

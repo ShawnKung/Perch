@@ -87,6 +87,7 @@ details[open]>summary::before{transform:rotate(135deg)}
 .followup svg.icon{width:10px;height:10px;color:gray}
 #setup{height:100%;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px}#setup button{color:var(--perch-accent)}
 #composer-area{width:100%;max-width:780px;margin:auto;padding:20px;flex:none;max-height:65%;overflow:auto}
+#composer-area>.error:empty{display:none}#composer-area>.error:not(:empty){margin-bottom:8px}
 body.sidebar #composer-area{padding:12px}#composer-box{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--perch-line);border-radius:16px;background:white;box-shadow:0 2px 6px #00000006;line-height:normal}
 #composer{display:block;flex:none;width:100%;height:64px;min-height:calc(2.4em + 8px);resize:none;border:0;outline:none;background:transparent;line-height:normal;padding:4px 5px}
 body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#composer::placeholder{color:var(--muted)}
@@ -154,13 +155,14 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 <div id="editing" class="row small" hidden><span id="edit-label" class="grow muted"></span><button id="cancel-edit">取消</button></div>
 <div id="mentions" hidden><div class="small muted">引用打开的标签页</div><div id="mention-list" role="listbox"></div></div>
 <div id="queue" hidden><div class="row small"><span id="queue-label" class="grow muted"></span><button id="resume-queue">继续发送</button></div><div id="queue-list" class="queue-list"></div></div>
+<div id="file-error" class="error small" role="status"></div><div id="storage-error" class="error small" role="status"></div><div id="length-error" class="error small" role="status"></div>
 <div id="composer-box"><div id="draft-items"></div>
 <textarea id="composer" aria-label="向 AI 提问，输入 @ 引用标签页" placeholder="输入问题，@ 引用标签页"></textarea>
 <div id="toolbar"><button id="attach" class="icon-button" aria-label="添加附件" title="添加文本、代码、PDF 或图片"></button>
 <button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><select id="search-source" aria-label="选择联网方式"></select></span>
 <button id="model-button" class="truncate" aria-label="选择模型"></button>
 <button id="stop" aria-label="停止生成" title="停止生成" hidden></button><button id="send" aria-label="发送"></button></div>
-</div><div id="file-error" class="error small"></div><div id="storage-error" class="error small"></div><div id="length-error" class="error small"></div>
+</div>
 </section>
 <section id="models" aria-label="模型与推理等级" data-pane="root" hidden><div id="model-header"><span id="model-title" class="small muted"></span><button id="model-back" aria-label="返回模型与推理等级" hidden></button><div id="model-agent-switch" role="group" aria-label="执行器" hidden><button id="model-use-chat" aria-pressed="false">Chat</button><button id="model-use-agent" aria-pressed="false">Agent</button></div></div><input id="model-search" placeholder="搜索模型…" aria-label="搜索模型" hidden><div id="model-list" role="menu"></div></section>
 <section id="references" aria-label="引用的标签页" hidden></section>
