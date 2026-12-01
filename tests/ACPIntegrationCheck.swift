@@ -118,11 +118,33 @@ enum ACPIntegrationCheck {
         let fork = try await send(restored, "fork followup", owner: forkOwner)
         precondition(fork.messages.last?.text == "Agent turn 1 verified · copied context")
         precondition(fork.agentBinding != continued.agentBinding)
+        let editIDs = Set(restored.conversations.keys)
+        let editTitle = fork.title
+        let laterMessage = fork.messages[2]
+        precondition(restored.editMessage(laterMessage.id, tab: forkOwner) != nil)
+        precondition(!restored.send("", tab: forkOwner, browser: nil, usePage: false))
+        precondition(restored.sessions[forkOwner]?.agentBinding == fork.agentBinding)
+        restored.cancelEditing(forkOwner)
+        precondition(restored.editMessage(laterMessage.id, tab: forkOwner) != nil)
+        let laterEdit = try await send(restored, "later edited fixture", owner: forkOwner)
+        precondition(laterEdit.id == forkID && laterEdit.title == editTitle)
+        precondition(laterEdit.messages.count == 4 && laterEdit.messages.last?.text == "Agent turn 1 verified · copied context")
+        precondition(laterEdit.messages.prefix(2).map(\.id) == fork.messages.prefix(2).map(\.id))
+        precondition(laterEdit.agentBinding != fork.agentBinding && Set(restored.conversations.keys) == editIDs)
         let editMessage = fork.messages.first(where: { $0.role == "user" })!
         precondition(restored.editMessage(editMessage.id, tab: forkOwner) != nil)
         let edited = try await send(restored, "edited fixture", owner: forkOwner)
         precondition(edited.messages.count == 2 && edited.messages.last?.text == "Agent turn 1 verified")
         precondition(edited.agentBinding != fork.agentBinding)
+        precondition(edited.id == forkID && edited.title == editTitle && edited.agentBinding != laterEdit.agentBinding)
+        precondition(Set(restored.conversations.keys) == editIDs)
+        let editedReload = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
+        defer { editedReload.shutdown() }
+        precondition(Set(editedReload.conversations.keys) == editIDs)
+        precondition(editedReload.conversations[forkID]?.messages.first?.text == "edited fixture")
+        precondition(editedReload.conversations[forkID]?.title == editTitle)
+        precondition(restored.conversations[continued.id]?.messages.map(\.id) == continued.messages.map(\.id))
+        print("PASS: repeated ACP return edits preserve conversation ID/title/count and prefix IDs, rebuild Agent context, reject empty send and persist without copies; explicit Fork remains independent")
         print("PASS: ACP framing, isolated sessions, reasoning/tools/plan, load replay suppression, persistence, fork and edit")
 
         let discoverySuite = "dev.perch.acp.discovery.\(UUID())"

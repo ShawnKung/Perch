@@ -1139,15 +1139,14 @@ final class AIController: ObservableObject {
             original.finishActivity(searchStatus: "搜索已停止")
             var revised = original
             revised.agentBinding = nil
-            let forkExecution = edit.fork || original.agentBinding != nil
-            if forkExecution {
+            if edit.fork {
                 conversations[original.id] = original
                 revised.id = UUID(); revised.updated = Date(); revised.error = nil
                 revised.summaryTitle = String(original.title.prefix(17)) + " 副本"
                 revised.titleAttempted = true; revised.isArchived = false; revised.isPinned = false
             }
             revised.messages = Array(original.messages.prefix(index))
-            if forkExecution {
+            if edit.fork {
                 for index in revised.messages.indices { revised.messages[index].id = UUID() }
             }
             sessions[tab] = revised
