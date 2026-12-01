@@ -35,8 +35,16 @@ enum SettingsPageSelfCheck {
         let fixture = HomePageFixture(store: store, panel: panel)
         try await AISelfCheck.wait { web.url == SettingsRoute.general.url && web.window === panel && !web.isLoading }
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#showWindowOnLaunch')?.checked===false")
-        _ = try await web.callAsyncJavaScript("window.settingsFixtureDocument = document.querySelector('#navigation')",
-                                              arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await web.callAsyncJavaScript("""
+            window.settingsFixtureDocument = document.querySelector('#navigation');
+            const update=window.perchUpdate;
+            window.perchUpdate=state=>{update(state);window.settingsFixtureState=state};
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        func scopeReady(_ scope: String) async throws {
+            try await AIChatPageSelfCheck.waitFor(web, "window.settingsFixtureState?.library?.scope===scope",
+                                                 arguments: ["scope": scope])
+            precondition(store.settingsBookmarkScope == scope)
+        }
         try await fixture.click("#showWindowOnLaunch", web: web)
         try await AISelfCheck.wait { store.settings.showWindowOnLaunch }
         try await fixture.click("a[href='perch://settings/ai']", web: web)
@@ -71,8 +79,14 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#showWindowOnLaunch')?.checked===true")
         try await AISelfCheck.wait { store.tabs.first?.address == SettingsRoute.general.url.absoluteString }
         store.browser?.goForward()
+        try await AIChatPageSelfCheck.waitFor(web,
+            "location.href===url && document.querySelector('main').dataset.route==='ai'",
+            arguments: ["url": SettingsRoute.ai.url.absoluteString])
         try await AISelfCheck.wait { store.tabs.first?.address == SettingsRoute.ai.url.absoluteString }
         store.browser?.goBack()
+        try await AIChatPageSelfCheck.waitFor(web,
+            "location.href===url && document.querySelector('main').dataset.route==='general'",
+            arguments: ["url": SettingsRoute.general.url.absoluteString])
         try await AISelfCheck.wait { store.tabs.first?.address == SettingsRoute.general.url.absoluteString }
         precondition(Store(defaults: defaults).settings.showWindowOnLaunch && store.history.isEmpty)
         let bounds = """
@@ -90,6 +104,8 @@ enum SettingsPageSelfCheck {
                 window.settingsFixtureDocument === document.querySelector('#navigation') &&
                 getComputedStyle(document.documentElement).getPropertyValue('--settings-width').trim()==='900px' &&
                 document.querySelector('style').textContent.includes('--perch-accent:'+accent) &&
+                [...document.querySelectorAll('button')].every(button=>
+                    ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px')) &&
                 getComputedStyle(document.documentElement).backgroundColor===getComputedStyle(document.body).backgroundColor
                 """, "Settings must share one themed document and a 900px maximum width (\(route.rawValue))",
                 arguments: ["accent": store.settings.theme.webColors["accent"]!])
@@ -100,6 +116,20 @@ enum SettingsPageSelfCheck {
         try await AISelfCheck.wait { store.settings.chatFontSize == 18 }
         try await fixture.click("#reset-chat-font", web: web)
         try await AISelfCheck.wait { store.settings.chatFontSize == 13 }
+        try await fixture.click("#search", web: web)
+        for _ in 0..<40 {
+            try await fixture.key(48, "\t", flags: .option)
+            if try await web.evaluateJavaScript("document.activeElement.id") as? String == "reset-chat-font" { break }
+        }
+        try await AIChatPageSelfCheck.check(web, """
+            document.activeElement.id==='reset-chat-font' && document.activeElement.matches(':focus-visible') &&
+                getComputedStyle(document.activeElement).outlineStyle==='none' &&
+                getComputedStyle(document.activeElement).borderTopWidth==='0px' &&
+                getComputedStyle(document.activeElement).boxShadow==='none' &&
+                [...document.querySelectorAll('.swatch')].every(button=>getComputedStyle(button).outlineStyle==='none') &&
+                getComputedStyle(document.querySelector('.swatch[aria-pressed=true]'),'::after').content.includes('✓')
+            """, "设置按钮键盘聚焦仍有边框，或主题选中标记丢失")
+        print("PASS: native Tab focuses borderless settings button; theme selection uses a checkmark")
         let preview = store.settings.theme == .pink ? ThemeColor.blue : .pink
         _ = try await web.callAsyncJavaScript("""
             webkit.messageHandlers.perchSettings.postMessage({action:'previewTheme',theme});
@@ -149,11 +179,28 @@ enum SettingsPageSelfCheck {
             """)
         try await fixture.click(".bookmark-branch .bookmark-open", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-heading').textContent.includes('Fixture folder')")
-        try await AISelfCheck.wait { store.settingsBookmarkScope == "folder:" + folder.id.uuidString }
-        try await fixture.click(".bookmark-on-home", web: web)
-        try await AISelfCheck.wait { store.sites.first { $0.title == "Nested fixture" }?.showOnHome == false }
+        try await scopeReady("folder:" + folder.id.uuidString)
+        let homeAction = ".bookmark-icon-action[aria-label='从首页移除 Nested fixture']"
+        try await AIChatPageSelfCheck.waitFor(web, "Boolean(document.querySelector(selector))",
+                                             arguments: ["selector": homeAction])
+        _ = try await web.evaluateJavaScript("""
+            document.addEventListener('click',event=>window.fixtureBookmarkClick={
+                label:event.target.closest('button')?.getAttribute('aria-label'),
+                trusted:event.isTrusted},true);
+            """)
+        try await fixture.click(homeAction, web: web)
+        do {
+            try await AISelfCheck.wait { store.sites.first { $0.title == "Nested fixture" }?.showOnHome == false }
+        } catch {
+            let state = try await web.evaluateJavaScript("""
+                JSON.stringify({click:window.fixtureBookmarkClick,
+                    heading:document.querySelector('.bookmark-heading').textContent,
+                    actions:[...document.querySelectorAll('.bookmark-icon-action')].map(b=>b.getAttribute('aria-label'))})
+                """)
+            throw PerchError("Bookmark home action: \(state ?? "nil"); \(error)")
+        }
         try await fixture.click(".bookmark-heading button", web: web)
-        try await AISelfCheck.wait { store.settingsBookmarkScope == "all" }
+        try await scopeReady("all")
         try await AIChatPageSelfCheck.check(web, """
             document.body.dataset.bookmarkBounds===JSON.stringify(
                 [...document.querySelectorAll('#bookmark-scope,#bookmark-list,.bookmark-footer')].map(el=>{
@@ -169,6 +216,7 @@ enum SettingsPageSelfCheck {
         }
         try await AIChatPageSelfCheck.waitFor(web, "Boolean(document.querySelector('[data-scope=\"imported:Fixture Browser\"]'))")
         try await fixture.click("[data-scope='imported:Fixture Browser']", web: web)
+        try await scopeReady("imported:Fixture Browser")
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[inert]')?.textContent.includes('Imported child')")
         try await fixture.click(".bookmark-disclosure", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[data-expanded]')?.textContent.includes('Imported child')")
@@ -176,7 +224,7 @@ enum SettingsPageSelfCheck {
         try await route(.about, "!document.querySelector('#search').hidden")
         store.browser?.goBack()
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#bookmark-list')?.scrollTop===120")
-        var model = AIConfiguration()
+        var model = AIConfiguration(provider: .custom, baseURL: "https://model-fixture.invalid/v1", model: "fixture")
         model.name = "Fixture model provider"
         precondition(store.ai.save(model, key: "fixture-key-not-for-html"))
         try await route(.ai, "Boolean(document.querySelector('[data-provider]'))")
@@ -186,6 +234,16 @@ enum SettingsPageSelfCheck {
                                              "AI overview must keep credential fields in the editor")
         try await fixture.click("[data-provider] button", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-editor:not([hidden]) input[type=password]') !== null")
+        try await fixture.click(".ai-editor input[placeholder='模型供应商名称']", web: web)
+        try await fixture.key(48, "\t")
+        try await AIChatPageSelfCheck.check(web, """
+            document.activeElement.matches('input,select,textarea') &&
+                getComputedStyle(document.activeElement).outlineStyle==='none' &&
+                getComputedStyle(document.activeElement).boxShadow==='none' &&
+                !document.body.innerText.includes('连接已安装的本地 ACP Agent') &&
+                !document.body.innerText.includes('需供应商支持；聊天中可随时开关')
+            """, "设置输入框仍有蓝色焦点描边或冗余说明")
+        print("PASS: native settings focus has no outline/shadow; redundant instructions removed")
         try await AIChatPageSelfCheck.check(web, """
             !document.body.innerText.includes('fixture-key-not-for-html') &&
                 [...document.querySelectorAll('input[type=password]')].every(x=>x.value==='') &&
@@ -229,7 +287,7 @@ enum SettingsPageSelfCheck {
             })()
             """, "Compact bookmarks should put the categories above a full-width list")
         try await fixture.click("[data-scope='root']", web: web)
-        try await AISelfCheck.wait { store.settingsBookmarkScope == "root" }
+        try await scopeReady("root")
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-disclosure')?.getAttribute('aria-expanded')==='true'")
         try await AIChatPageSelfCheck.waitFor(web, """
             (() => {
@@ -238,7 +296,7 @@ enum SettingsPageSelfCheck {
             })()
             """)
         try await fixture.click(".bookmark-branch .bookmark-open", web: web)
-        try await AISelfCheck.wait { store.settingsBookmarkScope == "folder:" + folder.id.uuidString }
+        try await scopeReady("folder:" + folder.id.uuidString)
         try await fixture.click(".bookmark-icon-action[aria-label^='显示在首页']", web: web)
         try await AISelfCheck.wait { store.sites.first { $0.title == "Nested fixture" }?.showOnHome == true }
         print("PASS: HTML settings routes, native clicks, preferences, bookmark trees and home actions, AI editing, credential boundaries and import controls")

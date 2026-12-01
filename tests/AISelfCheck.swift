@@ -13,12 +13,15 @@ enum AISelfCheck {
         }
     }
     static func fileChecks(baseURL: String) async throws {
+        try await reasoningCapabilities(baseURL: baseURL)
+        try await draftReuse(baseURL: baseURL)
         let suite = "dev.perch.files.selftest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-files-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        precondition(AIProvider.allCases.allSatisfy { $0.model.isEmpty } && AIConfiguration().models.isEmpty)
         var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/v1", model: "fixture")
         precondition(ai.save(config, key: "synthetic-key"))
         var example: AIGeneratedFile?
@@ -185,6 +188,104 @@ enum AISelfCheck {
         try await wait { window.attachedSheet == nil }
         precondition(!saveCalled)
         print("PASS: filename/content/count/total limits, byte-exact non-overwriting download, legacy decode, native file-card/source interaction and Save As cancellation")
+    }
+    static func reasoningCapabilities(baseURL: String) async throws {
+        let suite = "dev.perch.effort.selftest.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-effort-\(UUID())")
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { ai.shutdown() }
+        var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/reasoning", model: "fixture")
+        precondition(ai.save(config, key: "synthetic-key"))
+        let names = try await ai.models(for: config, key: "")
+        precondition(names == ["fixture", "alternate"])
+        let discovered = ai.providers.first(where: { $0.id == config.id })!.reasoningOptions
+        precondition(discovered["fixture"]?.levels == ["low", "high"] && discovered["alternate"] == nil)
+        config.baseURL = baseURL + "/v1"; config.models = names; config.reasoningOptions = discovered
+        for apiProtocol in AIProtocol.allCases {
+            config.apiProtocol = apiProtocol
+            precondition(ai.save(config))
+            let tab = UUID()
+            ai.selectModel("fixture", provider: config.id, tab: tab)
+            ai.selectReasoningEffort("high", tab: tab)
+            precondition(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
+            ai.selectReasoningEffort("low", tab: tab)
+            precondition(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
+            precondition(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
+            ai.selectReasoningEffort("invalid", tab: tab)
+            precondition(ai.reasoningEffort(for: tab) == "low")
+            ai.selectReasoningEffort("high", tab: tab)
+            try await wait { ai.sessions[tab]?.requestID == nil && (ai.queuedMessages[tab] ?? []).isEmpty }
+            precondition(ai.sessions[tab]?.error == nil && ai.sessions[tab]?.messages.last?.text == "Effort verified")
+            let restored = AIController(defaults: defaults, conversationDirectory: directory)
+            precondition(restored.reasoningEffort(for: tab) == "high")
+            let fork = ai.forkConversation(ai.sessions[tab]!.id)!
+            precondition(ai.conversations[fork]?.reasoningEffort == "high")
+            let newTab = UUID()
+            precondition(restored.reasoningEffort(for: newTab) == "high")
+            restored.shutdown()
+            ai.selectReasoningEffort("", tab: tab)
+            precondition(ai.send("Effort automatic fixture", tab: tab, browser: nil, usePage: false))
+            try await wait { ai.sessions[tab]?.requestID == nil }
+            precondition(ai.sessions[tab]?.error == nil)
+            ai.selectModel("alternate", provider: config.id, tab: tab)
+            ai.selectReasoningEffort("high", tab: tab)
+            precondition(ai.reasoningEffort(for: tab) == nil)
+        }
+        print("PASS: model metadata/extended catalog, supported effort discovery, three protocol request fields, queued effort snapshot, persistence, fork, automatic and unsupported rejection")
+    }
+    static func draftReuse(baseURL: String) async throws {
+        let suite = "dev.perch.draft-reuse.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-draft-reuse-\(UUID())")
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let ai = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { ai.shutdown() }
+        let config = AIConfiguration(provider: .custom, baseURL: baseURL + "/v1", model: "fixture")
+        precondition(ai.save(config, key: "synthetic-key"))
+        let context = AIController.homeID
+        let owner = ai.newChatOwner(context: context, previous: UUID(), group: .chat)
+        let originalID = ai.sessions[owner]!.id
+        let attachment = AIAttachment(name: "fixture.txt", data: Data("fixture".utf8), text: "fixture", mime: nil)
+        let reference = UUID(), quote = AIQuote(messageID: UUID(), text: "Fixture quote")
+        ai.updateUserDraft("Keep the original draft", owner: owner)
+        ai.draftFiles[owner] = [attachment]; ai.draftReferences[owner] = [reference]
+        ai.draftQuotes[owner] = quote; ai.composerSelections[owner] = (2, 5, 10, true)
+        let webOwner = ai.newChatOwner(context: context, previous: owner, group: .web)
+        ai.updateUserDraft("Separate web draft", owner: webOwner, origin: .web)
+        for _ in 0..<10 {
+            precondition(ai.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
+            precondition(ai.newChatOwner(context: context, previous: owner, group: .web) == webOwner)
+        }
+        precondition(ai.conversations.isEmpty && ai.activeConversations.isEmpty && ai.sessions[owner]?.id == originalID)
+        precondition(ai.drafts[owner] == "Keep the original draft" && ai.drafts[webOwner] == "Separate web draft")
+        precondition(ai.draftFiles[owner]?.first?.id == attachment.id && ai.draftReferences[owner] == [reference])
+        precondition(ai.draftQuotes[owner] == quote && ai.composerSelections[owner]?.start == 2)
+        ai.saveConversations()
+        let restored = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { restored.shutdown() }
+        precondition(restored.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
+        precondition(restored.conversations.isEmpty && restored.recentConversations.isEmpty)
+        precondition(restored.drafts[owner] == ai.drafts[owner] &&
+                     restored.draftFiles[owner]?.first?.id == attachment.id && restored.draftQuotes[owner] == quote)
+        precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
+        precondition(ai.activeConversations.isEmpty)
+        precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)
+        precondition(ai.send("Reasoning fixture", tab: owner, browser: nil, usePage: false))
+        precondition(ai.activeConversations.map(\.id) == [originalID])
+        let next = ai.newChatOwner(context: context, previous: owner, group: .chat)
+        precondition(next != owner && ai.sessions[next]?.messages.isEmpty == true)
+        for _ in 0..<10 {
+            precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == next)
+            precondition(ai.newChatOwner(context: context, previous: owner) == next)
+        }
+        precondition(ai.conversations.count == 1 && ai.activeConversations.map(\.id) == [originalID] &&
+                     ai.sessions[owner]?.id == originalID)
+        try await wait { ai.sessions[owner]?.requestID == nil }
+        precondition(ai.sessions[owner]?.error == nil)
+        ai.archiveConversations([ai.sessions[next]!.id])
+        let afterArchive = ai.newChatOwner(context: context, previous: next, group: .chat)
+        precondition(afterArchive != next && ai.sessions[afterArchive]?.isArchived != true)
+        print("PASS: repeated group plus reuses unsent drafts, preserves content and selection, restores after restart and advances only after accepted send")
     }
     static func activityChecks() async throws {
         var message = AIMessage(role: "assistant", text: "")
@@ -414,8 +515,8 @@ enum AISelfCheck {
         }
         let (query, count) = try AISearchResult.arguments("{\"query\":\"fixture\",\"count\":3}")
         precondition(query == "fixture" && count == 3)
-        let (aliasQuery, aliasCount) = try AISearchResult.arguments("{\"query\":\"DeepSeek 最新 模型 官网\",\"num\":6}")
-        precondition(aliasQuery == "DeepSeek 最新 模型 官网" && aliasCount == 6)
+        let (aliasQuery, aliasCount) = try AISearchResult.arguments("{\"query\":\"合成供应商 最新 模型 官网\",\"num\":6}")
+        precondition(aliasQuery == "合成供应商 最新 模型 官网" && aliasCount == 6)
         let (_, matchingCount) = try AISearchResult.arguments("{\"query\":\"fixture\",\"count\":3,\"num\":3}")
         precondition(matchingCount == 3)
         do {
@@ -780,7 +881,7 @@ enum AISelfCheck {
         dynamic.href = '/dynamic?from=rendered'; dynamic.textContent = 'Rendered link';
         document.body.appendChild(dynamic); true;
         """)
-        let (body, source) = try await AIController.context(browser)
+        let (body, source) = try await AIBrowserContext.context(browser)
         guard body.contains("Readable fixture") && source == "当前网页" else { throw PerchError("Rendered text fixture failed: \(source)") }
         for secret in ["PASSWORD_SECRET", "FORM_SECRET", "TEXTAREA_SECRET", "EDIT_SECRET",
                        "HIDDEN_SECRET", "DISPLAY_SECRET", "SCRIPT_SECRET", "QUERY_SECRET", "FRAGMENT_SECRET",
@@ -789,7 +890,7 @@ enum AISelfCheck {
         }
         precondition(!body.contains("<h1>") && !body.contains("https://fixture.invalid/dynamic?from=rendered"),
                      "Default references must remain text-only")
-        let rendered = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let rendered = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         let renderedJSON = try JSONSerialization.jsonObject(with: Data(rendered.utf8)) as! [String: Any]
         guard (renderedJSON["html"] as? String)?.contains("<h1>Readable fixture</h1>") == true else { throw PerchError("Rendered HTML fixture missing heading") }
         for secret in ["PASSWORD_SECRET", "FORM_SECRET", "TEXTAREA_SECRET", "EDIT_SECRET", "HIDDEN_SECRET",
@@ -805,7 +906,7 @@ enum AISelfCheck {
         const range = document.createRange(); range.selectNodeContents(document.getElementById('selected'));
         const s = getSelection(); s.removeAllRanges(); s.addRange(range); return true;
         """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        let (selection, selectedSource) = try await AIController.context(browser)
+        let (selection, selectedSource) = try await AIBrowserContext.context(browser)
         precondition(selection.contains("Selected excerpt only") && !selection.contains("Other paragraph") && selectedSource == "选中文字")
         let pageTab = UUID()
         ai.send("summarize fixture", tab: pageTab, browser: browser, usePage: true, origin: .web)
@@ -1034,41 +1135,41 @@ enum AISelfCheck {
         _ = try await browser.webView.callAsyncJavaScript("""
         getSelection().removeAllRanges(); document.body.innerHTML = '<p>' + 'x'.repeat(14000) + '</p>'; return true;
         """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        let (largeBody, largeSource) = try await AIController.context(browser)
+        let (largeBody, largeSource) = try await AIBrowserContext.context(browser)
         precondition(largeSource.contains("已截断") && largeBody.count < 12200)
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<p>' + 'x'.repeat(70000) + '</p><a href="/after-html-limit">Tail link</a>';
         """)
         var snapshots: [Int: [String: Any]] = [:]
         let toolReferences = [(browser, browser.webView.url!)]
-        let firstChunk = try await AIController.pageToolResult(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: toolReferences, snapshots: &snapshots)
+        let firstChunk = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: toolReferences, snapshots: &snapshots)
         let firstJSON = try JSONSerialization.jsonObject(with: Data(firstChunk.utf8)) as! [String: Any]
         guard (firstJSON["html"] as? String)?.utf16.count == 64000 && firstJSON["next_offset"] as? Int == 64000 else {
             throw PerchError("First HTML chunk invalid: \(firstJSON["error"] ?? firstJSON["next_offset"] ?? "missing")")
         }
         _ = try await browser.webView.evaluateJavaScript("document.body.innerHTML = '<p>Modified after snapshot</p>'")
-        let secondChunk = try await AIController.pageToolResult(AIPageToolCall(id: "2", name: "get_page_html", arguments: "{\"reference_id\":1,\"offset\":64000}"), references: toolReferences, snapshots: &snapshots)
+        let secondChunk = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "2", name: "get_page_html", arguments: "{\"reference_id\":1,\"offset\":64000}"), references: toolReferences, snapshots: &snapshots)
         let secondJSON = try JSONSerialization.jsonObject(with: Data(secondChunk.utf8)) as! [String: Any]
         guard (secondJSON["html"] as? String)?.contains("Tail link") == true && secondJSON["next_offset"] is NSNull,
               !secondChunk.contains("Modified after snapshot") else { throw PerchError("Second HTML chunk did not reuse its snapshot") }
-        let stableIDResult = try await AIController.pageToolResult(
+        let stableIDResult = try await AIBrowserContext.pageToolResult(
             AIPageToolCall(id: "stable", name: "get_page_html", arguments: "{\"reference_id\":\"7\",\"offset\":\"0\"}"),
             references: toolReferences, referenceIDs: [7], snapshots: &snapshots)
         guard stableIDResult.contains("\"reference_id\":7") && !stableIDResult.contains("\"error\"") else {
             throw PerchError("Non-contiguous stable reference ID failed")
         }
         for args in ["{}", "{\"reference_id\":true}", "{\"reference_id\":1,\"offset\":-1}", "{\"reference_id\":1,\"offset\":9999999}", "{\"reference_id\":1,\"url\":\"https://other.invalid\"}"] {
-            let result = try await AIController.pageToolResult(AIPageToolCall(id: "3", name: "get_page_html", arguments: args), references: toolReferences, snapshots: &snapshots)
+            let result = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "3", name: "get_page_html", arguments: args), references: toolReferences, snapshots: &snapshots)
             guard result.contains("\"error\"") && !result.contains("\"html\"") else { throw PerchError("Invalid tool argument accepted: \(args)") }
         }
-        let emptyResult = try await AIController.pageToolResult(AIPageToolCall(id: "4", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [], snapshots: &snapshots)
+        let emptyResult = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "4", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [], snapshots: &snapshots)
         guard emptyResult.contains("\"error\"") else { throw PerchError("Tool accepted a page without a reference") }
-        let changedResult = try await AIController.pageToolResult(AIPageToolCall(id: "5", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [(browser, URL(string: "https://changed.invalid")!)], snapshots: &snapshots)
+        let changedResult = try await AIBrowserContext.pageToolResult(AIPageToolCall(id: "5", name: "get_page_html", arguments: "{\"reference_id\":1}"), references: [(browser, URL(string: "https://changed.invalid")!)], snapshots: &snapshots)
         guard changedResult.contains("\"error\"") && !changedResult.contains("\"html\"") else { throw PerchError("Tool accepted a changed reference URL") }
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<p>' + 'x'.repeat(2100000) + '</p><a href="/after-html-limit">Tail link</a>';
         """)
-        let largeHTML = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let largeHTML = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         let largeJSON = try JSONSerialization.jsonObject(with: Data(largeHTML.utf8)) as! [String: Any]
         guard largeJSON["htmlTruncated"] as? Bool == true else { throw PerchError("Oversized HTML missing truncation flag") }
         guard (largeJSON["urls"] as? [String])?.contains("https://fixture.invalid/after-html-limit") == true else {
@@ -1077,7 +1178,7 @@ enum AISelfCheck {
         _ = try await browser.webView.evaluateJavaScript("""
         document.body.innerHTML = '<img src="/image-only.png" alt="">';
         """)
-        let imageOnly = try await AIController.htmlContext(browser, expectedURL: browser.webView.url!)
+        let imageOnly = try await AIBrowserContext.htmlContext(browser, expectedURL: browser.webView.url!)
         guard imageOnly.contains("https://fixture.invalid/image-only.png") else { throw PerchError("Image-only page missing its resource URL") }
         print("PASS: live rendered HTML, dynamic/relative/resource URLs, selected text priority, secret exclusions and URLs beyond HTML truncation")
         print("PASS: AI page/selection extraction, secret exclusions, context truncation, streamed Unicode and tab isolation")
@@ -1177,13 +1278,8 @@ enum AISelfCheck {
     }
     static func markdown() async throws {
         let coordinator = AIMarkdownView.Coordinator(height: .constant(100))
-        let web = AIMarkdownView.webView(handler: coordinator)
-        web.navigationDelegate = coordinator
-        let window = Panel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = web; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        defer { window.orderOut(nil); web.configuration.userContentController.removeScriptMessageHandler(forName: "markdown") }
-        try await wait { coordinator.loaded }
-        _ = try await web.callAsyncJavaScript("renderMarkdown(text)", arguments: ["text": """
+        // Use the initial-render path so didFinish cannot overwrite the fixture with empty text.
+        coordinator.text = """
         ## Markdown fixture
         **Bold** and [link](https://example.com)
 
@@ -1198,7 +1294,14 @@ enum AISelfCheck {
         | 1 | 2 |
 
         <script>window.unwanted = true</script>
-        """], in: nil, contentWorld: .page)
+        """
+        let web = AIMarkdownView.webView(handler: coordinator)
+        web.navigationDelegate = coordinator
+        let window = Panel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = web; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); web.configuration.userContentController.removeScriptMessageHandler(forName: "markdown") }
+        try await wait { coordinator.loaded }
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('#content table td')")
         let result = try await web.callAsyncJavaScript("""
         return !!document.querySelector('h2') && !!document.querySelector('strong') &&
           !!document.querySelector('blockquote') && document.querySelectorAll('pre button').length === 2 &&
@@ -1354,6 +1457,10 @@ enum AISelfCheck {
         defer { if viewerWindow.isVisible { viewerWindow.close() } }
         try await wait { (viewerWeb.navigationDelegate as? AIDiagram)?.loaded == true }
         precondition(!(viewerWeb is AIMarkdownWebView), "Diagram wheels must not use conversation scroll forwarding")
+        try await AIChatPageSelfCheck.check(viewerWeb, """
+            [...document.querySelectorAll('button')].every(button=>
+                ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
+            """, "独立图表窗口按钮仍有边框")
         let viewerInteraction = try await viewerWeb.callAsyncJavaScript("""
         const card = document.querySelector('.diagram-viewer'), image = card.querySelector('.diagram-image');
         // Background WebKit windows can suspend animation frames.
@@ -1534,6 +1641,32 @@ enum AISelfCheck {
         let differentPage = URL(string: "https://fixture.invalid/chat/current")!
         let legacy = AISession(messages: [AIMessage(role: "user", text: "Legacy")], webPageURLs: [historyPage])
         let second = AISession(messages: [AIMessage(role: "user", text: "Second")])
+        var copied = legacy
+        copied.id = UUID(); copied.updated = legacy.updated.addingTimeInterval(1); copied.providerID = UUID()
+        var forked = copied
+        forked.id = UUID(); forked.messages[0].id = UUID()
+        let copyOwner = UUID(), untouchedOwner = UUID()
+        let damaged = AIConversationArchive(conversations: [legacy.id: legacy, copied.id: copied, forked.id: forked],
+            tabs: [copyOwner: copied.id, untouchedOwner: forked.id])
+        let repaired = try damaged.repairingModelSwitchCopies()
+        precondition(repaired.removed == 1 && repaired.archive.conversations.count == 2)
+        precondition(repaired.archive.tabs[copyOwner] == legacy.id && repaired.archive.tabs[untouchedOwner] == forked.id)
+        let repeatedRepair = try repaired.archive.repairingModelSwitchCopies()
+        precondition(repeatedRepair.removed == 0)
+        let repairDirectory = directory.appendingPathComponent("copy-repair")
+        try FileManager.default.createDirectory(at: repairDirectory, withIntermediateDirectories: true)
+        let originalData = try JSONEncoder().encode(damaged)
+        try originalData.write(to: repairDirectory.appendingPathComponent("conversations.json"))
+        let repairController = AIController(defaults: defaults, conversationDirectory: repairDirectory)
+        precondition(repairController.storageError == nil && repairController.conversations.count == 2)
+        precondition(repairController.sessions[copyOwner]?.id == legacy.id && repairController.sessions[untouchedOwner]?.id == forked.id)
+        let backups = try FileManager.default.contentsOfDirectory(at: repairDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("conversations-before-copy-repair-") }
+        precondition(backups.count == 1)
+        let backupData = try Data(contentsOf: backups[0])
+        precondition(backupData == originalData)
+        repairController.shutdown()
+        print("PASS: executor-switch copies merge once, redirect owners, preserve real forks and back up byte-exact original archive")
         let owner = UUID(), otherOwner = UUID(), legacyAlias = UUID()
         let file = directory.appendingPathComponent("conversations.json")
         try JSONEncoder().encode(AIConversationArchive(conversations: [legacy.id: legacy, second.id: second],
@@ -1613,7 +1746,12 @@ enum AISelfCheck {
         restored.draftReferences[resumed] = [page]
         restored.draftClosedReferences[resumed] = [closedPage]
         restored.draftQuotes[resumed] = carriedQuote
-        let carried = restored.newChatOwner(context: AIController.homeID, previous: resumed)
+        precondition(restored.newChatOwner(context: AIController.homeID, previous: resumed) == draft &&
+                     restored.drafts[draft] == "尚未发送\n多行草稿 🙂" &&
+                     restored.drafts[resumed] == "已有会话里尚未发送的问题 🙂",
+                     "New-chat must return the saved draft without overwriting either input")
+        let carriedContext = UUID()
+        let carried = restored.newChatOwner(context: carriedContext, previous: resumed)
         precondition(carried != resumed && carried != draft && restored.sessions[carried]?.messages.isEmpty == true)
         precondition(restored.drafts[carried] == restored.drafts[resumed] &&
                      restored.draftFiles[carried]?.map(\.id) == [attachment.id] &&
@@ -1621,7 +1759,7 @@ enum AISelfCheck {
                      restored.draftClosedReferences[carried] == [closedPage] && restored.draftQuotes[carried] == carriedQuote)
         precondition(restored.sessions[resumed]?.messages.map(\.id) == legacy.messages.map(\.id))
         precondition(restored.drafts[draft] == "尚未发送\n多行草稿 🙂" &&
-                     restored.newChatOwner(context: AIController.homeID, previous: carried) == carried &&
+                     restored.newChatOwner(context: carriedContext, previous: carried) == carried &&
                      restored.newChatOwner(context: AIController.homeID, previous: otherOwner) == draft,
                      "Carrying the current input must preserve the saved draft and repeated new-chat clicks")
         let carriedRestored = AIController(defaults: defaults, conversationDirectory: directory)
@@ -1943,15 +2081,16 @@ enum AISelfCheck {
         restoredStore.ai.drafts[legacyDraftOwner] = "Recovered legacy draft"
         restoredStore.ai.drafts[blankDraftOwner] = "Independent blank draft"
         restoredStore.ai.recoverLegacyChatDrafts([legacyDraftOwner])
-        let recovered = restoredStore.ai.activeConversations.first { $0.id == restoredStore.ai.sessions[legacyDraftOwner]?.id }
-        precondition(recovered != nil, "A legacy draft-only Chat must have a history entry after migration")
+        let recovered = restoredStore.ai.sessions[legacyDraftOwner]!
+        precondition(!restoredStore.ai.activeConversations.contains { $0.id == recovered.id },
+                     "A legacy draft-only Chat must remain hidden from history")
         restoredStore.ai.seedPreview()
         let entry = restoredStore.ai.activeConversations.first { $0.messages.first?.text == "整理下一周的计划" }!
         restoredStore.openChat(owner: blankDraftOwner)
         restoredStore.openChat(conversation: entry.id)
         precondition(restoredStore.chatOwner != blankDraftOwner && restoredStore.ai.drafts[restoredStore.chatOwner] == nil &&
                      restoredStore.ai.drafts[blankDraftOwner] == "Independent blank draft")
-        restoredStore.openChat(conversation: recovered!.id)
+        restoredStore.openChat(conversation: recovered.id)
         precondition(restoredStore.chatOwner == legacyDraftOwner && restoredStore.ai.drafts[legacyDraftOwner] == "Recovered legacy draft")
         print("PASS: migrated draft-only Chat remains accessible and opening history does not inherit another draft")
         precondition(store.ai.save(config, key: "synthetic-key"))
@@ -2355,8 +2494,9 @@ enum AISelfCheck {
         let copy = menu.items.first { $0.title == "复制会话" }!
         let chatTabBeforeFork = store.selected
         let tabsBeforeFork = store.tabs.count
+        let conversationsBeforeFork = store.ai.recentConversations.count
         _ = copy.target?.perform(copy.action!)
-        try await wait { store.ai.recentConversations.count == 4 && store.chatOwner != editOwner }
+        try await wait { store.ai.recentConversations.count == conversationsBeforeFork + 1 && store.chatOwner != editOwner }
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
         precondition(store.selected == chatTabBeforeFork && store.tabs.count == tabsBeforeFork &&
                      store.tabs.filter(\.isChat).count == 1)
@@ -2390,6 +2530,7 @@ enum AISelfCheck {
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
         table.scrollRowToVisible(0)
+        (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
         let groupCell = table.view(atColumn: 0, row: 0, makeIfNecessary: true)!
         let plus = groupCell.subviews.compactMap { $0 as? NSButton }.first!
         historyRoot.layoutSubtreeIfNeeded()
@@ -2408,26 +2549,33 @@ enum AISelfCheck {
         let tabBeforeNew = store.selected
         func mouseClick(_ view: NSView) {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
-            }
+            SelfTests.click(point, in: window)
         }
         func currentPlus() -> NSButton? {
-            table.view(atColumn: 0, row: 0, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSButton }.first
+            (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
+            return table.view(atColumn: 0, row: 0, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSButton }.first
         }
         func clickPlus() async throws {
+            try await fixture.focus()
             table.scrollRowToVisible(0)
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
                 guard let button = currentPlus() else { return false }
                 return button.window === window && table.visibleRect.contains(button.convert(button.bounds, to: table))
             }
+            let location = currentPlus()!.convert(NSPoint(x: 11, y: 11), to: nil)
+            fixture.mouse(.mouseMoved, at: location)
+            try await Task.sleep(nanoseconds: 40_000_000)
             let button = currentPlus()!, group = button.superview!
             let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: group.superview)
-            precondition(group.hitTest(point) === button)
+            let root = window.contentView!
+            let rootPoint = root.superview?.convert(button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil), from: nil) ?? location
+            guard group.hitTest(point) === button,
+                  root.hitTest(rootPoint) === button else {
+                throw PerchError("Chat plus missed its hit region: enabled=\(button.isEnabled), hidden=\(button.isHidden), hit=\(String(describing: root.hitTest(rootPoint))), point=\(rootPoint), frame=\(button.convert(button.bounds, to: nil))")
+            }
             mouseClick(button)
+            try await Task.sleep(nanoseconds: 120_000_000)
         }
         try await clickPlus()
         try await wait { store.ai.sessions[store.chatOwner]?.messages.isEmpty == true }
@@ -2443,12 +2591,15 @@ enum AISelfCheck {
         pickerConfiguration.models = ["fixture", "alternate"]
         precondition(store.ai.save(pickerConfiguration))
         try await fixture.click("#model-button", web: fullInput)
+        try await fixture.click("[data-model-pane='model']", web: fullInput)
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.querySelectorAll('#model-list button').length===2")
         try await fixture.click("#model-list button:last-child", web: fullInput)
         try await wait { store.ai.model(for: newOwner) == "alternate" }
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await fixture.click("#model-button", web: fullInput)
         store.openChat(owner: editOwner)
         try await wait {
-            table.selectedRowIndexes.compactMap { table.conversationIDs[$0] } == [store.ai.sessions[editOwner]!.id]
+            Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] }) == [store.ai.sessions[editOwner]!.id]
         }
         try await clickPlus()
         try await wait { store.chatOwner == newOwner }
@@ -2456,10 +2607,13 @@ enum AISelfCheck {
         precondition(store.ai.draftFiles[newOwner]?.first?.id == draftFile.id && store.ai.model(for: newOwner) == "alternate")
         try await clickPlus()
         precondition(store.chatOwner == newOwner && store.ai.drafts[newOwner] == "加号未发送的草稿 🙂")
+        try await wait { !table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
+        precondition(!store.ai.activeConversations.contains { $0.id == store.ai.sessions[newOwner]!.id })
         print("PASS: native plus mouse clicks return to the unsent draft with text, attachment and model selected through the picker")
         store.ai.selectModel("fixture", provider: config.id, tab: newOwner)
         try await fixture.click("#send", web: fullInput)
         try await wait { store.ai.sessions[newOwner]?.messages.isEmpty == false && store.ai.drafts[newOwner] == "" }
+        try await wait { table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
         try await wait { store.ai.sessions[newOwner]?.requestID == nil }
         precondition(store.ai.sessions[newOwner]?.error == nil && store.ai.sessions[newOwner]?.messages.last?.text.isEmpty == false)
         store.ai.selectModel("alternate", provider: config.id, tab: newOwner)
@@ -2468,6 +2622,7 @@ enum AISelfCheck {
         try await wait { store.chatOwner != sentOwner }
         newOwner = store.chatOwner
         precondition(store.ai.sessions[newOwner]?.messages.isEmpty == true && (store.ai.drafts[newOwner] ?? "").isEmpty)
+        try await wait { !table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
         precondition((store.ai.draftFiles[newOwner] ?? []).isEmpty && store.ai.model(for: newOwner) == "fixture")
         precondition(store.ai.model(for: sentOwner) == "alternate",
                      "The fresh chat and the sent conversation must retain independent model choices")
@@ -2480,21 +2635,32 @@ enum AISelfCheck {
         store.ai.draftQuotes[sentOwner] = carriedQuote
         store.openChat(owner: sentOwner)
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
+        let countBeforeReturn = store.ai.conversations.count
         try await clickPlus()
         let carriedOwner = store.chatOwner
-        precondition(carriedOwner != sentOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
-        precondition(store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
+        guard carriedOwner == newOwner && store.ai.conversations.count == countBeforeReturn else {
+            throw PerchError("Draft return changed its owner or history: ownerMatches=\(carriedOwner == newOwner), stayedOnSource=\(carriedOwner == sentOwner), messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), group=\(table.rowIdentities.first ?? ""), count=\(store.ai.conversations.count), before=\(countBeforeReturn)")
+        }
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===''")
+        guard store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
                      store.ai.sessions[carriedOwner]?.requestID == nil &&
-                     store.ai.draftFiles[carriedOwner]?.first?.id == draftFile.id &&
-                     store.ai.draftClosedReferences[carriedOwner] == [carriedPage] &&
-                     store.ai.draftQuotes[carriedOwner] == carriedQuote)
-        precondition(store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂" &&
-                     (store.ai.drafts[newOwner] ?? "").isEmpty,
-                     "The source input and separate saved draft must remain intact")
+                     (store.ai.draftFiles[carriedOwner] ?? []).isEmpty &&
+                     (store.ai.draftClosedReferences[carriedOwner] ?? []).isEmpty &&
+                     store.ai.draftQuotes[carriedOwner] == nil else {
+            throw PerchError("Draft return overwrote its content: messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), files=\(store.ai.draftFiles[carriedOwner]?.count ?? 0), pages=\(store.ai.draftClosedReferences[carriedOwner]?.count ?? 0), quote=\(store.ai.draftQuotes[carriedOwner] != nil)")
+        }
+        guard store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂" &&
+                     store.ai.draftFiles[sentOwner]?.first?.id == draftFile.id &&
+                     store.ai.draftClosedReferences[sentOwner] == [carriedPage] &&
+                     store.ai.draftQuotes[sentOwner] == carriedQuote &&
+                     (store.ai.drafts[newOwner] ?? "").isEmpty else {
+            throw PerchError("Draft return changed its source: textMatches=\(store.ai.drafts[sentOwner] == "新会话继续这份输入 🙂"), fileMatches=\(store.ai.draftFiles[sentOwner]?.first?.id == draftFile.id), pagesMatch=\(store.ai.draftClosedReferences[sentOwner] == [carriedPage]), quoteMatches=\(store.ai.draftQuotes[sentOwner] == carriedQuote)")
+        }
         try await clickPlus()
-        precondition(store.chatOwner == carriedOwner && store.ai.draftQuotes[carriedOwner] == carriedQuote)
-        print("PASS: native new-chat button carries existing composer text, attachment and webpage/selection references without sending or overwriting saved drafts")
+        guard store.chatOwner == carriedOwner && store.ai.conversations.count == countBeforeReturn else {
+            throw PerchError("Repeated draft return added another conversation")
+        }
+        print("PASS: native new-chat button returns to the existing draft without replacing either draft or duplicating history")
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         let hoverRow = table.conversationIDs.firstIndex { $0 == store.ai.sessions[editOwner]?.id }!
         let hoverCell = table.view(atColumn: 0, row: hoverRow, makeIfNecessary: true) as! AIHistoryCell
@@ -2602,10 +2768,25 @@ enum AISelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelectorAll('.message').length===16 && document.getElementById('scroll').scrollTop>1000")
         // Leave bottom-follow mode through native input before positioning the persistence fixture.
         try await fixture.click("#scroll", web: web)
+        _ = try await web.evaluateJavaScript("""
+            document.addEventListener('wheel',event=>window.fixtureReadingWheel={
+                trusted:event.isTrusted,x:event.clientX,y:event.clientY,
+                target:event.target.className,delta:event.deltaY},true);
+            """)
         let scrollPoint = try await fixture.point("#scroll", web: web)
         try await AIChatPageSelfCheck.wheel(300, at: scrollPoint, web: web, window: window)
-        try await AIChatPageSelfCheck.waitFor(web,
-            "document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop>100")
+        do {
+            try await AIChatPageSelfCheck.waitFor(web,
+                "document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop>100")
+        } catch {
+            let state = try await web.evaluateJavaScript("""
+                JSON.stringify({wheel:window.fixtureReadingWheel,
+                    rect:document.getElementById('scroll').getBoundingClientRect(),
+                    top:document.getElementById('scroll').scrollTop,
+                    height:document.getElementById('scroll').scrollHeight})
+                """)
+            throw PerchError("Reading wheel: \(state ?? "nil"); \(error)")
+        }
         _ = try await web.evaluateJavaScript("""
             const scroller=document.getElementById('scroll'),last=document.querySelector('.message:last-of-type');
             scroller.scrollTop+=last.getBoundingClientRect().top-scroller.getBoundingClientRect().top+170;

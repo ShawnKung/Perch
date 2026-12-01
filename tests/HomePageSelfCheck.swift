@@ -62,6 +62,13 @@ struct HomePageFixture {
     }
     func click(_ selector: String, web: WKWebView) async throws {
         try await focus()
+        try await AIChatPageSelfCheck.waitFor(web, """
+            (()=>{const element=document.querySelector(selector);
+                if(!element || element.closest('[inert]'))return false;
+                const rect=element.getBoundingClientRect();
+                return rect.width>0 && rect.height>0;
+            })()
+            """, arguments: ["selector": selector])
         _ = try await web.callAsyncJavaScript("""
             document.querySelector(selector)?.scrollIntoView({block:'nearest',inline:'nearest'});
             """, arguments: ["selector": selector], in: nil, contentWorld: .defaultClient)
@@ -96,8 +103,10 @@ struct HomePageFixture {
     }
     func key(_ code: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) async throws {
         try await focus()
+        // Match the flags AppKit receives for physical arrow keys.
+        let modifiers = (123...126).contains(code) ? flags.union([.function, .numericPad]) : flags
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            NSApp.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+            NSApp.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                 characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
         }
@@ -253,17 +262,22 @@ enum HomePageSelfCheck {
             client.insertText("你",replacementRange:NSRange(location:NSNotFound,length:0))
         }
         try await fixture.type("Home fixture",web: web)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.querySelectorAll('#suggestions button').length===8 && !document.getElementById('suggestions').hidden && document.activeElement===document.getElementById('search')")
         let count = try await web.evaluateJavaScript("document.querySelectorAll('#suggestions button').length") as? Int ?? 0
         guard count > 0 else { throw PerchError("HTML search did not receive bookmark suggestions") }
         try await fixture.key(125,"\u{f701}")
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.getElementById('search').getAttribute('aria-activedescendant')==='suggestion-0'")
         let selected = try await web.evaluateJavaScript("document.getElementById('search').getAttribute('aria-activedescendant')") as? String
         guard selected == "suggestion-0" else { throw PerchError("HTML suggestion arrow key did not select its first result") }
         try await fixture.key(53,"\u{1b}")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('suggestions').hidden")
         let hidden = try await web.evaluateJavaScript("document.getElementById('suggestions').hidden") as? Bool
         guard hidden == true else { throw PerchError("Escape did not dismiss the HTML suggestions") }
         try await fixture.type("Home fixture",web: web)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await AIChatPageSelfCheck.waitFor(web,
+            "document.querySelectorAll('#suggestions button').length===8 && !document.getElementById('suggestions').hidden")
         try await fixture.click("#suggestion-3",web:web)
         guard store.tabs.first(where:{$0.id==store.selected})?.address.contains("/suggestion-3") == true else {
             throw PerchError("HTML suggestion did not receive its actual click above the homepage content")
@@ -338,7 +352,11 @@ enum HomePageSelfCheck {
         }
         let homeID = store.selected!
         try await fixture.click(".shortcut", web: web)
-        try await AISelfCheck.wait { store.selected == homeID && store.cachedBrowser(for: homeID) != nil }
+        do { try await AISelfCheck.wait { store.selected == homeID && store.cachedBrowser(for: homeID) != nil } }
+        catch {
+            let state = try? await web.evaluateJavaScript("JSON.stringify({owner:document.documentElement.dataset.owner,drag:!!document.querySelector('.drag-source'),focus:document.activeElement?.outerHTML})")
+            throw PerchError("Shortcut click did not navigate: selected=\(String(describing: store.selected)), home=\(homeID), tabs=\(store.tabs.map { ($0.id, $0.address) }), state=\(String(describing: state)); \(error)")
+        }
         store.newTab()
         print("PASS: actual HTML pointer drag across rows, independent order commit, bookmark preservation, Escape rollback and shortcut click")
     }

@@ -58,6 +58,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var draftRevision = 0
     private var thumbnails: [UUID: String] = [:]
     private var savedFiles: [UUID: URL] = [:]
+    var openLocalFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    var revealLocalFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var presentLocalFileMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
+        menu.popUp(positioning: nil, at: point, in: web)
+    }
     let markdown = AIMarkdownView.Coordinator(height: .constant(0))
     private var ai: AIController { controllerAI! }
     private var session: AISession { ai.sessions[owner] ?? AISession(id: owner) }
@@ -112,6 +117,14 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []
             ]
+            result["agentTools"] = encoded(message.agentTools ?? [])
+            result["agentBlocks"] = encoded(message.agentBlocks)
+            result["agentPlan"] = encoded(message.agentPlan ?? [])
+            result["agentNotice"] = message.agentNotice ?? ""
+            result["agentStopReason"] = message.agentStopReason ?? ""
+            if let name = message.providerName, name.hasSuffix(" · Agent 默认") {
+                result["providerName"] = String(name.dropLast(" · Agent 默认".count))
+            }
             result["attachments"] = message.attachments.map { ["id": $0.id.uuidString, "name": $0.name, "image": $0.isImage] as [String: Any] }
             result["timestamp"] = message.timestamp?.formatted(date: .numeric, time: .standard) ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
@@ -162,9 +175,24 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["ready"] = ai.ready(for: owner)
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
+        state["agent"] = provider.agent != nil
+        state["agentOptions"] = encoded(ai.agentOptions(for: owner))
+        let connection = ai.agentState(for: owner)
+        state["agentConnection"] = connection.status
+        state["agentConnectionError"] = connection.error ?? ""
+        state["agentConfiguring"] = ai.isConfiguringAgent(for: owner)
+        state["newConversation"] = value.messages.isEmpty
+        if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
+            state["reasoningLevels"] = options.levels.map { ["value": $0, "name": AIReasoningOptions.label($0)] }
+            state["reasoningEffort"] = ai.reasoningEffort(for: owner) ?? ""
+            state["reasoningDefault"] = options.defaultLevel.map(AIReasoningOptions.label) ?? "自动"
+        }
+        state["permission"] = encoded(ai.permissions[owner])
         state["archived"] = value.isArchived == true
         state["messages"] = messages
         state["error"] = value.error ?? ""
+        state["retryConnection"] = provider.agent != nil && value.error != nil &&
+            value.requestID == nil && connection != .ready
         state["storageError"] = ai.storageError ?? ""
         state["fileError"] = fileError ?? ""
         state["loadingFiles"] = fileTask != nil
@@ -190,7 +218,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["sendWithCommand"] = store.settings.aiSendWithCommand
         state["revealDuration"] = store.settings.aiRevealDuration
         state["revealWidth"] = store.settings.aiRevealWidth
-        state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name, "models": $0.models] as [String: Any] }
+        state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
+            "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
         state["providerID"] = provider.id.uuidString
         state["model"] = ai.model(for: owner)
         state["searchEnabled"] = ai.searchEnabled(for: owner)
@@ -202,10 +231,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private func focus() { focusRequest = UUID() }
     private func cancelFiles() { fileTask?.cancel(); fileTask = nil; fileTaskID = nil }
     private func fail(_ error: Error) { fileError = (error as? PerchError)?.message ?? error.localizedDescription; update() }
-    func newChat() {
+    func newChat(group: AIHistoryGroup? = nil) {
         guard let store else { return }
         cancelFiles(); fileError = nil
-        store.newChat()
+        store.newChat(group: group)
         ai.composerFocusRequests[store.chatOwner] = UUID()
     }
     func exportMarkdown() {
@@ -234,20 +263,45 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         panel.message = "添加文本、代码、PDF 或图片（最多 5 个文件，共 12 MB）"
         panel.begin { [weak self] response in
             guard let self, response == .OK, self.owner == owner, self.session.id == conversation else { return }
-            let urls = panel.urls, taskID = UUID()
-            self.fileTaskID = taskID
-            self.fileTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer { if self.fileTaskID == taskID { self.fileTask = nil; self.fileTaskID = nil; self.update() } }
-                do {
-                    let added = try await Task.detached { try urls.map(AIAttachment.read) }.value
-                    guard !Task.isCancelled, self.owner == owner, self.session.id == conversation, self.canEdit,
-                          let store = self.store,
-                          owner == AIController.homeID || owner == store.fullChatOwner || store.tabs.contains(where: { $0.id == owner || $0.aiOwner == owner }) else { return }
-                    try self.addFiles(added, owner: owner)
-                } catch { if !Task.isCancelled { self.fail(error) } }
+            let urls = panel.urls
+            self.loadFiles { try urls.map(AIAttachment.read) }
+        }
+    }
+    private func loadFiles(_ read: @escaping @Sendable () throws -> [AIAttachment]) {
+        guard canEdit, fileTask == nil else { return }
+        let owner = owner, conversation = session.id, taskID = UUID()
+        fileTaskID = taskID
+        fileTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.fileTaskID == taskID { self.fileTask = nil; self.fileTaskID = nil; self.update() } }
+            do {
+                let added = try await Task.detached(operation: read).value
+                guard !Task.isCancelled, self.owner == owner, self.session.id == conversation, self.canEdit,
+                      let store = self.store,
+                      owner == AIController.homeID || owner == store.fullChatOwner || store.tabs.contains(where: { $0.id == owner || $0.aiOwner == owner }) else { return }
+                try self.addFiles(added, owner: owner)
+            } catch { if !Task.isCancelled { self.fail(error) } }
+        }
+        update()
+    }
+    private func dropFiles(_ body: [String: Any]) {
+        guard canEdit, fileTask == nil else { return }
+        if let error = body["error"] as? String {
+            fail(PerchError(String(error.prefix(256)))); return
+        }
+        guard let files = body["files"] as? [[String: String]], (1...5).contains(files.count),
+              files.reduce(0, { $0 + ($1["data"]?.utf8.count ?? 0) }) <= 40 * 1024 * 1024 else {
+            fail(PerchError("最多添加 5 个文件，总大小不能超过 12 MB。")); return
+        }
+        loadFiles {
+            try files.map { file in
+                guard let name = file["name"], !name.isEmpty, name.count <= 1024,
+                      let encoded = file["data"], encoded.utf8.count <= 8 * 1024 * 1024,
+                      let data = Data(base64Encoded: encoded) else { throw PerchError("拖入的文件无法读取或超过 6 MB。") }
+                let type = UTType(filenameExtension: (name as NSString).pathExtension) ??
+                    file["type"].flatMap { UTType(mimeType: $0) }
+                return try AIAttachment.read(data, name: name, type: type)
             }
-            self.update()
         }
     }
     private func send() {
@@ -294,13 +348,21 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         guard web.window != nil else { return }
         switch action {
+        case "agentConfig":
+            ai.configureAgent(tab: owner, option: body["option"] as? String, value: body["value"] as? String)
+        case "permission":
+            if let id, let option = body["option"] as? String {
+                ai.answerPermission(option, permissionID: id, tab: owner)
+            }
         case "draft", "send":
             guard canEdit, let text = body["text"] as? String, let revision = body["revision"] as? Int,
                   revision >= draftRevision else { return }
-            draftRevision = revision; ai.drafts[owner] = text
+            draftRevision = revision
+            ai.updateUserDraft(text, owner: owner, origin: !fullPage && store.browser != nil ? .web : .chat)
             if action == "send" { send() }
         case "stop": ai.stop(owner)
         case "attach": attach()
+        case "dropFiles": dropFiles(body)
         case "pasteImage":
             guard canEdit else { return }
             do { if let file = try AIAttachment.pasteImage(.general) { try addFiles([file], owner: owner) } }
@@ -346,16 +408,42 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 _ = ai.answerClarification(answers, messageID: id, tab: owner, availablePages: { [weak store] in store?.loadedReferencePages ?? [] })
             }
         case "restore": ai.restoreConversations([session.id])
+        case "retryConnection":
+            guard session.error != nil, session.requestID == nil, ai.provider(for: owner).agent != nil,
+                  ai.agentState(for: owner) != .ready, !ai.isConfiguringAgent(for: owner) else { return }
+            if session.isArchived == true { ai.restoreConversations([session.id]) }
+            ai.configureAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
         case "model":
             if let id, let model = body["model"] as? String { ai.selectModel(model, provider: id, tab: owner) }
+        case "reasoning":
+            if let effort = body["value"] as? String { ai.selectReasoningEffort(effort, tab: owner) }
+        case "modelCapabilities": ai.refreshModelCapabilities(tab: owner)
         case "searchEnabled": ai.setSearchEnabled(!ai.searchEnabled(for: owner), tab: owner)
         case "searchSource":
             if let raw = body["source"] as? String, let source = AISearchChoice(rawValue: raw) { ai.setSearchSource(source, tab: owner) }
         case "settings": ai.select(ai.provider(for: owner).id); store.openSettings(.ai)
         case "open":
             if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+        case "openFile", "fileMenu":
+            guard let id, let raw = body["path"] as? String,
+                  let message = session.messages.first(where: { $0.id == id && $0.role == "assistant" }) else { return }
+            let locations = (message.agentTools ?? []).flatMap { $0.locations ?? [] }
+            guard !raw.isEmpty, message.text.contains(raw) || locations.contains(where: { $0.path == raw }) else { return }
+            do {
+                let target = locations.contains(where: { $0.path == raw }) ? URL(fileURLWithPath: raw).absoluteString : raw
+                let url = try AILocalFileLink.resolve(target, directory: session.agentBinding?.configuration.directory, locations: locations)
+                fileError = nil
+                if action == "fileMenu" {
+                    guard let x = body["x"] as? Double, let y = body["y"] as? Double,
+                          x.isFinite, y.isFinite, x >= 0, y >= 0, x <= web.bounds.width, y <= web.bounds.height else { return }
+                    let point = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y)
+                    presentLocalFileMenu(localFileMenu(url), point, web)
+                } else {
+                    guard openLocalFile(url) else { throw PerchError("无法打开文件：\(url.lastPathComponent)") }
+                }
+            } catch { fail(error) }
         case "file": fileAction(body)
         case "markdown":
             // Share native exports, table/diagram viewers and citation previews with the existing renderer.
@@ -369,6 +457,28 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         default: break
         }
         update()
+    }
+    private final class LocalFileAction: NSObject {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
+        @objc func activateFile(_ sender: Any?) { run() }
+    }
+    private func localFileMenu(_ url: URL) -> NSMenu {
+        let menu = NSMenu()
+        for (title, reveal) in [("打开", false), ("在 Finder 中显示", true)] {
+            let action = LocalFileAction { [weak self] in
+                guard let self else { return }
+                do {
+                    let current = try AILocalFileLink.resolve(url.absoluteString, directory: nil)
+                    if reveal { self.revealLocalFile(current) }
+                    else if !self.openLocalFile(current) { throw PerchError("无法打开文件：\(current.lastPathComponent)") }
+                    self.fileError = nil; self.update()
+                } catch { self.fail(error) }
+            }
+            let item = menu.addItem(withTitle: title, action: #selector(LocalFileAction.activateFile(_:)), keyEquivalent: "")
+            item.target = action; item.representedObject = action
+        }
+        return menu
     }
     private func fileAction(_ body: [String: Any]) {
         guard let raw = body["message"] as? String, let messageID = UUID(uuidString: raw),

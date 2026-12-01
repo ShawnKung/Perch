@@ -11,6 +11,7 @@ struct UpdateIndicator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSButton {
         let button = NSButton()
         button.isBordered = false
+        button.focusRingType = .none
         button.setButtonType(.momentaryPushIn)
         button.font = .systemFont(ofSize: 12)
         button.image = NSImage(systemSymbolName: "arrow.up.circle", accessibilityDescription: nil)?

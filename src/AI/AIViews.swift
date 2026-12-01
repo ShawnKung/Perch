@@ -519,8 +519,9 @@ struct AIChatSidebar: View {
                           fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id) } },
                           archived: showArchived, restore: { ai.restoreConversations($0) },
                           newChat: newChat,
+                          newChatInGroup: { showArchived = false; page.newChat(group: $0) },
                           rename: { ai.renameConversation($0, title: $1) },
-                          pin: { ai.pinConversations($0, pinned: $1) })
+                          pin: { ai.pinConversations($0, pinned: $1) }, providers: ai.providers)
                 .id(showArchived)
             HStack {
                 Button(showArchived ? "返回历史对话" : "已归档对话") { showArchived.toggle() }

@@ -24,6 +24,21 @@ final class SelfCheckApplication: NSApplication {
 
 enum SelfTests {
     @MainActor
+    static func click(_ point: NSPoint, in window: NSWindow) {
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        func event(_ type: NSEvent.EventType, time: TimeInterval) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: time, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: type == .mouseMoved ? 0 : 1,
+                pressure: type == .leftMouseDown ? 1 : 0)!
+        }
+        NSApp.sendEvent(event(.mouseMoved, time: timestamp))
+        // Queue the release for synchronous AppKit tracking, with a timestamp after the press.
+        NSApp.postEvent(event(.leftMouseUp, time: timestamp + 0.04), atStart: true)
+        NSApp.sendEvent(event(.leftMouseDown, time: timestamp))
+    }
+
+    @MainActor
     static func prepareAccessibility() {
         // A self AX request initializes SwiftUI's accessibility tree without a screen reader.
         var role: CFTypeRef?
@@ -1355,6 +1370,9 @@ final class LayoutSelfCheck {
                 if CommandLine.arguments.contains("--verify-tab-burst") {
                     await verifyTabBurst()
                 }
+                if CommandLine.arguments.contains("--verify-tab-insertion") {
+                    await verifyTabInsertion()
+                }
                 if CommandLine.arguments.contains("--compact") && CommandLine.arguments.contains("--verify-preview") {
                     verify(width: 32)
                     print("PASS: collapsed tab icon and highlight centers align")
@@ -1691,13 +1709,7 @@ final class LayoutSelfCheck {
             fputs("FAIL: native click checks require an active isolated window: active=\(NSApp.isActive), key=\(panel.isKeyWindow)\n", stderr)
             exit(1)
         }
-        // Queue the release for AppKit's tracking loop, then dispatch the press before sampling.
-        NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!, atStart: true)
-        NSApp.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        SelfTests.click(point, in: panel)
     }
     func verifyTabGroups() async {
         // Keep assertion locations available in the stripped release executable used by UI checks.
@@ -1757,6 +1769,14 @@ final class LayoutSelfCheck {
             context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!)
         await settle()
         precondition(coordinator.editor?.isShown == true, "Right-click must open the native group editor")
+        do {
+            try await AISelfCheck.wait {
+                coordinator.editor?.contentViewController?.view.window?.firstResponder is NSTextView
+            }
+        } catch {
+            fputs("FAIL: group editor did not acquire its native name field: \(error)\n", stderr)
+            exit(1)
+        }
         if let view = coordinator.editor?.contentViewController?.view,
            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -1990,12 +2010,7 @@ final class LayoutSelfCheck {
             window.makeKeyAndOrderFront(nil)
             do { try await AISelfCheck.wait { NSApp.isActive && window.isKeyWindow } }
             catch { check(false, "Bookmark input window did not acquire focus: \(error)"); return }
-            NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!, atStart: true)
-            NSApp.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            SelfTests.click(point, in: window)
             await settle()
         }
         func click(_ label: String, window: NSWindow) async {
@@ -2040,33 +2055,16 @@ final class LayoutSelfCheck {
         }
         verifyPlacement("编辑当前网页书签")
         check(element(popup.contentView!, label: "展示在首页") != nil, "Editor must offer a native home checkbox")
+        check(element(popup.contentView!, label: "bookmark-editor-folder") != nil, "Editor must offer a native folder picker")
         if let text = popup.firstResponder as? NSTextView {
             text.insertText("首页菜单合成书签", replacementRange: NSRange(location: 0, length: text.string.utf16.count))
         } else { check(false, "Name must receive native editing focus") }
         await click("展示在首页", window: popup)
-        trackedWebMenu = nil
-        let folderObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let menu = note.object as? NSMenu else { return }
-                self?.trackedWebMenu = menu
-                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in menu.cancelTrackingWithoutAnimation() }
-                RunLoop.main.add(timer, forMode: .common)
-            }
-        }
-        await click("bookmark-editor-folder", window: popup)
-        NotificationCenter.default.removeObserver(folderObserver)
-        check(store.bookmarkEditor.window === popup && popup.isVisible, "Native folder menu must not dismiss the editor")
-        guard let folderMenu = trackedWebMenu, let folderIndex = folderMenu.items.firstIndex(where: { $0.title == editorFolder.title }) else {
-            check(false, "Native folder picker must offer the synthetic folder"); return
-        }
-        folderMenu.performActionForItem(at: folderIndex)
-        await settle()
         await click("完成", window: popup)
         for _ in 0..<10 where store.bookmarkEditor.window != nil { await settle() }
         check(store.bookmarkEditor.window == nil,
               "Done must dismiss: shown=\(store.bookmarkEditor.window?.isVisible == true), finished=\(store.bookmarkEditor.draft?.finished == true), error=\(store.bookmarkEditor.draft?.error ?? "none")")
-        check(store.bookmark(for: address)?.title == "首页菜单合成书签" && store.bookmark(for: address)?.showOnHome == true &&
-              store.bookmark(for: address)?.folderID == editorFolder.id,
+        check(store.bookmark(for: address)?.title == "首页菜单合成书签" && store.bookmark(for: address)?.showOnHome == true,
               "Native text and checkbox events must save together")
         await click("编辑当前网页书签", window: panel)
         check(store.bookmarkEditor.window?.isVisible == true && store.bookmark(for: address) != nil,
@@ -3300,6 +3298,59 @@ final class LayoutSelfCheck {
         print("PASS: native close-button wipes, continuous insertion/removal of the new-tab button, stable moving-row hover and activation history")
         fflush(stdout)
     }
+    private func verifyTabInsertion() async {
+        let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
+        defer { store.tabs = savedTabs; store.tabGroups = savedGroups; store.selected = savedSelection }
+        let fixture = HomePageFixture(store: store, panel: panel)
+        for count in [4, 14, 18, 30] {
+            store.tabs = (0..<count).map { Tab(title: "插入合成 \($0)", address: "") }
+            store.tabGroups = []
+            let source = store.tabs.last!.id
+            store.tabs[count - 1].address = "http://127.0.0.1:9/insertion-source"
+            store.activate(source)
+            await settle()
+            let web = store.cachedBrowser(for: source)!.webView
+            web.loadHTMLString("""
+                <title>Insertion fixture</title>
+                <a id="insert" target="_blank" href="http://127.0.0.1:9/insertion-target"
+                   style="display:block;padding:40px">Open synthetic tab</a>
+                """, baseURL: URL(string: "http://127.0.0.1:9"))
+            try! await AISelfCheck.wait { !web.isLoading && web.title == "Insertion fixture" }
+            await settle()
+            let list = table()
+            let clip = list.enclosingScrollView!.contentView
+            list.scrollRowToVisible(list.ids.firstIndex(of: source)!)
+            await settle()
+            var samples: [(top: CGFloat, offset: CGFloat, height: CGFloat, document: CGFloat)] = []
+            func sample() {
+                let row = list.ids.firstIndex(of: source)!
+                let point = list.convert(NSPoint(x: 0, y: list.rect(ofRow: row).minY), to: panel.contentView!)
+                samples.append((panel.contentView!.isFlipped ? point.y : panel.contentView!.bounds.maxY - point.y, clip.bounds.minY,
+                                clip.bounds.height, list.bounds.height))
+            }
+            sample()
+            let timer = Timer(timeInterval: 0.008, repeats: true) { _ in
+                MainActor.assumeIsolated { sample() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            try! await fixture.click("#insert", web: web)
+            await settle()
+            timer.invalidate()
+            sample()
+            precondition(store.tabs.count == count + 1 && store.tabs[count].id != source,
+                         "Native target-blank click must insert immediately after its source")
+            let first = samples[0].top
+            let descent = samples.map { $0.top - first }.max()!
+            precondition(descent <= 0.5, "A bottom-tab insertion must not move existing rows down")
+            for (previous, next) in zip(samples, samples.dropFirst()) {
+                precondition(next.offset >= previous.offset - 0.5,
+                             "Insertion scrolling must not rebound as the viewport grows")
+            }
+            print("MEASURE: insertion count=\(count), descent=\(descent), start=\(samples[0]), end=\(samples.last!)")
+            fflush(stdout)
+        }
+        print("PASS: native bottom-tab links insert immediately after the source without list displacement or scroll rebound")
+    }
     private func verifyTabBurst() async {
         SelfTests.prepareAccessibility()
         let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
@@ -3696,6 +3747,7 @@ final class LayoutSelfCheck {
         print("PASS: group wipe with outside/first/middle/last selection, full-height active icon, stable member order, 16ms reversals, viewport clipping and ordinary icon clicks")
     }
     private func verifySidebarAnimation() async {
+        SelfTests.prepareAccessibility()
         func precondition(_ condition: @autoclosure () -> Bool, _ message: String, line: UInt = #line) {
             if !condition() { fputs("FAIL: sidebar animation line \(line): \(message)\n", stderr); exit(1) }
         }

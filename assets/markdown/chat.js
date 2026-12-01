@@ -33,7 +33,7 @@ const trustedMarkers=new WeakSet();
 // UTF-16 offsets use only answer text; changing copy/diagram controls cannot move a quote.
 function answerText(root) {
   const nodes=[], walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{
-    acceptNode:n=>n.parentElement.closest('button,select,textarea,script,style,[aria-hidden="true"],.code-tools,.diagram-toolbar,.diagram-source,.mermaid-diagram')
+    acceptNode:n=>n.parentElement.closest('button,select,textarea,script,style,[aria-hidden="true"],[data-answer-exclude],.code-tools,.diagram-toolbar,.diagram-source,.mermaid-diagram')
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
   });
   let value='', n;

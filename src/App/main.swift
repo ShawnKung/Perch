@@ -763,6 +763,7 @@ final class Store: ObservableObject {
                 persistTabs()
             } else { homeAIVisible = newValue }
             if newValue && !wasVisible { referenceCurrentPage() }
+            if newValue { ai.restoreAgentSession(chatOwner) }
         }
     }
     @Published var selected: UUID? { didSet {
@@ -779,6 +780,7 @@ final class Store: ObservableObject {
         if oldValue != selected, let oldValue { browsers[oldValue]?.passwordBridge.dismiss() }
         if oldValue != selected { selectionChanged?(oldValue, selected) }
         persistTabs()
+        if isChatPage || aiVisible { ai.restoreAgentSession(chatOwner) }
     } }
     @Published var pendingAddressFocus: UUID?
     @Published var pinned = false
@@ -903,6 +905,8 @@ final class Store: ObservableObject {
             activate(id, select: false)
         }
         if tabs != restoredTabs { persistTabs() }
+        ai.restoreAgentSession(fullChatOwner)
+        if aiVisible { ai.restoreAgentSession(chatOwner) }
     }
 
     var browser: Browser? {
@@ -1097,7 +1101,10 @@ final class Store: ObservableObject {
 
     @Published var chatHistoryVisible = true
     @Published var fullChatOwner = AIController.homeID {
-        didSet { defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner") }
+        didSet {
+            defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner")
+            ai.restoreAgentSession(fullChatOwner)
+        }
     }
     var chatOwner: UUID {
         let page = tabs.first(where: { $0.id == selected })
@@ -1132,10 +1139,10 @@ final class Store: ObservableObject {
         ai.draftQuotes[chatOwner] = quote
         ai.composerFocusRequests[chatOwner] = UUID()
     }
-    func newChat() {
+    func newChat(group: AIHistoryGroup? = nil) {
         let previous = chatOwner
         let context = isChatPage || browser == nil ? AIController.homeID : selected ?? AIController.homeID
-        let owner = ai.newChatOwner(context: context, previous: previous)
+        let owner = ai.newChatOwner(context: context, previous: previous, group: group)
         if let index = tabs.firstIndex(where: { $0.id == selected }) {
             if isChatPage { fullChatOwner = owner }
             else { tabs[index].aiOwner = owner }
@@ -2131,11 +2138,17 @@ struct BrowserScreen: View {
                     Image(systemName: "wifi.exclamationmark").font(.system(size: 32)).foregroundStyle(Style.muted)
                     Text("暂时无法显示这个网页").font(.title3.weight(.semibold))
                     Text(error).font(.callout).foregroundStyle(Style.muted).multilineTextAlignment(.center)
-                    Button("重新加载") {
+                    Button {
                         if let url = URLInput.parse(browser.address) { browser.load(url) }
-                    }.buttonStyle(.borderedProminent).tint(Style.accent)
+                    } label: {
+                        Text("重新加载").padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     if let url = browser.httpAlternative {
-                        Button("使用 HTTP 打开") { browser.load(url) }.buttonStyle(.bordered)
+                        Button { browser.load(url) } label: {
+                            Text("使用 HTTP 打开").padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     }
                 }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity).background(Style.paper)
             } else {
@@ -2282,10 +2295,14 @@ struct AddSite: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { store.adding = false }.keyboardShortcut(.cancelAction)
-                Button("添加网站") {
+                Button("取消") { store.adding = false }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                Button {
                     if store.add(title: title, address: address) { store.adding = false }
-                }.buttonStyle(.borderedProminent).tint(Style.accent)
+                } label: {
+                    Text("添加网站").padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(Style.accent)
                     .keyboardShortcut(.defaultAction).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(28).frame(width: 380).onAppear { focus = true }
@@ -2569,7 +2586,7 @@ struct RootView: View {
                     }
             }
         }
-        .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
+        .buttonStyle(.plain).foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $store.adding) { AddSite(store: store) }
         .sheet(item: $store.pendingPassword) { candidate in PasswordPrompt(store: store, candidate: candidate) }
@@ -3187,7 +3204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         store.cancelUpdateCheck()
-        store.ai.saveConversations()
+        store.ai.shutdown()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -3200,13 +3217,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 enum Perch {
 @MainActor
 static func main() throws {
+#if PERCH_SELF_TEST
 if CommandLine.arguments.contains(where: { $0.hasSuffix("-self-test") || $0 == "--verify-preview" }) {
+    // Crash-ended checks must neither restore nor overwrite the user's AppKit window state.
+    var defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    defaults["ApplePersistenceIgnoreState"] = true
+    defaults["NSQuitAlwaysKeepsWindows"] = false
+    UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain)
     _ = SelfCheckApplication.shared
 }
+#endif
 var appearanceDefaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
 appearanceDefaults["AppleShowScrollBars"] = "WhenScrolling"
 UserDefaults.standard.setVolatileDomain(appearanceDefaults, forName: UserDefaults.argumentDomain)
-if CommandLine.arguments.contains("--update-self-test") {
+#if PERCH_SELF_TEST
+if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandLine.arguments.count > index + 3 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    Task { @MainActor in
+        do {
+            try await ACPIntegrationCheck.run(python: CommandLine.arguments[index + 1],
+                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3])
+            exit(0)
+        } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
+    }
+    app.run()
+} else if CommandLine.arguments.contains("--update-self-test") {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
@@ -3483,10 +3519,18 @@ if CommandLine.arguments.contains("--update-self-test") {
     let check = WebSelfCheck()
     withExtendedLifetime(check) { app.run() }
 } else {
+    runApplication()
+}
+#else
+runApplication()
+#endif
+}
+
+@MainActor
+private static func runApplication() {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
-}
 }
 }

@@ -229,12 +229,7 @@ enum DownloadSelfCheck {
             guard root.hitTest(root.superview?.convert(point, from: nil) ?? point) != nil else {
                 throw PerchError("Download UI button has no event path: \(label)")
             }
-            NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!, atStart: true)
-            target.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            SelfTests.click(point, in: target)
             try await Task.sleep(nanoseconds: 300_000_000)
         }
         try await click("近期下载任务", in: window)
@@ -328,12 +323,7 @@ enum DownloadSelfCheck {
         }
         func clickHTML(_ selector: String) async throws {
             let location = try await point(selector)
-            NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!, atStart: true)
-            window.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            SelfTests.click(location, in: window)
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         window.makeKeyAndOrderFront(nil)

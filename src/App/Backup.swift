@@ -121,6 +121,9 @@ struct SettingsBackup: Codable {
                 throw PerchError("备份中的 AI 供应商列表无效。")
             }
             for provider in providers {
+                if let agent = provider.agent, !agent.executable.isEmpty || !agent.directory.isEmpty {
+                    try agent.validate()
+                }
                 // Newly added custom providers may not have an endpoint or models yet.
                 guard (provider.baseURL.isEmpty || provider.endpoint != nil),
                       !provider.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -196,6 +199,7 @@ struct SettingsBackup: Codable {
         copy.providers = providers.map { provider in
             var value = provider
             value.id = UUID(); value.legacyAccount = nil; value.keyEnvironment = nil
+            value.agent?.enabled = false
             if provider.id == selectedProvider { copy.selectedProvider = value.id }
             if let key = credentials?.providers[provider.id.uuidString] {
                 copy.credentials?.providers[value.id.uuidString] = key

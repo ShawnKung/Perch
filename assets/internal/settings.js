@@ -43,7 +43,7 @@
     node.append(make('h2', title), card); building.content.append(node);
     return (label, control, description, when = () => true) => {
       const row = make('div', '', 'row'), text = make('div', label);
-      if (description) {
+      if (typeof description === 'function') {
         const detail = make('small', '', 'desc');
         const update = () => { detail.textContent = typeof description === 'function' ? description(state) : description; };
         bind(update); text.append(detail);
@@ -233,12 +233,22 @@
     const reset=act('重置 AI 配置',()=>{if(confirm('重置无法读取的 AI 配置？'))send('reset');});
     providers.append(reset);
     bind(()=>{reset.hidden=!state.ai.needsReset; add.hidden=state.ai.needsReset;});
-    replaceIfChanged(cards,()=>state.ai.providers,items=>items.map(p=>{
+    replaceIfChanged(cards,()=>state.ai.providers.filter(p=>!p.agent),items=>items.map(p=>{
       const card=panel(p.name,`${p.providerID} · ${p.protocol} · ${p.models.length} 个模型`,badge(p.configured,p.hasKey),
         act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});}));
       card.dataset.provider=p.id;
       return card;
     }));
+    const agents=block('外部 Agent'), agentCards=make('div','','ai-providers');
+    const addAgent=act('＋ 添加 ACP Agent',()=>{
+      const ids=new Set(state.ai.providers.map(p=>p.id));
+      command('addAgent',{},()=>{const p=state.ai.providers.find(p=>!ids.has(p.id));if(p)openAgentEditor(p);});
+    });
+    addAgent.classList.add('ai-add-agent');
+    agents.append(agentCards,addAgent);
+    replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
+      panel(p.name,p.agent.executable||'尚未配置程序',badge(p.configured),
+        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});}))));
     const searchBlock=block('联网搜索供应商'), searchCard=make('div');
     searchBlock.append(searchCard);
     replaceIfChanged(searchCard,()=>[state.ai.searchName,state.ai.searchHasKey,state.ai.searchConfigured],([name,hasKey,configured])=>[
@@ -255,6 +265,30 @@
       panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
       panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
 
+    function openAgentEditor(p) {
+      if(pending)return;
+      const name=field('text',p.name), executable=field('text',p.agent.executable),
+        directory=field('text',p.agent.directory), args=field('text',JSON.stringify(p.agent.arguments)),
+        enabled=field('checkbox',p.agent.enabled), note=make('small','','desc');
+      executable.placeholder='/absolute/path/to/acp-agent';directory.placeholder='/absolute/path/to/workspace';
+      args.placeholder='["--flag","value"]';
+      const grid=make('div','','ai-grid'), heading=make('div','','ai-editor-heading');
+      const main=$('content').parentElement, top=main.scrollTop;
+      const close=()=>{
+        refreshEditor=null;editor.replaceChildren();editor.hidden=true;overview.hidden=false;
+        $('title').hidden=false;$('search').disabled=false;filter();main.scrollTop=top;
+      };
+      const save=done=>command('saveAgent',{id:p.id,name:name.value,executable:executable.value,
+        directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
+      heading.append(act('‹ AI',()=>save(close)),make('h2','编辑外部 Agent'));
+      grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
+        labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
+      const footer=group(act('保存',()=>save()),act('打开聊天',()=>save(()=>send('chat'))),note);
+      footer.classList.add('ai-save-actions');note.setAttribute('role','status');
+      editor.replaceChildren(heading,grid,footer);
+      overview.hidden=true;editor.hidden=false;$('title').hidden=true;$('search').disabled=true;
+      filter();main.scrollTop=0;name.focus();
+    }
     function openEditor(p) {
       if(pending)return;
       const searching=!p, ai=state.ai;
@@ -345,13 +379,12 @@
           searchRow.hidden=!enabled.checked;
         };
         const toggle=make('label','','model-choice');toggle.append(enabled,make('span','联网搜索'));
-        searchRow.append(make('small','需供应商支持；聊天中可随时开关。','desc'));
         searchOptions.append(toggle,searchRow); syncSearch(p.search); baseline=JSON.stringify(payload());
         api.addEventListener('change',()=>{syncSearch();discovered=[];renderModels();});
         enabled.addEventListener('change',()=>{searchRow.hidden=!enabled.checked;});
         url.addEventListener('input',()=>{discovered=[];renderModels();});
         editor.append(catalog,searchOptions); renderModels();
-      } else editor.append(make('p','使用独立密钥保存。自动模式优先使用模型原生搜索，也可在聊天的地球菜单切换到此供应商。','desc'));
+      }
       const footer=make('div','','ai-editor-heading');
       footer.append(group(count,note),group(remove,act('确定',()=>save(undefined,true)),
         ...(!searching?[act('打开聊天',()=>save(()=>send('chat'),true))]:[])));

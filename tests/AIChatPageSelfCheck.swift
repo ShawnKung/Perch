@@ -522,6 +522,7 @@ enum AIChatPageSelfCheck {
         print("PASS: native Tab focuses search picker; icon/highlight centers and native select hit area align")
         try await toolbarCursor(fixture: fixture, web: web)
         try await fixture.click("#model-button", web: web)
+        try await fixture.click("[data-model-pane='model']", web: web)
         try await fixture.key(48, "\t", flags: .shift)
         try await fixture.key(48, "\t")
         try await check(web, """
@@ -537,6 +538,9 @@ enum AIChatPageSelfCheck {
             }
         }
         try await fixture.click("#model-list button", web: web)
+        try await waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await fixture.click("#model-button", web: web)
+        try await waitFor(web, "document.getElementById('models').hidden")
         print("PASS: native keyboard focus keeps model search borderless and model selection works")
         _ = try await web.callAsyncJavaScript("""
             const scroll=document.getElementById('scroll'), body=document.querySelector('.assistant .markdown'),
@@ -601,6 +605,13 @@ enum AIChatPageSelfCheck {
         try await fixture.focus()
         _ = try await web.evaluateJavaScript("document.querySelector('.code-tools button').focus()")
         try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='1'")
+        try await check(web, """
+            [...document.querySelectorAll('button')].every(button=>{
+                const style=getComputedStyle(button);
+                return style.outlineStyle==='none' &&
+                    ['Top','Right','Bottom','Left'].every(side=>style['border'+side+'Width']==='0px');
+            })
+            """, "聊天或 Markdown 工具按钮仍有边框/焦点描边")
         _ = try await web.evaluateJavaScript("document.activeElement.blur()")
         try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='0'")
         print("PASS: native code-block hover, keyboard focus, hidden pointer boundary and unchanged layout; compact composer")
@@ -702,9 +713,18 @@ enum AIChatPageSelfCheck {
         try await fixture.click("#search-enabled", web: web)
         try await AISelfCheck.wait { store.ai.searchEnabled(for: owner) == beforeSearch }
         try await fixture.click("#model-button", web: web)
+        try await check(web, """
+            document.getElementById('models').dataset.pane==='root' &&
+                document.querySelectorAll('#model-list .model-setting').length===1 &&
+                document.getElementById('model-search').hidden
+            """, "模型选择一级菜单不符合能力声明")
+        try await fixture.click("[data-model-pane='model']", web: web)
         try await check(web,"!document.getElementById('models').hidden && document.activeElement.id==='model-search'","模型搜索未获得焦点")
         try await fixture.click("#model-list button", web: web)
-        try await check(web,"document.getElementById('models').hidden","选择模型后弹层未关闭")
+        try await waitFor(web,"document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await check(web, "document.activeElement.dataset.modelPane==='model'", "选模型后没有返回一级菜单对应行")
+        try await fixture.click("#model-button", web: web)
+        try await waitFor(web,"document.getElementById('models').hidden")
         let retainedDraft = store.ai.drafts[owner]
         _ = try await web.callAsyncJavaScript("""
             window.webkit.messageHandlers.perchInternal.postMessage({action:'draft',owner:'wrong-owner',
@@ -826,12 +846,73 @@ enum AIChatPageSelfCheck {
         let image = NSImage(size: NSSize(width: 40, height: 30))
         image.lockFocus(); NSColor.systemGreen.setFill(); NSRect(x: 0, y: 0, width: 40, height: 30).fill(); image.unlockFocus()
         let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        // Exercise the WebKit drop event, FileReader and native attachment bridge.
+        func dropFiles(_ files: [[String: String]]) async throws {
+            try await check(web, """
+                (() => {
+                    const transfer=new DataTransfer();
+                    for(const file of files) {
+                        const bytes=Uint8Array.from(atob(file.data),c=>c.charCodeAt(0));
+                        transfer.items.add(new File([bytes],file.name,{type:file.type}));
+                    }
+                    const over=new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    const drop=new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    const composer=document.getElementById('composer');
+                    composer.dispatchEvent(over);composer.dispatchEvent(drop);
+                    return over.defaultPrevented && drop.defaultPrevented;
+                })()
+                """, "File drop must suppress WebKit path insertion", arguments: ["files": files])
+        }
+        try await type("保留拖入前的草稿", fixture: fixture, web: web)
+        _ = try await web.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,5)")
+        let droppedText = Data("合成文件正文\n".utf8)
+        let droppedPNG = bitmap.representation(using: .png, properties: [:])!
+        try await dropFiles([
+            ["name": "drop-fixture.txt", "type": "text/plain", "data": droppedText.base64EncodedString()],
+            ["name": "drop-fixture.png", "type": "image/png", "data": droppedPNG.base64EncodedString()]
+        ])
+        try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 2 }
+        let attached = store.ai.draftFiles[owner]!
+        precondition(attached[0].text == "合成文件正文\n" && attached[0].data == droppedText)
+        precondition(attached[1].mime == "image/jpeg" && attached[1].name == "drop-fixture.png")
+        try await check(web, """
+            document.getElementById('composer').value==='保留拖入前的草稿' &&
+            document.getElementById('composer').selectionStart===2 &&
+            document.getElementById('composer').selectionEnd===5
+            """, "Dropping attachments must retain composer text and selection")
+        try await dropFiles(Array(repeating: ["name": "extra.txt", "type": "text/plain",
+            "data": droppedText.base64EncodedString()], count: 4))
+        try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")
+        try await check(web, """
+            (()=>{const box=document.getElementById('composer-box');
+              return ['file-error','storage-error','length-error'].every(id=>{
+                const error=document.getElementById(id);
+                return !!(error.compareDocumentPosition(box)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+                  (!error.textContent || error.getBoundingClientRect().bottom<=box.getBoundingClientRect().top);
+              });})()
+            """, "输入校验、附件或存储错误未统一显示在输入框上方")
+        precondition(store.ai.draftFiles[owner]?.count == 2)
+        try await dropFiles([["name": "empty.txt", "type": "text/plain", "data": ""]])
+        try await waitFor(web, "document.getElementById('file-error').textContent.includes('没有可提取')")
+        precondition(store.ai.draftFiles[owner]?.count == 2)
+        store.ai.draftFiles[owner] = []
+        print("PASS: WebKit file drop attaches text/image, suppresses path insertion, preserves draft/selection and rejects invalid/excess files atomically")
+
         for (index, format) in [NSBitmapImageRep.FileType.png, .tiff, .jpeg].enumerated() {
             let pasteType: NSPasteboard.PasteboardType = [.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")][index]
             board.clearContents(); board.setData(bitmap.representation(using: format, properties: [:])!, forType: pasteType)
             try await fixture.click("#composer", web: web)
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
+            try await waitFor(web, "document.activeElement.id==='composer' && document.hasFocus()")
+            let handled = NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+            do {
+                try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
+            } catch {
+                let state = try await web.evaluateJavaScript("""
+                    JSON.stringify({active:document.activeElement.id,focused:document.hasFocus(),
+                        error:document.getElementById('file-error').textContent})
+                    """)
+                throw PerchError("Image paste \(pasteType.rawValue): handled=\(handled), key=\(fixture.panel.isKeyWindow), responder=\(String(describing: fixture.panel.firstResponder)), files=\(store.ai.draftFiles[owner]?.count ?? 0), types=\(board.types ?? []), DOM=\(state ?? "nil"); \(error)")
+            }
         }
         for _ in 0..<3 {
             NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)

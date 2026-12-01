@@ -80,8 +80,9 @@
 - 默认回车发送、Shift+回车换行，可设置 Command+回车发送；输入法和网页引用候选确认优先。
 - 发送受理后清空草稿，未受理保留。生成中可加入会话绑定的 FIFO 队列，冻结问题、附件、引用、模型与联网选择；完成后由 AIController 继续，不依赖视图挂载。
 - 停止或失败暂停并保留队列；新对话、历史切换及关闭展示标签后，旧会话的队列继续在后台执行。归档、删除及受理历史编辑清理对应队列，不能发送到其他会话。队列只在内存保存，并保留数量和附件预算限制。
-- 回到用户消息只进入编辑状态，保留历史及运行中的请求；取消恢复原草稿，只有发送受理才替换该轮及后续消息。Fork 在受理发送后创建副本，保留原对话。
+- 回到用户消息只进入编辑状态，保留历史及运行中的请求；取消恢复原草稿，只有发送受理才替换该轮及后续消息，保留会话 ID、标题与此前消息 ID。ACP 编辑关闭旧执行上下文并用保留的历史建立新上下文，不新增历史会话。只有明确 Fork 才在受理发送后创建副本，保留原对话。
 - 新对话标题只尝试生成一次，失败回退；历史支持多选、归档、恢复及 Fork。永久删除仅作用于已归档记录，活动会话不能重新插入已删除记录。
+- 未发送的新会话只保存在草稿与 owner 绑定中，新建、输入和模型选择均不写入历史；发送受理后才进入历史列表。旧版本保存的空会话保留兼容读取，但所有历史投影隐藏空记录。输入框的附件、存储与长度错误共用框体上方的提示区域。
 - 模型供应商 UUID 与模型名随会话持久化，每次选择立即保存，不依赖发送。空白新对话另存自身上次选择的模型，后续新建对话使用该选择；已有消息的会话切换模型只更新自身，不改变新对话偏好或供应商配置。新对话偏好随对话存档保存，未选择或供应商/模型失效时使用配置中的默认值。运行请求及队列保留已捕获的配置。完整 Chat 的加号返回尚未发送的新对话草稿，保留草稿自身的模型，网页侧栏按网页标签独立保留草稿；发送后下次加号创建新的草稿。草稿文字、附件、网页和正文引用及空会话偏好随对话存档保存，退出时统一落盘，空草稿不进入历史列表。
 - 历史右键支持重命名与置顶，手动名称优先于未完成的自动标题。置顶独立分组显示在 Chat 上方，保留原始会话来源和时间排序，取消后回原组；归档和 Fork 清除置顶状态。名称及置顶持久化，旧存档默认未置顶。
 - macOS 27 默认隐藏 NSMenuItem 图像，会话菜单显式设置 preferredImageVisibility 为 visible，重命名使用 pencil 图标；通过检测公开 Objective-C setter 并使用 KVC 设置枚举原值 1，兼容尚未声明该属性的旧 SDK。旧版系统不存在此 setter，继续使用原生默认行为；macOS 27 UI 回归检查实际属性值。
@@ -93,9 +94,9 @@
 - 历史行从实时会话读取运行状态：生成中右侧常显原生转圈，悬停不替换成归档；空闲时文字占满，悬停才渐显归档并为图标让位。图标位于行高亮内；减少动态效果时静态显示运行标记，动画随视图离窗暂停。
 - 澄清工具在完整工具流验证后保存 awaiting_user 结果并结束本轮，答案作为新一轮续聊。后续建议的直接发送和填入草稿使用独立点击区域，不能冒泡触发彼此。
 
-验证入口：`python3 tests/ai-self-check.py build/Perch.app/Contents/MacOS/Perch --composer-only`；同一服务也提供 `--background-only`、`--streaming-only`、`--experience-only` 及完整 AI 回归。后台专项使用独立 owner 与可控 SSE 阶段，覆盖历史行鼠标选择、跨会话/网页/侧栏切换、关闭重开、FIFO、显式停止、删除和工具后续轮次。
+验证入口：`python3 tests/ai-self-check.py build/self-test/Perch.app/Contents/MacOS/Perch --composer-only`；同一服务也提供 `--background-only`、`--streaming-only`、`--experience-only` 及完整 AI 回归。后台专项使用独立 owner 与可控 SSE 阶段，覆盖历史行鼠标选择、跨会话/网页/侧栏切换、关闭重开、FIFO、显式停止、删除和工具后续轮次。
 
-HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `python3 tests/ai-self-check.py build/Perch.app/Contents/MacOS/Perch --chat-html-only`。桥仅接受 `perch-chat://conversation/` 的主框架与当前 owner/会话 ID，位于隔离的 `.defaultClient` world；普通页面世界和生成文件的沙箱子框架没有宿主能力。模型内容经 DOMPurify 净化，操作控件只由受信任脚本创建。WebContent 进程终止后从 Swift 状态恢复页面，不重新发送请求。
+HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `python3 tests/ai-self-check.py build/self-test/Perch.app/Contents/MacOS/Perch --chat-html-only`。桥仅接受 `perch-chat://conversation/` 的主框架与当前 owner/会话 ID，位于隔离的 `.defaultClient` world；普通页面世界和生成文件的沙箱子框架没有宿主能力。模型内容经 DOMPurify 净化，操作控件只由受信任脚本创建。WebContent 进程终止后从 Swift 状态恢复页面，不重新发送请求。
 
 嵌入式 WebKit 存在原生命中正确但 DOM 悬停不稳定的既有兼容边界；Chat 与独立 Markdown 共用 `AIWebHoverTracker`，在实际窗口命中后同步来源和消息悬浮操作，离窗清理监听。Chat 底部工具栏使用箭头光标；原生悬停根据 DOM 命中恢复箭头，并用事件修订号丢弃过期回复，避免覆盖随后进入文本区的光标。来源目标按 DOM 节点弱引用登记，支持多条消息和多个来源列表；纯悬浮事件不触发会话状态重绘。
 
@@ -103,6 +104,16 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 
 - 供应商配置使用可编辑且唯一的 Provider ID；钥匙串身份使用不可变 UUID，改名称或 ID 不丢密钥。探测模型需勾选后加入目录，不自动替换已选模型。
 - 接入 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages，按对应 SSE、附件、模型列表及工具回放协议实现；不写入私有服务地址、真实 Key 或专用环境变量名。
+- 执行边界：`AIChat.swift` 的 AIController 管理 owner、会话、草稿、队列、归档和 requestID；`AIConfiguration.swift`、`AIConversation.swift` 分别维护配置与兼容数据结构。`AIModelRuntime.swift` 接收冻结的 `AITurnInput`，独立执行 HTTP/SSE 与模型工具循环；供应商协议解析在 `AIModelProtocol.swift`。执行器通过 `AIExecutionEvent` 输出消息快照、阶段、Agent binding 或权限，控制器校验会话及 requestID 后应用，视图不拥有请求。
+- 外部执行使用 ACP v1 stdio JSON-RPC，与内置模型运行时并存，不把 ACP 当成模型 API 协议。`ACPConnection` 只处理进程、帧、请求关联、超时与退出；`ACPRuntime` 负责能力协商、Agent 会话、prompt、工具/计划/授权事件。参考 [Zed 外部 Agent](https://zed.dev/docs/ai/external-agents)、[ACP v1](https://agentclientprotocol.com/protocol/v1/initialization) 和 [Codex 客户端/执行服务边界](https://developers.openai.com/codex/app-server/)；Codex app-server 本身不等于 ACP。
+- 每个会话独立 Agent 进程，续轮复用，归档/删除/应用退出时释放。标准输入使用独立写队列，stdout 按换行组帧，stderr 持续排空且不回显；握手和会话操作超时 30 秒，prompt 由取消结束，取消 3 秒后仍不响应则关闭连接。未知客户端方法返回 method-not-found，不宣告 fs、terminal 等能力。授权卡必须携带当前 owner/conversation/permission ID，选项由 Swift 核验；过期或停止时不批准操作。
+- ACP binding 保存配置身份、启动配置和 opaque session ID；重启按协商能力 resume/load，历史回放不重复追加。不可恢复时明确报错；分叉和 Agent 历史编辑创建独立上下文并保留原记录，新 Agent 只接收明确标注的可见参考历史。执行器只在空会话选择，已有会话在控制器边界拒绝跨执行器变更，选择模型本身不复制会话。旧版本切换执行器留下的完整副本以相同消息 UUID 和记录内容识别，加载时先备份原存档再合并并重定向 owner；合法分叉具有不同消息 UUID，不受影响。旧模型工具回放格式保持兼容。
+- ACP 展示顺序由 `AIMessage.agentBlocks` 保存：正文与思考只保存一次，块引用 UTF-16 范围、tool ID 或计划状态；连续同类文字合并，工具更新不移动已有块。WebKit 复用稳定节点，引用索引排除思考和工具。旧存档无顺序记录时，将工具显示在回答之前，不补造时间线。
+- ACP 工具的 `locations` 与 diff 文件路径保存为可选的 `AIAgentFileLocation`，状态更新省略位置时保留原值；旧工具存档仍可解码。聊天文件链接以普通 Markdown 解析，但渲染时将本地目标改为内部锚点，继续经过 DOMPurify，不放开任意 URI 协议。`AIChatPageController` 校验主框架、会话和助手消息中的目标，再由 `AILocalFileLink` 解析本机绝对路径、文件 URI 或会话 binding 保存的工作目录；唯一匹配的 ACP 文件位置优先解析裸文件名，不扫描磁盘。左键通过 NSWorkspace 打开，右键使用原生菜单打开或在 Finder 中显示；执行菜单动作前重新校验文件存在和可读。远程文件 URI、其他协议、歧义路径和失效文件显示错误，不改变会话或草稿。文件 URI 的行号片段不传给系统默认应用；不实现远程下载、路径映射或任意编辑器行号协议。
+- Agent 模型选择使用标准 [Session Config Options](https://agentclientprotocol.com/protocol/session-config-options)：读取 new/resume/load 的 configOptions，接受 config_option_update，在会话空闲时通过 session/set_config_option 设置有序 select 选项（含提供方分组）。启动和启用配置后，控制器在后台为每个 Agent 准备一个会话并读取选项，不创建聊天历史、不发送 prompt；首次使用领取准备好的会话并补充后台准备，已有绑定仍按原会话恢复。停用、删除、配置变化和退出释放未领取会话。连接状态归运行层，菜单只展示转圈、就绪和标红失败，允许重试；管道关闭、超时及协议失败均更新状态。Agent 持有实际选择；未知类型忽略。binding 标记复制历史尚未发送，首次提示词仍携带必要的参考历史。
+- 直连推理选项保留模型目录的 supported_reasoning_levels / reasoning_efforts 和默认值；缺少等级但有默认值时，尝试兼容目录的 client_version 查询，失败不影响模型列表。选项不从模型名称推断；官方思考接口按公开文档提供端点能力配置。已选等级保存在会话和新会话默认值，排队时冻结，运行时分别发送 reasoning_effort、reasoning.effort、output_config.effort；未选择时保留接口默认，未公布能力时隐藏选择项。菜单打开、关闭和层级高度采用 Web Animations API，减少动态效果时立即完成。
+- `AIBrowserContext` 共用正文/HTML 提取，`AIBrowserAccess` 冻结已引用页面、URL 和编号，导航或轮次结束使权限失效。支持 HTTP MCP 的 Agent 在建会话时注册 `ACPBrowserServer`：仅回环监听、随机凭据、校验 Host/Origin、请求大小与生命周期，只提供 get_page_html。MCP 地址只能在创建/恢复时注册，故监听器随会话保留，具体读取能力仅在活动轮次有效；未支持 HTTP MCP 时明确提示只提供快照。外部进程拥有用户账户权限，合作式协议授权不等于操作系统沙箱。
+- Agent 配置导入后禁用，不从备份自动执行。模型钥匙串密钥不传给 Agent；Agent 的认证、模型和搜索策略由其原生配置管理。`make test-acp` 使用合成子进程、临时历史、回环 HTTP 和隔离原生点击事件验证协议与权限，无真实账号或浏览数据。
 - Responses 使用 instructions/input 及 input_text/input_image，不请求远端存储会话；失败和未完成事件必须报错。工具 ID 和重复完整名称幂等处理，参数增量不能去重，保留旧存档兼容。
 - 消息思考字段独立于正文、搜索记录和工具回放；展示限额不能中止回答。原生搜索证据限额只统计搜索内容，不统计普通正文、思考或工具参数。
 - 联网能力由供应商显式声明，不能根据名称、品牌或私有地址猜测。自动模式只选一个后端，优先原生，失败不静默回退。
@@ -150,12 +161,18 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - 图表窗口独立于 Markdown 生命周期，关闭移除桥和引用。HTML/SVG 文件预览使用 nonPersistent WebKit 和 sandbox=allow-scripts，不允许 same-origin、网络、文件系统、弹窗、下载或宿主桥。
 - 主题通过 PerchTheme 同步原生 UI 与应用自身 Markdown/图表，原生标签显式刷新；不重建网页或聊天、不改变阅读位置和图表状态，不向真实网页注入主题。
 - Chat 正文字号由 BrowserSettings 持久化，默认 13 pt，历史标题默认 13 pt；PerchTheme 同步原生文本和 Markdown CSS 变量，其他文字相对正文等比例缩放，行高随文字调整。「AI 聊天」标题固定 13 pt，完整页放在历史侧栏顶部，网页侧栏放在自身顶栏，不随正文字号调整。带来源的历史标题和来源整体垂直居中。更新字号重新排版，不重建内容或清空草稿与选区；图表视口保持独立。
-- 主程序体积优化使用既有编译与符号裁剪方案，并在 LTO 中额外运行一轮 LLVM [MachineOutliner](https://llvm.org/docs/doxygen/MachineOutliner.html) 合并重复机器指令；保留运行时检查、类型元数据、异常展开及全部自检。Markdown 资源采用 LZMA 无损压缩并缓存解压结果。每次构建重建包内资源目录，避免旧资源残留。
+- 主程序体积优化使用既有编译与符号裁剪方案，并在 LTO 中额外运行一轮 LLVM [MachineOutliner](https://llvm.org/docs/doxygen/MachineOutliner.html) 合并重复机器指令；保留运行时检查、类型元数据及异常展开。`build.sh` 默认生成正式包 `build/Perch.app`；`--self-test` 使用 `-D PERCH_SELF_TEST` 将全部测试源与测试启动分发编入 `build/self-test/Perch.app`，正常启动代码、资源和独立钥匙串组件共用。自检与隔离预览完整保留在开发包，Makefile 自动选择对应包；安装与 CI 发布只使用正式包。条件编译依据 [Swift 官方说明](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/statements/#Conditional-Compilation-Block)。Markdown 资源采用 LZMA 无损压缩并缓存解压结果。每次构建重建包内资源目录，避免旧资源残留。
 - 内部页面的 HTML、CSS 和 JavaScript 同样使用 LZMA 无损打包；构建核对每个文件解压后的字节，运行时首次读取后共享解压结果，网页的桥接与内容保持一致。
 - ICNS 在 zlib 的标准压缩策略中选择最小 PNG 数据，并验证解压字节及其他 chunks 不变；不能通过删除自检、图标尺寸、语言或图类型缩小体积。
 
-验证入口：`build/Perch.app/Contents/MacOS/Perch --ai-markdown-self-test`，字号专项为 `--ai-typography-self-test`，文件专项为 Python 服务的 `--files-only`。通过 `open -W` 启动时，必须核对应用自检完成断言和 FAIL，不能把 open 的退出码或焦点超时视为成功。
+验证入口：`build/self-test/Perch.app/Contents/MacOS/Perch --ai-markdown-self-test`，字号专项为 `--ai-typography-self-test`，文件专项为 Python 服务的 `--files-only`。通过 `open -W` 启动时，必须核对应用自检完成断言和 FAIL，不能把 open 的退出码或焦点超时视为成功。
 
 自动自检及 `--verify-preview` 使用 `SelfCheckApplication` 在应用事件分发入口按事件来源进程过滤桌面鼠标、滚轮和键盘输入，保留夹具通过 `NSApp.sendEvent` 派发的进程内事件及正常窗口生命周期通知。交互预览和正常运行不启用过滤；自检仍需串行运行，并在输入前确认窗口获得焦点，不移动系统鼠标或向系统注入事件。
 
-书签编辑专项 `--ui-preview --verify-bookmark-editor --verify-preview` 通过 HTML 卡片几何定位首页按钮，再走原生菜单、编辑及点击事件。若直接运行二进制出现应用失去激活、子窗口提前关闭，可通过 `open -n -W --stdout /tmp/perch-bookmarks.log --stderr /tmp/perch-bookmarks.err build/Perch.app --args --ui-preview --verify-bookmark-editor --verify-preview` 标准启动；检查日志中两条书签编辑最终 PASS，不以启动器退出码代替断言。阅读位置专项先通过原生点击激活阅读视口，再用滚轮退出底部跟随并建立持久化锚点，避免初始化布局与夹具直接设置 scrollTop 竞争。
+这些自检在创建 NSApplication 前，通过 UserDefaults 的易失参数域设置 `ApplePersistenceIgnoreState = true`、`NSQuitAlwaysKeepsWindows = false`，隔离 AppKit 窗口恢复。断言失败结束进程后，下一次检查不会被崩溃恢复确认弹窗阻塞；用户的持久化偏好与原有窗口恢复存档不受影响。
+
+原生按钮点击复用 `SelfTests.click`：先派发悬停事件，预排释放事件供 AppKit 同步 tracking 消费，再派发按下事件；释放事件的时间戳晚于按下事件。首页方向键夹具携带平台对应的 `function` 与 `numericPad` 标志。异步网页内容和原生编辑器焦点应等待实际 DOM 或 firstResponder 就绪，再保留原有结果断言。
+
+网页点击先等待目标有实际布局尺寸，再派发悬停和点击，兼容仅悬停显示的操作按钮。设置前进/后退等待 URL 与网页分类一致；目录切换等待 Swift 保存的 scope 回传并应用到网页，再继续操作。图片粘贴前确认 composer 持有网页焦点。不要用延长固定等待或重复执行替代这些就绪条件，也不要通过强制取消菜单后直接执行已关闭菜单的动作来模拟用户选择。
+
+书签编辑专项 `--ui-preview --verify-bookmark-editor --verify-preview` 通过 HTML 卡片几何定位首页按钮，再走原生菜单、编辑及点击事件。若直接运行二进制出现应用失去激活、子窗口提前关闭，可通过 `open -n -W --stdout /tmp/perch-bookmarks.log --stderr /tmp/perch-bookmarks.err build/self-test/Perch.app --args --ui-preview --verify-bookmark-editor --verify-preview` 标准启动；检查日志中两条书签编辑最终 PASS，不以启动器退出码代替断言。阅读位置专项先通过原生点击激活阅读视口，再用滚轮退出底部跟随并建立持久化锚点，避免初始化布局与夹具直接设置 scrollTop 竞争。

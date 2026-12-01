@@ -25,7 +25,7 @@
 | `assets/` | 本地图标、Markdown 库及第三方许可 |
 | `build.sh` / `Makefile` | 编译打包入口与常用命令 |
 
-`build.sh` 是编译、资源打包和签名的唯一入口，Makefile 复用它。新增 Swift 文件时同步更新编译列表；应用与 Swift 自检编译进主程序，钥匙串组件独立构建。
+`build.sh` 是编译、资源打包和签名的唯一入口，Makefile 复用它。新增应用 Swift 文件时同步更新编译列表；正式包为 `build/Perch.app`，全部 Swift 自检与隔离预览仅编入 `--self-test` 生成的 `build/self-test/Perch.app`，钥匙串组件独立构建。
 
 ## 实现原则
 

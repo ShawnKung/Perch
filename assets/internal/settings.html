@@ -36,7 +36,8 @@ section+section{margin-top:24px}
 .release-notes ul,.release-notes ol{padding-inline-start:1.6em}
 .release-notes pre{white-space:pre-wrap}
 input,select,button{font:inherit}
-input,select,.action{border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:#fff;padding:6px 9px;color:inherit}
+input,select{border:1px solid var(--perch-line,#d3d8e0)}
+input,select,.action{border-radius:7px;background:#fff;padding:6px 9px;color:inherit}
 input[type=checkbox]{appearance:none;flex:none;width:31px;height:18px;border-radius:20px;padding:0;background:#777f86;cursor:pointer}
 input[type=checkbox]::before{content:"";display:block;width:12px;height:12px;margin:2px;background:white;border-radius:50%;transition:transform .16s ease}
 input[type=checkbox]:checked{background:var(--perch-accent,#345a97)}
@@ -68,8 +69,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-radius:12px;background:var(--perch-sidebar,#eef0f5)}
 .ai-meta{min-width:0;overflow-wrap:anywhere}
 .ai-providers{display:grid;gap:12px}
+.ai-add-agent{margin-top:12px}
 .ai-badge{font-size:12px;color:var(--perch-accent,#345a97);white-space:nowrap;margin-right:4px}
-.ai-add{position:relative;margin-top:12px;border:1px solid var(--perch-line,#d3d8e0);border-radius:8px;background:white;text-align:center}
+.ai-add{position:relative;margin-top:12px;border-radius:8px;background:white;text-align:center}
 .ai-add summary{padding:10px;list-style:none}
 .ai-add summary::-webkit-details-marker,.settings-menu summary::-webkit-details-marker{display:none}
 .ai-add .controls{position:absolute;top:100%;left:50%;transform:translateX(-50%);z-index:2;display:grid;min-width:170px;gap:2px;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:white;box-shadow:0 3px 12px #0002}
@@ -79,6 +81,7 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-editor{display:grid;gap:16px}
 .ai-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .ai-editor-heading h2{font-size:16px;margin:0;text-align:right}
+.ai-save-actions{width:100%}.ai-save-actions .desc{margin-left:auto;text-align:right}
 .ai-grid .entry-field,.ai-search-options .entry-field{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px 18px;margin:0}
 .ai-grid{display:grid;gap:12px}
 .ai-grid input:not([type=checkbox]),.ai-grid select,.ai-search-options select{box-sizing:border-box;width:100%;min-width:0}
@@ -134,7 +137,7 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-item .folder-glyph{color:var(--ink,#202124)}
 .bookmark-item:has(.bookmark-disclosure[aria-expanded=true]) .folder-glyph{fill:currentColor}
 .settings-menu summary{padding:4px 8px;border-radius:5px;list-style:none;min-height:24px}
-.bookmark-footer .settings-menu summary{border:1px solid var(--perch-line,#d3d8e0);background:white}
+.bookmark-footer .settings-menu summary{background:white}
 .settings-menu-items{position:fixed;z-index:2;display:grid;gap:2px;min-width:max-content;max-height:calc(100dvh - 16px);overflow:auto;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:#fff;box-shadow:0 3px 12px #0002}
 .settings-menu-items:not([style]){visibility:hidden}
 .settings-menu[open] .settings-menu-items{animation:settings-in .12s ease-out}
@@ -146,9 +149,10 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-footer>small{margin:0;text-align:right;flex:none}
 [hidden]{display:none}
 .swatches{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
-.swatch{width:24px;height:24px;border:1px solid #0003;border-radius:50%;cursor:pointer}
-.swatch[aria-pressed=true]{outline:2px solid var(--perch-accent,#345a97);outline-offset:1px}
-:focus-visible{outline:2px solid var(--perch-accent,#345a97);outline-offset:2px}
+.swatch{width:24px;height:24px;border-radius:50%;cursor:pointer;display:grid;place-items:center}
+.swatch[aria-pressed=true]::after{content:"✓";color:white;font-weight:700;text-shadow:0 1px 2px #0008}
+a:focus-visible{outline:none;background-color:var(--perch-sidebar,#eef0f5)}
+input:focus,textarea:focus,select:focus{outline:none;box-shadow:none}
 #status{color:#9b3030;margin:0 0 14px}
 @media(max-width:780px){
 .bookmark-panes{grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);gap:8px}

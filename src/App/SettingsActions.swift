@@ -35,7 +35,9 @@ extension SettingsPageBridge {
                 ["id": $0.id.uuidString, "name": $0.name, "providerID": $0.providerID, "baseURL": $0.baseURL,
                  "protocol": $0.apiProtocol.rawValue, "models": $0.models, "search": $0.nativeSearch.rawValue,
                  "hasKey": ai.keyedProviders.contains($0.id),
-                 "configured": ai.keyedProviders.contains($0.id) && $0.endpoint != nil && !$0.models.isEmpty] as [String: Any]
+                 "agent": $0.agent.map { ["executable": $0.executable, "arguments": $0.arguments,
+                     "directory": $0.directory, "enabled": $0.enabled] as [String: Any] } as Any? ?? NSNull(),
+                 "configured": $0.agent?.enabled ?? (ai.keyedProviders.contains($0.id) && $0.endpoint != nil && !$0.models.isEmpty)] as [String: Any]
             },
             "types": AIProvider.allCases.map(\.rawValue), "protocols": AIProtocol.allCases.map(\.rawValue),
             "searchCompatibility": Dictionary(uniqueKeysWithValues: AIProtocol.allCases.map { api in
@@ -57,6 +59,17 @@ extension SettingsPageBridge {
             throw PerchError("密钥过长或包含换行。")
         }
         switch action {
+        case "addAgent": ai.addAgent()
+        case "saveAgent":
+            guard let id, var config = ai.providers.first(where: { $0.id == id && $0.agent != nil }),
+                  let name = body["name"] as? String, name.count <= 256,
+                  let executable = body["executable"] as? String, let directory = body["directory"] as? String,
+                  let raw = body["arguments"] as? String, raw.utf8.count <= 32768,
+                  let arguments = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String],
+                  let enabled = body["enabled"] as? Bool else { throw PerchError("请检查 Agent 字段；参数需为 JSON 字符串数组。") }
+            config.name = name
+            config.agent = ACPConfiguration(executable: executable, arguments: arguments, directory: directory, enabled: enabled)
+            guard ai.saveAgent(config) else { throw PerchError(ai.settingsError ?? "无法保存 Agent。") }
         case "addProvider":
             if let raw = body["kind"] as? String, let type = AIProvider(rawValue: raw), !ai.needsReset { ai.addProvider(type) }
         case "deleteProvider", "removeKey":
@@ -64,7 +77,7 @@ extension SettingsPageBridge {
             if action == "deleteProvider" { ai.deleteProvider(id) }
             else { ai.select(id); ai.removeKey() }
         case "saveProvider", "models":
-            guard let id, var config = ai.providers.first(where: { $0.id == id }),
+            guard let id, var config = ai.providers.first(where: { $0.id == id && $0.agent == nil }),
                   let name = body["name"] as? String, name.count <= 256,
                   let providerID = body["providerID"] as? String, providerID.count <= 64,
                   let url = body["baseURL"] as? String, url.count <= 4096,
