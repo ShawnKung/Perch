@@ -43,7 +43,7 @@
     node.append(make('h2', title), card); building.content.append(node);
     return (label, control, description, when = () => true) => {
       const row = make('div', '', 'row'), text = make('div', label);
-      if (description) {
+      if (typeof description === 'function') {
         const detail = make('small', '', 'desc');
         const update = () => { detail.textContent = typeof description === 'function' ? description(state) : description; };
         bind(update); text.append(detail);
@@ -240,10 +240,12 @@
       return card;
     }));
     const agents=block('外部 Agent'), agentCards=make('div','','ai-providers');
-    agents.append(agentCards,act('＋ 添加 ACP Agent',()=>{
+    const addAgent=act('＋ 添加 ACP Agent',()=>{
       const ids=new Set(state.ai.providers.map(p=>p.id));
       command('addAgent',{},()=>{const p=state.ai.providers.find(p=>!ids.has(p.id));if(p)openAgentEditor(p);});
-    }),make('p','连接已安装的本地 ACP Agent。模型和认证由 Agent 管理；程序使用你的 macOS 账户权限运行。','desc'));
+    });
+    addAgent.classList.add('ai-add-agent');
+    agents.append(agentCards,addAgent);
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
       panel(p.name,p.agent.executable||'尚未配置程序',badge(p.configured),
         act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});}))));
@@ -281,8 +283,9 @@
       heading.append(act('‹ AI',()=>save(close)),make('h2','编辑外部 Agent'));
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
         labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
-      editor.replaceChildren(heading,grid,make('p','请先在 Agent 自身完成登录。Perch 不传递模型密钥，不提供文件或终端客户端能力。Agent 不支持恢复时，需要分叉对话后继续。','desc'),
-        group(note,act('保存',()=>save()),act('打开聊天',()=>save(()=>send('chat')))));
+      const footer=group(act('保存',()=>save()),act('打开聊天',()=>save(()=>send('chat'))),note);
+      footer.classList.add('ai-save-actions');note.setAttribute('role','status');
+      editor.replaceChildren(heading,grid,footer);
       overview.hidden=true;editor.hidden=false;$('title').hidden=true;$('search').disabled=true;
       filter();main.scrollTop=0;name.focus();
     }
@@ -376,13 +379,12 @@
           searchRow.hidden=!enabled.checked;
         };
         const toggle=make('label','','model-choice');toggle.append(enabled,make('span','联网搜索'));
-        searchRow.append(make('small','需供应商支持；聊天中可随时开关。','desc'));
         searchOptions.append(toggle,searchRow); syncSearch(p.search); baseline=JSON.stringify(payload());
         api.addEventListener('change',()=>{syncSearch();discovered=[];renderModels();});
         enabled.addEventListener('change',()=>{searchRow.hidden=!enabled.checked;});
         url.addEventListener('input',()=>{discovered=[];renderModels();});
         editor.append(catalog,searchOptions); renderModels();
-      } else editor.append(make('p','使用独立密钥保存。自动模式优先使用模型原生搜索，也可在聊天的地球菜单切换到此供应商。','desc'));
+      }
       const footer=make('div','','ai-editor-heading');
       footer.append(group(count,note),group(remove,act('确定',()=>save(undefined,true)),
         ...(!searching?[act('打开聊天',()=>save(()=>send('chat'),true))]:[])));

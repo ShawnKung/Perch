@@ -431,6 +431,10 @@ enum ACPIntegrationCheck {
         let settingsWeb = store.browser!.webView
         try await AISelfCheck.wait { settingsWeb.window === panel && !settingsWeb.isLoading }
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.ai-overview')")
+        try await AIChatPageSelfCheck.check(settingsWeb, """
+            (()=>{const add=document.querySelector('.ai-add-agent'), cards=add.previousElementSibling;
+              return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
+            """, "ACP 添加按钮与卡片的间距不足")
         try await AIChatPageSelfCheck.click("＋ 添加 ACP Agent", within: ".ai-overview", fixture: fixture, web: settingsWeb)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='编辑外部 Agent'")
         _ = try await settingsWeb.callAsyncJavaScript("""
