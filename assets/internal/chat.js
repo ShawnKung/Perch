@@ -718,12 +718,9 @@
     }).catch(()=>{});
   }
   function showModelPane(pane) {
-    const previous=modelPane,height=$('models').getBoundingClientRect().height;
-    paneAnimation?.cancel();paneAnimation=null;
+    const previous=modelPane;
     modelPane=pane;$('model-search').value='';renderModels();
     if(!reducedMotion.matches&&previous!==pane) {
-      const nextHeight=$('models').getBoundingClientRect().height;
-      if(Math.abs(height-nextHeight)>.5) paneAnimation=$('models').animate([{height:height+'px'},{height:nextHeight+'px'}],{duration:200,easing:'ease-out'});
       $('model-list').animate([{opacity:.25,transform:`translateX(${pane==='root'?-8:8}px)`},{opacity:1,transform:'none'}],
         {duration:180,easing:'ease-out'});
     }
@@ -767,8 +764,12 @@
       else if(option?.currentValue===choice.value){pendingModelChoice=null;returnToModelSettings();return;}
     }
     if(!['root','model','reasoning'].includes(modelPane)&&!(state.agentOptions||[]).some(o=>'option:'+o.id===modelPane))modelPane='root';
+    if(modelPane==='reasoning'&&(state.agent||!state.reasoningLevels?.length))modelPane='root';
+    const menu=$('models'), list=$('model-list'), height=menu.getBoundingClientRect().height;
     const query = $('model-search').value.trim().toLocaleLowerCase();
     const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
+    const changed=menu.dataset.pane!==modelPane||list.signature!==contentSignature;
+    if(changed){paneAnimation?.cancel();paneAnimation=null;menu.style.height='';}
     $('models').dataset.pane=modelPane;
     $('model-back').hidden=modelPane==='root';
     $('model-title').hidden=modelPane!=='root';
@@ -783,7 +784,8 @@
     $('model-back').replaceChildren(icon('chevron'),node('span','',modelPane==='model'?'模型':modelPane==='reasoning'?'推理等级':optionLabel((state.agentOptions||[]).find(o=>'option:'+o.id===modelPane)||{})));
     const focused=document.activeElement;
     const focusedChoice=$('model-list').contains(focused) ? focused.dataset.configValue : undefined;
-    preserve('signature',$('model-list'),contentSignature,() => {
+    const focusedPane=$('model-list').contains(focused) ? focused.dataset.modelPane : undefined;
+    preserve('signature',list,contentSignature,() => {
     $('model-list').replaceChildren();
     if(state.agent&&(modelPane==='root'||modelPane==='model')) {
       const status=state.agentConnection||'idle';
@@ -874,7 +876,22 @@
       const choice=[...$('model-list').querySelectorAll('[data-config-value]')].find(b=>b.dataset.configValue===focusedChoice&&!b.disabled);
       (choice||$('model-back')).focus();
     }
-
+    if(focusedPane!==undefined&&!focused.isConnected) {
+      ([...list.querySelectorAll('[data-model-pane]')].find(b=>b.dataset.modelPane===focusedPane)||
+        list.querySelector('button:not(:disabled)'))?.focus();
+    }
+    if(changed&&!menu.hidden&&!modelClosing&&!reducedMotion.matches) {
+      const nextHeight=menu.getBoundingClientRect().height;
+      if(Math.abs(height-nextHeight)>.5) {
+        const animation=menu.animate([{height:height+'px'},{height:nextHeight+'px'}],
+          {duration:200,easing:'cubic-bezier(.2,.8,.2,1)'});
+        paneAnimation=animation;
+        animation.finished.then(()=>{
+          if(paneAnimation!==animation)return;
+          animation.cancel();paneAnimation=null;
+        }).catch(()=>{});
+      }
+    }
   }
   document.addEventListener('mousedown',event => {
     if (!$('models').contains(event.target) && !$('model-button').contains(event.target)) closeModels();

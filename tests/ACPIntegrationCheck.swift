@@ -464,5 +464,89 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.check(settingsWeb,
             "document.querySelectorAll('.ai-editor input[type=password]').length===0", "Agent editor must not expose model keys")
         print("PASS: native Agent editor save, Swift JSON validation, explicit enablement and persistent configuration")
+        loaded.shutdown()
+        let directOwner = UUID()
+        store.ai.selectModel("fixture", provider: direct.id, tab: directOwner)
+        store.openChat(owner: directOwner)
+        let directWeb = try await AIChatPageSelfCheck.ready(panel)
+        try await AIChatPageSelfCheck.type("保留直接草稿", fixture: fixture, web: directWeb)
+        _ = try await directWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
+        try await fixture.click("#model-button", web: directWeb)
+        _ = try await directWeb.callAsyncJavaScript("""
+            window.modelResizeEvents=[];
+            const animate=Element.prototype.animate;
+            Element.prototype.animate=function(frames,options){
+                if(this.id==='models'&&Array.isArray(frames)&&frames.some(frame=>frame.height))
+                    modelResizeEvents.push({pane:this.dataset.pane,rows:document.getElementById('model-list').children.length,
+                        from:parseFloat(frames[0].height),to:parseFloat(frames[frames.length-1].height)});
+                return animate.call(this,frames,options);
+            };
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        func compactRoot(_ reasoning: Bool) async throws {
+            try await AIChatPageSelfCheck.waitFor(directWeb, """
+                document.getElementById('models').dataset.pane==='root' &&
+                    Boolean(document.querySelector('[data-model-pane="reasoning"]'))===reasoning &&
+                    !document.getElementById('models').getAnimations().some(animation=>
+                        animation.effect.getKeyframes().some(frame=>frame.height))
+                """, arguments: ["reasoning": reasoning])
+            try await AIChatPageSelfCheck.check(directWeb, """
+                (()=>{const menu=document.getElementById('models'),list=document.getElementById('model-list');
+                    return !menu.hidden && Math.abs(list.getBoundingClientRect().bottom-
+                        list.lastElementChild.getBoundingClientRect().bottom)<.5 &&
+                        !menu.style.height;})()
+                """, "模型能力变化后一级菜单留下空白或固定高度")
+        }
+        try await fixture.click("[data-model-pane='model']", web: directWeb)
+        try await AIChatPageSelfCheck.click("alternate", within: "#model-list", fixture: fixture, web: directWeb)
+        try await AISelfCheck.wait { store.ai.model(for: directOwner) == "alternate" }
+        try await compactRoot(false)
+        try await AIChatPageSelfCheck.check(directWeb, """
+            !document.getElementById('models').hidden && document.getElementById('models').dataset.pane==='root' &&
+                document.activeElement.dataset.modelPane==='model'
+            """, "切换到不同模型后没有保留一级菜单和对应行焦点")
+        try await fixture.click("[data-model-pane='model']", web: directWeb)
+        try await AIChatPageSelfCheck.click("fixture", within: "#model-list", fixture: fixture, web: directWeb)
+        try await AISelfCheck.wait { store.ai.model(for: directOwner) == "fixture" }
+        try await compactRoot(true)
+        try await AIChatPageSelfCheck.check(directWeb, """
+            matchMedia('(prefers-reduced-motion: reduce)').matches ||
+                (modelResizeEvents.some(event=>event.pane==='root'&&event.rows===1) &&
+                 modelResizeEvents.some(event=>event.pane==='root'&&event.rows===2))
+            """, "推理等级入口出现/消失没有菜单高度过渡")
+        store.ai.selectModel("alternate", provider: direct.id, tab: directOwner)
+        try await AIChatPageSelfCheck.waitFor(directWeb, "!document.querySelector('[data-model-pane=\"reasoning\"]')")
+        store.ai.selectModel("fixture", provider: direct.id, tab: directOwner)
+        try await compactRoot(true)
+        print("PASS: native model capability changes animate both ways, rapid reversal settles without blank space")
+        try await fixture.click("[data-model-pane='reasoning']", web: directWeb)
+        try await AIChatPageSelfCheck.check(directWeb, """
+            document.querySelectorAll('[data-reasoning-value]').length===3 &&
+                (matchMedia('(prefers-reduced-motion: reduce)').matches || document.getElementById('models').getAnimations().length>0)
+            """, "直连推理菜单未按能力声明显示，或切换没有高度动效")
+        try await fixture.click("[data-reasoning-value='high']", web: directWeb)
+        try await AIChatPageSelfCheck.waitFor(directWeb, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
+        try await AIChatPageSelfCheck.check(directWeb, "document.activeElement.dataset.modelPane==='reasoning'", "直连推理选择后未返回一级菜单对应行")
+        precondition(store.ai.reasoningEffort(for: directOwner) == "high")
+        try await AIChatPageSelfCheck.check(directWeb, """
+            document.getElementById('model-button').textContent.includes('高') &&
+                document.getElementById('composer').value==='保留直接草稿' &&
+                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
+            """, "选择推理等级丢失草稿/选区或没有更新摘要")
+        try await fixture.click("#model-button", web: directWeb)
+        try await AIChatPageSelfCheck.waitFor(directWeb, "document.getElementById('models').hidden")
+        _ = try await directWeb.callAsyncJavaScript("""
+            window.effortMotionDescriptor=Object.getOwnPropertyDescriptor(MediaQueryList.prototype,'matches');
+            Object.defineProperty(MediaQueryList.prototype,'matches',{get:()=>true,configurable:true});
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await fixture.click("#model-button", web: directWeb)
+        try await fixture.click("[data-model-pane='reasoning']", web: directWeb)
+        try await AIChatPageSelfCheck.check(directWeb,
+            "document.getElementById('models').getAnimations().length===0", "减少动态效果时仍在播放菜单动效")
+        try await fixture.click("#model-button", web: directWeb)
+        try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('models').hidden", "减少动态效果时菜单没有立即关闭")
+        _ = try await directWeb.callAsyncJavaScript(
+            "Object.defineProperty(MediaQueryList.prototype,'matches',window.effortMotionDescriptor)",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        print("PASS: direct reasoning menu native choice, animated pane height, draft/selection retention and reduced motion")
     }
 }
