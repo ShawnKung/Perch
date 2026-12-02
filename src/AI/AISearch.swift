@@ -99,6 +99,22 @@ struct AISearchConfiguration: Codable, Equatable, Identifiable {
     }
 }
 
+struct AISearchSettings: Codable, Equatable {
+    var providers: [AISearchConfiguration] = []
+    var selectedProvider: UUID?
+    var selected: AISearchConfiguration? { providers.first { $0.id == selectedProvider } }
+
+    func validate() throws {
+        guard providers.count <= 100, Set(providers.map(\.id)).count == providers.count,
+              (providers.isEmpty ? selectedProvider == nil : selected != nil),
+              providers.allSatisfy({ $0.endpoint != nil &&
+                  !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                  $0.name.count <= 256 && $0.baseURL.count <= 4096 }) else {
+            throw PerchError("搜索供应商列表、名称或 API 地址无效。")
+        }
+    }
+}
+
 struct AISearchSource: Codable, Equatable, Identifiable {
     let title: String
     let url: URL

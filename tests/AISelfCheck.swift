@@ -505,7 +505,7 @@ enum AISelfCheck {
         search.baseURL = baseURL + "/v1"
         precondition(search.endpoint?.path == "/v1/tools/search")
         precondition(ai.save(model, key: "synthetic-key") && ai.saveSearch(search, key: "synthetic-search-key"))
-        let stored = String(data: defaults.data(forKey: "aiSearchProvider")!, encoding: .utf8)!
+        let stored = String(data: defaults.data(forKey: "aiSearchProviders")!, encoding: .utf8)!
         precondition(!stored.contains("synthetic-search-key") && model.account != search.account)
         for args in ["not-json", "[]", "{}", "{\"query\":\"\"}", "{\"query\":\"q\",\"count\":true}", "{\"query\":\"q\",\"count\":1.2}", "{\"query\":\"q\",\"count\":11}", "{\"query\":\"q\",\"url\":\"https://example.com\"}",
                      "{\"query\":\"q\",\"num\":true}", "{\"query\":\"q\",\"num\":1.2}", "{\"query\":\"q\",\"num\":11}",
@@ -658,9 +658,15 @@ enum AISelfCheck {
         ai.setSearchChoice(.deepSeek, tab: queued)
         precondition(ai.send("Search external fixture", tab: queued, browser: nil, usePage: false))
         precondition(ai.queuedMessages[queued]?.first?.searchChoice == .deepSeek)
+        var alternative = AISearchConfiguration()
+        alternative.baseURL = baseURL + "/search-error"
+        precondition(ai.saveSearch(alternative, key: "synthetic-alternative-key"))
+        ai.selectSearch(alternative.id)
+        precondition(ai.queuedMessages[queued]?.first?.searchConfiguration?.id == search.id)
         ai.setSearchChoice(.off, tab: queued)
         try await wait { ai.sessions[queued]?.requestID == nil && (ai.queuedMessages[queued] ?? []).isEmpty }
         precondition(ai.sessions[queued]?.messages.last?.searchStatus == "搜索完成")
+        ai.deleteSearch(alternative.id)
         search.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(search))
         let failed = UUID()
@@ -679,7 +685,8 @@ enum AISelfCheck {
         ai.removeSearchKey()
         precondition(ai.searchRoute(for: UUID()) == .off && ai.ready)
         ai.deleteSearch()
-        precondition(defaults.data(forKey: "aiSearchProvider") == nil)
+        precondition(ai.searchProviders.isEmpty && AIController(defaults: defaults).searchProviders.isEmpty)
+        defaults.removeObject(forKey: "aiSearchProviders")
         let damaged = Data("damaged".utf8)
         defaults.set(damaged, forKey: "aiSearchProvider")
         let protected = AIController(defaults: defaults)

@@ -234,7 +234,7 @@ enum ACPIntegrationCheck {
         precondition(noImageConfig.agent != nil)
         // Imported executable configurations must never become enabled by decoding.
         let backup = SettingsBackup(settings: BrowserSettings(), launchAtLogin: false, layout: [:],
-            providers: [config], selectedProvider: config.id, search: nil, sites: [], folders: [], imported: [:])
+            providers: [config], selectedProvider: config.id, sites: [], folders: [], imported: [:])
         try backup.validate()
         precondition(backup.withFreshCredentialIDs().providers.first?.agent?.enabled == false)
         print("PASS: EOF/error/malformed frames, cancellation grace, timeout, unsupported version/resume/image, disabled backup import")
@@ -640,8 +640,10 @@ enum ACPIntegrationCheck {
             (()=>{const add=document.querySelector('.ai-add-agent'), cards=add.previousElementSibling;
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
+        let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
         try await AIChatPageSelfCheck.click("＋ 添加 ACP Agent", within: ".ai-overview", fixture: fixture, web: settingsWeb)
-        try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='编辑外部 Agent'")
+        try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
+        precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
             const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'参数（JSON 数组）':args,'工作目录':directory};
             for(const label of document.querySelectorAll('.ai-editor label')) {
@@ -651,21 +653,19 @@ enum ACPIntegrationCheck {
             }
             """, arguments: ["executable": python, "args": "[not valid JSON", "directory": directory.path], in: nil, contentWorld: .defaultClient)
         try await fixture.click("[data-test-enabled]", web: settingsWeb)
-        try await AIChatPageSelfCheck.click("保存", within: ".ai-editor", fixture: fixture, web: settingsWeb)
+        try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.body.textContent.includes('参数需为 JSON 字符串数组')")
-        guard store.ai.configuration.agent?.enabled == false else {
-            throw PerchError("Invalid Agent form changed enablement: \(store.ai.configuration.name)")
-        }
+        precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
             const label=[...document.querySelectorAll('.ai-editor label')].find(x=>x.firstChild.textContent==='参数（JSON 数组）');
             label.querySelector('input').value=JSON.stringify([script,'--agent','normal']);
             """, arguments: ["script": script], in: nil, contentWorld: .defaultClient)
-        try await AIChatPageSelfCheck.click("保存", within: ".ai-editor", fixture: fixture, web: settingsWeb)
-        try await AISelfCheck.wait { store.ai.configuration.name == "UI Agent fixture" && store.ai.configuration.agent?.enabled == true }
+        try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
+        try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "UI Agent fixture" && $0.agent?.enabled == true } }
+        let savedAgent = store.ai.providers.first { $0.name == "UI Agent fixture" }!
         let loaded = AIController(defaults: uiDefaults)
-        guard loaded.configuration.agent == store.ai.configuration.agent else {
-            throw PerchError("Agent persistence differs: loaded=\(loaded.configuration.name), selected=\(store.ai.configuration.name), counts=\(loaded.providers.count)/\(store.ai.providers.count)")
-        }
+        precondition(loaded.providers.first { $0.id == savedAgent.id }?.agent == savedAgent.agent)
+        precondition(store.ai.configuration == selectedProvider)
         try await AIChatPageSelfCheck.check(settingsWeb,
             "document.querySelectorAll('.ai-editor input[type=password]').length===0", "Agent editor must not expose model keys")
         print("PASS: native Agent editor save, Swift JSON validation, explicit enablement and persistent configuration")

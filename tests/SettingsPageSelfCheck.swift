@@ -228,6 +228,19 @@ enum SettingsPageSelfCheck {
         model.name = "Fixture model provider"
         precondition(store.ai.save(model, key: "fixture-key-not-for-html"))
         try await route(.ai, "Boolean(document.querySelector('[data-provider]'))")
+        let searchCount = store.ai.searchProviders.count
+        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-page-heading h2')?.textContent==='添加联网搜索供应商'")
+        precondition(store.ai.searchProviders.count == searchCount)
+        try await fixture.click(".ai-page-heading button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
+        precondition(store.ai.searchProviders.count == searchCount)
+        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-editor:not([hidden]) input[placeholder='搜索供应商名称']')!==null")
+        try await script("document.querySelector('input[placeholder=\"搜索供应商名称\"]').value='Synthetic confirmed search';")
+        try await fixture.click("[data-action='confirm-settings']", web: web)
+        try await AISelfCheck.wait { store.ai.searchProviders.count == searchCount + 1 }
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         let aiBounds = try await web.evaluateJavaScript(bounds) as? [Double]
         precondition(aiBounds != nil && aiBounds == standardBounds)
         try await AIChatPageSelfCheck.check(web, "!document.querySelector('input[type=password]')",
@@ -261,6 +274,13 @@ enum SettingsPageSelfCheck {
             document.querySelector('.ai-editor input[type=password]')?.value===''
             """)
         try await fixture.click(".ai-editor-heading button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
+        precondition(store.ai.providers.contains { $0.name == "Fixture model provider" })
+        precondition(!store.ai.providers.contains { $0.name == "Updated fixture provider" })
+        try await fixture.click("[data-provider] button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-editor').hidden")
+        try await script("document.querySelector('input[placeholder=\"模型供应商名称\"]').value='Updated fixture provider';")
+        try await fixture.click("[data-action='confirm-settings']", web: web)
         try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "Updated fixture provider" } }
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-overview:not([hidden])')?.innerText.includes('Updated fixture provider')")
         _ = try store.passwords.save([SavedPassword(origin: "https://settings-fixture.invalid/", username: "fixture-user", password: "fixture-secret-not-for-html")])

@@ -213,15 +213,26 @@
       text.append(make('strong',name),make('small',description,'desc'));
       node.append(text,group(...actions)); return node;
     }
-    function badge(configured,hasKey=configured) {
-      return make('span',`${hasKey?'●':'○'} ${configured?'已配置':'待配置'}`,'ai-badge');
+    function currentSearchIcon() {
+      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+        circle=document.createElementNS(icon.namespaceURI,'circle'),
+        path=document.createElementNS(icon.namespaceURI,'path'),
+        title=document.createElementNS(icon.namespaceURI,'title');
+      icon.setAttribute('viewBox','0 0 16 16');icon.setAttribute('role','img');
+      icon.setAttribute('aria-label','当前使用');icon.classList.add('ai-current');
+      circle.setAttribute('cx','8');circle.setAttribute('cy','8');circle.setAttribute('r','8');
+      path.setAttribute('d','m4 8 2.5 2.5L12 5');title.textContent='当前使用';
+      icon.append(title,circle,path);return icon;
+    }
+    function editorHeading(title,back) {
+      const heading=make('div','','ai-editor-heading ai-page-heading');
+      heading.append(act('返回 AI',back),make('h2',title));return heading;
     }
     const providers=block('模型供应商'), cards=make('div','','ai-providers'), add=make('details','','ai-add');
     add.append(make('summary','＋ 添加模型供应商'),group(...state.ai.types.map(kind=>act(kind,()=>{
       add.open=false;
-      const ids=new Set(state.ai.providers.map(p=>p.id));
       command('addProvider',{kind},()=>{
-        const p=state.ai.providers.find(p=>!ids.has(p.id));
+        const p=state.ai.draftProvider;
         if(p)openEditor(p);
       });
     }))));
@@ -234,28 +245,35 @@
     providers.append(reset);
     bind(()=>{reset.hidden=!state.ai.needsReset; add.hidden=state.ai.needsReset;});
     replaceIfChanged(cards,()=>state.ai.providers.filter(p=>!p.agent),items=>items.map(p=>{
-      const card=panel(p.name,`${p.providerID} · ${p.protocol} · ${p.models.length} 个模型`,badge(p.configured,p.hasKey),
+      const card=panel(p.name,`${p.providerID} · ${p.protocol} · ${p.models.length} 个模型`,
         act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});}));
       card.dataset.provider=p.id;
       return card;
     }));
     const agents=block('外部 Agent'), agentCards=make('div','','ai-providers');
     const addAgent=act('＋ 添加 ACP Agent',()=>{
-      const ids=new Set(state.ai.providers.map(p=>p.id));
-      command('addAgent',{},()=>{const p=state.ai.providers.find(p=>!ids.has(p.id));if(p)openAgentEditor(p);});
+      command('addAgent',{},()=>{const p=state.ai.draftProvider;if(p)openAgentEditor(p);});
     });
     addAgent.classList.add('ai-add-agent');
     agents.append(agentCards,addAgent);
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
-      panel(p.name,p.agent.executable||'尚未配置程序',badge(p.configured),
+      panel(p.name,p.agent.executable||'尚未配置程序',
         act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});}))));
-    const searchBlock=block('联网搜索供应商'), searchCard=make('div');
-    searchBlock.append(searchCard);
-    replaceIfChanged(searchCard,()=>[state.ai.searchName,state.ai.searchHasKey,state.ai.searchConfigured],([name,hasKey,configured])=>[
-      panel(name,'独立搜索 API，可用于已支持工具调用的模型。',badge(hasKey),
-        act(configured?'编辑':'添加',()=>openEditor()),
-        ...(configured?[act('删除',()=>{if(confirm('删除搜索供应商？'))send('deleteSearch');})]:[]))
-    ]);
+    const searchBlock=block('联网搜索供应商'), searchCards=make('div','','ai-providers');
+    const addSearch=act('＋ 添加联网搜索供应商',()=>{
+      command('addSearch',{},()=>{const p=state.ai.draftSearch;if(p)openEditor(p,true);});
+    });
+    addSearch.dataset.action='add-search';
+    addSearch.classList.add('ai-add-agent');
+    searchBlock.append(searchCards,addSearch);
+    replaceIfChanged(searchCards,()=>state.ai.searchProviders,items=>items.map(p=>{
+      const card=panel(p.name,p.baseURL,
+        ...(p.current?[currentSearchIcon()]:[]),
+        ...(!p.current?[act('使用',()=>send('selectSearch',{id:p.id}))]:[]),
+        act('编辑',()=>openEditor(p,true)),
+        act('删除',()=>{if(confirm('删除此搜索供应商？'))send('deleteSearch',{id:p.id});}));
+      card.dataset.searchProvider=p.id;return card;
+    }));
     if(state.ai.directory) block('对话存储').append(panel('存储位置',state.ai.directory,button('在 Finder 中打开','directory')));
     const sender=select('aiSendWithCommand',[['false','回车'],['true','Command + 回车']]);
     sender.setAttribute('aria-label','发送消息按键');
@@ -267,33 +285,40 @@
 
     function openAgentEditor(p) {
       if(pending)return;
+      const isNew=!state.ai.providers.some(v=>v.id===p.id);
       const name=field('text',p.name), executable=field('text',p.agent.executable),
         directory=field('text',p.agent.directory), args=field('text',JSON.stringify(p.agent.arguments)),
         enabled=field('checkbox',p.agent.enabled), note=make('small','','desc');
       executable.placeholder='/absolute/path/to/acp-agent';directory.placeholder='/absolute/path/to/workspace';
       args.placeholder='["--flag","value"]';
-      const grid=make('div','','ai-grid'), heading=make('div','','ai-editor-heading');
+      const grid=make('div','','ai-grid');
       const main=$('content').parentElement, top=main.scrollTop;
       const close=()=>{
+        if(pending)return;
+        send('cancelEdit',{id:p.id});
         refreshEditor=null;editor.replaceChildren();editor.hidden=true;overview.hidden=false;
         $('title').hidden=false;$('search').disabled=false;filter();main.scrollTop=top;
       };
       const save=done=>command('saveAgent',{id:p.id,name:name.value,executable:executable.value,
         directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
-      heading.append(act('‹ AI',()=>save(close)),make('h2','编辑外部 Agent'));
+      const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
         labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
-      const footer=group(act('保存',()=>save()),act('打开聊天',()=>save(()=>send('chat'))),note);
+      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
+      const footer=group(confirm,
+        ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);
       footer.classList.add('ai-save-actions');note.setAttribute('role','status');
       editor.replaceChildren(heading,grid,footer);
       overview.hidden=true;editor.hidden=false;$('title').hidden=true;$('search').disabled=true;
       filter();main.scrollTop=0;name.focus();
     }
-    function openEditor(p) {
+    function openEditor(p,searching=false) {
       if(pending)return;
-      const searching=!p, ai=state.ai;
-      const name=field('text',p?.name??ai.searchName), url=field('text',p?.baseURL??ai.searchURL),
-        key=credentialField(p?.hasKey??ai.searchHasKey), grid=make('div','','ai-grid');
+      const ai=state.ai;
+      const isNew=!(searching?ai.searchProviders:ai.providers).some(v=>v.id===p.id);
+      let removeKey=false;
+      const name=field('text',p.name), url=field('text',p.baseURL),
+        key=credentialField(p.hasKey), grid=make('div','','ai-grid');
       const providerID=field('text',p?.providerID), api=picker(ai.protocols.map(v=>[v,v]),p?.protocol),
         search=picker([]), enabled=field('checkbox',Boolean(p&&p.search!=='none'));
       const models=new Set(p?.models??[]), manual=field('text'), catalog=make('div','','model-catalog'),
@@ -301,40 +326,39 @@
       name.placeholder=searching?'搜索供应商名称':'模型供应商名称';
       providerID.placeholder='my-provider'; url.placeholder=searching?'https://api.deepseek.com/v1':'https://example.com/v1';
       manual.placeholder='手动输入模型名称'; manual.setAttribute('aria-label','手动输入模型名称');
-      const payload=()=>searching?{name:name.value,baseURL:url.value,key:key.value}:{
+      const payload=()=>searching?{id:p.id,name:name.value,baseURL:url.value,key:key.value,removeKey}:{
         id:p.id,name:name.value,providerID:providerID.value,baseURL:url.value,protocol:api.value,
-        search:enabled.checked?search.value:'none',key:key.value,models:[...models]
+        search:enabled.checked?search.value:'none',key:key.value,models:[...models],removeKey
       };
-      let baseline=JSON.stringify(payload());
       const main=$('content').parentElement, overviewScroll=main.scrollTop;
       const close=()=>{
+        if(pending)return;
+        send('cancelEdit',{id:p.id});
         refreshEditor=null; editor.replaceChildren(); editor.hidden=true; overview.hidden=false;
         overview.animate([{opacity:.75},{opacity:1}],{duration:motion(160)});
         $('title').hidden=false; $('search').disabled=false; filter(); main.scrollTop=overviewScroll;
-        const target=p?cards.querySelector(`[data-provider="${p.id}"] button`):searchCard.querySelector('button');
-        target?.focus({preventScroll:true});
+        const target=searching?searchCards.querySelector(`[data-search-provider="${p.id}"] button`):
+          cards.querySelector(`[data-provider="${p.id}"] button`);
+        (target??(searching?addSearch:add.firstChild))?.focus({preventScroll:true});
       };
-      const save=(done,force=false)=>{
+      const save=done=>{
         const data=payload();
-        if(!force&&JSON.stringify(data)===baseline){done?.();return;}
         command(searching?'saveSearch':'saveProvider',data,()=>{
-          const saved=searching?state.ai.searchHasKey:state.ai.providers.find(v=>v.id===p.id)?.hasKey;
+          const saved=(searching?state.ai.searchProviders:state.ai.providers).find(v=>v.id===p.id)?.hasKey;
           if(key.value===data.key)key.value='';
           key.placeholder=credentialField(saved).placeholder;
-          baseline=JSON.stringify({...data,key:''}); note.textContent='已保存';
-          if(JSON.stringify(payload())===baseline)done?.();
+          removeKey=false;note.textContent='已保存';done?.();
         });
       };
-      const heading=make('div','','ai-editor-heading');
-      heading.append(act(searching?'‹ AI':'‹ 模型供应商',()=>save(close)),
-        make('h2',searching?'编辑联网搜索供应商':'编辑模型供应商'));
+      const heading=editorHeading(`${isNew?'添加':'编辑'}${searching?'联网搜索供应商':'模型供应商'}`,close);
       if(searching) grid.append(labeled('搜索服务',make('span','DeepSeek Search')));
       else grid.append(labeled('Provider ID',providerID));
       grid.append(labeled('显示名称',name),labeled('API 地址',url));
       if(!searching)grid.append(labeled('API 协议',api));
       grid.append(labeled('API 密钥',key));
       const remove=act('移除密钥',()=>{
-        if(confirm('移除此密钥？'))command(searching?'removeSearchKey':'removeKey',{id:p?.id??''},()=>{key.value='';});
+        removeKey=true;key.value='';key.placeholder='点确定后移除已保存密钥';
+        note.textContent='密钥将在确定后移除';remove.hidden=true;
       });
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
@@ -379,19 +403,20 @@
           searchRow.hidden=!enabled.checked;
         };
         const toggle=make('label','','model-choice');toggle.append(enabled,make('span','联网搜索'));
-        searchOptions.append(toggle,searchRow); syncSearch(p.search); baseline=JSON.stringify(payload());
+        searchOptions.append(toggle,searchRow); syncSearch(p.search);
         api.addEventListener('change',()=>{syncSearch();discovered=[];renderModels();});
         enabled.addEventListener('change',()=>{searchRow.hidden=!enabled.checked;});
         url.addEventListener('input',()=>{discovered=[];renderModels();});
         editor.append(catalog,searchOptions); renderModels();
       }
       const footer=make('div','','ai-editor-heading');
-      footer.append(group(count,note),group(remove,act('确定',()=>save(undefined,true)),
-        ...(!searching?[act('打开聊天',()=>save(()=>send('chat'),true))]:[])));
+      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
+      footer.append(group(count,note),group(remove,confirm,
+        ...(!searching&&!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[])));
       editor.append(footer);
       refreshEditor=()=>{
-        remove.hidden=!(searching?state.ai.searchHasKey:state.ai.providers.find(v=>v.id===p.id)?.hasKey);
-        key.placeholder=credentialField(!remove.hidden).placeholder;
+        remove.hidden=removeKey||!(searching?state.ai.searchProviders:state.ai.providers).find(v=>v.id===p.id)?.hasKey;
+        if(!removeKey)key.placeholder=credentialField(!remove.hidden).placeholder;
         if(searching)return;
         const {discoveryID,models:names,discovering}=state.ai;
         const stamp=JSON.stringify([discoveryID,names,discovering]);
@@ -426,7 +451,7 @@
       secret.autocomplete='new-password';
       origin.disabled=user.disabled=Boolean(item);
       editor.replaceChildren(labeled('网站',origin),labeled('用户名',user),labeled('密码',secret),
-        group(act('保存',()=>{
+        group(act('确定',()=>{
           if (!secret.value) return;
           send('save',{id:item?.id??'',origin:origin.value,username:user.value,secret:secret.value});
           secret.value='';
@@ -524,7 +549,7 @@
         parent=picker(folders(item?.id),item?.folder ?? item?.parent ?? currentFolder()),
         home=field('checkbox',item?.home!=='false'),
         color=picker(state.library.colors.map(c=>[c.id,c.name]),item?.color);
-      const controls=group(act('保存',()=>{
+      const controls=group(act('确定',()=>{
         const data={id:item?.id??'',title:title.value,folder:parent.value,address:address.value,home:home.checked,color:color.value};
         savedEditor={title,request:++request};
         send(groupMode?'editGroup':folderMode?'folder':'save',{...data,request});

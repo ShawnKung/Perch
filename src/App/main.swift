@@ -1510,7 +1510,7 @@ final class Store: ObservableObject {
         for index in providers.indices { providers[index].legacyAccount = nil }
         let backup = SettingsBackup(settings: settings, launchAtLogin: launchAtLogin,
             layout: LayoutPreference.capture(defaults), providers: providers,
-            selectedProvider: ai.configuration.id, search: ai.searchConfiguration,
+            selectedProvider: ai.configuration.id, searchSettings: ai.searchSettings,
             sites: sites, folders: bookmarkFolders, imported: importedBookmarks,
             tabGroups: tabGroups.map { group in
                 var saved = group; saved.hiddenTabs = tabs(inGroup: group.id)
@@ -1542,8 +1542,10 @@ final class Store: ObservableObject {
                 })
             }
         }
-        if backup.scope.contains(.ai) { encoded["aiProviders"] = try encoder.encode(backup.providers) }
-        let search = try backup.search.map { try encoder.encode($0) }
+        if backup.scope.contains(.ai) {
+            encoded["aiProviders"] = try encoder.encode(backup.providers)
+            encoded["aiSearchProviders"] = try encoder.encode(backup.searchSettings)
+        }
         try ai.withImportedCredentials(backup) {
             guard backup.scope.contains(.settings) else { return }
             try applyHotkeys?(backup.settings)
@@ -1558,8 +1560,7 @@ final class Store: ObservableObject {
         // All fallible validation/encoding/system operations finish before changing stored data.
         for (key, data) in encoded { defaults.set(data, forKey: key) }
         if backup.scope.contains(.ai) {
-            if let search { defaults.set(search, forKey: "aiSearchProvider") }
-            else { defaults.removeObject(forKey: "aiSearchProvider") }
+            defaults.removeObject(forKey: "aiSearchProvider")
             defaults.set(backup.selectedProvider.uuidString, forKey: "aiSelectedProvider")
             defaults.removeObject(forKey: "aiConfiguration")
             ai.restoreSettings(backup)

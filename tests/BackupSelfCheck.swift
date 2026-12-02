@@ -8,6 +8,8 @@ enum BackupSelfCheck {
     }
 
     @MainActor static func run() throws {
+        try settingsDraftConfirmation()
+        try searchProviders()
         try homeShortcutOrder()
         let suite = "dev.perch.backup-tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -61,7 +63,7 @@ enum BackupSelfCheck {
         precondition(restored.sites.map(\.id) == store.sites.map(\.id))
         precondition(restored.folders.count == 2 && restored.folders[1].parentID == parent.id)
         precondition(restored.imported[ImportSource.chrome.rawValue]?[1].children?.isEmpty == true)
-        precondition(restored.providers == backup.providers && restored.search == search)
+        precondition(restored.providers == backup.providers && restored.searchSettings.selected == search)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let expectedLayout = try encoder.encode(layout)
         let restoredLayout = try encoder.encode(restored.layout)
@@ -105,7 +107,7 @@ enum BackupSelfCheck {
 
         var withKeys = try store.settingsBackup(launchAtLogin: true, includeKeys: true)
         precondition(withKeys.credentials?.providers[provider.id.uuidString] == "synthetic-key-only")
-        precondition(withKeys.credentials?.search == "synthetic-search-key-only")
+        precondition(withKeys.credentials?.searchProviders[search.id.uuidString] == "synthetic-search-key-only")
         let keyZIP = directory.appendingPathComponent("keys.zip")
         try BackupArchive.write(withKeys, to: keyZIP)
         withKeys = try BackupArchive.read(keyZIP)
@@ -127,7 +129,7 @@ enum BackupSelfCheck {
         precondition(store.ai.hasKey && store.ai.searchHasKey)
         let importedKeys = try store.ai.backupCredentials()
         precondition(importedKeys.providers[store.ai.configuration.id.uuidString] == "synthetic-key-only")
-        precondition(importedKeys.search == "synthetic-search-key-only")
+        precondition(importedKeys.searchProviders[store.ai.searchConfiguration!.id.uuidString] == "synthetic-search-key-only")
         print("PASS: opt-in keys roundtrip privately, remap accounts, rollback on failure and reject account overwrite")
 
         for scope in BackupScope.allCases {
@@ -159,7 +161,7 @@ enum BackupSelfCheck {
         precondition(oldBackup.scope == Set(BackupScope.allCases) && oldBackup.credentials == nil)
         var invalidKeys = withKeys; invalidKeys.credentials?.providers[UUID().uuidString] = "unassociated"
         rejects { try invalidKeys.validate() }
-        invalidKeys = withKeys; invalidKeys.credentials?.search = "invalid\nkey"
+        invalidKeys = withKeys; invalidKeys.credentials?.searchProviders[search.id.uuidString] = "invalid\nkey"
         rejects { try invalidKeys.validate() }
         invalidKeys = withKeys; invalidKeys.scope = [.bookmarks]
         rejects { try invalidKeys.validate() }
@@ -264,7 +266,7 @@ enum BackupSelfCheck {
         precondition(preservedZIP == originalZIP, "Failed export preserves existing destination")
         print("PASS: malformed ZIP/JSON, unexpected entries and decompression limits reject safely; failed export preserves file")
 
-        for key in ["settings", "sites", "bookmarkFolders", "importedBookmarks", "aiProviders", "aiSearchProvider"] {
+        for key in ["settings", "sites", "bookmarkFolders", "importedBookmarks", "aiProviders", "aiSearchProviders"] {
             let original = defaults.object(forKey: key)
             defaults.set(Data("broken".utf8), forKey: key)
             let damaged = Store(defaults: defaults)
@@ -275,11 +277,131 @@ enum BackupSelfCheck {
             _ = try damaged.settingsBackup(launchAtLogin: false, scope: unaffected)
             defaults.set(original, forKey: key)
         }
-        var cleared = backup; cleared.search = nil; cleared.layout = [:]
+        var cleared = backup; cleared.searchSettings = AISearchSettings(); cleared.layout = [:]
         try store.restoreSettingsBackup(cleared, setLaunchAtLogin: { _ in })
         precondition(store.ai.searchConfiguration == nil && defaults.object(forKey: "aiSearchProvider") == nil)
         precondition(LayoutPreference.capture(defaults).isEmpty)
         print("PASS: damaged local models are protected and absent optional preferences restore defaults")
+    }
+
+    @MainActor private static func settingsDraftConfirmation() throws {
+        let suite = "dev.perch.settings-confirm-tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let theme = PerchTheme.shared.selection, font = PerchTheme.shared.chatFontSize
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            PerchTheme.shared.selection = theme; PerchTheme.shared.chatFontSize = font
+        }
+        let store = Store(defaults: defaults), bridge = SettingsPageBridge()
+        let initial = defaults.persistentDomain(forName: suite)! as NSDictionary
+        try bridge.aiAction("addSearch", body: [:], store: store)
+        let canceled = bridge.searchDraft!
+        precondition(store.ai.searchProviders.isEmpty && store.ai.searchConfiguration == nil)
+        precondition(initial.isEqual(to: defaults.persistentDomain(forName: suite)!))
+        try bridge.aiAction("cancelEdit", body: ["id": canceled.id.uuidString], store: store)
+        precondition(bridge.searchDraft == nil && store.ai.searchProviders.isEmpty)
+        rejects {
+            try bridge.aiAction("saveSearch", body: ["id": canceled.id.uuidString,
+                "name": "Canceled search", "baseURL": "https://search-fixture.invalid/v1"], store: store)
+        }
+        try bridge.aiAction("addSearch", body: [:], store: store)
+        let searchID = bridge.searchDraft!.id.uuidString
+        try bridge.aiAction("saveSearch", body: ["id": searchID, "name": "Confirmed search",
+            "baseURL": "https://search-fixture.invalid/v1", "key": "synthetic-search-key"], store: store)
+        precondition(bridge.searchDraft == nil && store.ai.searchProviders.count == 1 && store.ai.searchHasKey)
+        try bridge.aiAction("addProvider", body: ["kind": AIProvider.custom.rawValue], store: store)
+        let provider = bridge.providerDraft!
+        precondition(store.ai.providers.isEmpty)
+        try bridge.aiAction("cancelEdit", body: ["id": provider.id.uuidString], store: store)
+        precondition(store.ai.providers.isEmpty && bridge.providerDraft == nil)
+        try bridge.aiAction("addProvider", body: ["kind": AIProvider.custom.rawValue], store: store)
+        let confirmed = bridge.providerDraft!
+        let body: [String: Any] = ["id": confirmed.id.uuidString, "name": "Confirmed model",
+            "providerID": confirmed.providerID, "baseURL": "https://model-fixture.invalid/v1",
+            "protocol": AIProtocol.openAI.rawValue, "search": AINativeSearch.none.rawValue,
+            "models": ["fixture"], "key": "synthetic-model-key"]
+        try bridge.aiAction("saveProvider", body: body, store: store)
+        precondition(store.ai.providers.count == 1 && bridge.providerDraft == nil && store.ai.hasKey)
+        try bridge.aiAction("addAgent", body: [:], store: store)
+        let agent = bridge.providerDraft!
+        precondition(store.ai.providers.count == 1)
+        try bridge.aiAction("saveAgent", body: ["id": agent.id.uuidString, "name": "Confirmed agent",
+            "executable": "/synthetic/acp-agent", "directory": "/synthetic/workspace",
+            "arguments": "[]", "enabled": false], store: store)
+        precondition(store.ai.providers.count == 2 && bridge.providerDraft == nil)
+        try bridge.aiAction("saveSearch", body: ["id": searchID, "name": "Confirmed search",
+            "baseURL": "https://search-fixture.invalid/v1", "removeKey": true], store: store)
+        precondition(!store.ai.searchHasKey)
+        precondition(store.ai.searchProviders.count == 1 && store.ai.providers.count == 2)
+        let reopened = AIController(defaults: defaults)
+        precondition(reopened.searchProviders == store.ai.searchProviders && reopened.providers == store.ai.providers)
+        print("PASS: settings additions stay transient, canceled IDs cannot save, explicit confirmation commits each provider kind")
+    }
+
+    @MainActor private static func searchProviders() throws {
+        let suite = "dev.perch.search-providers-tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var first = AISearchConfiguration()
+        first.name = "Search One"; first.baseURL = "https://search-one.invalid/v1"
+        defaults.set(try JSONEncoder().encode(first), forKey: "aiSearchProvider")
+        let ai = AIController(defaults: defaults)
+        precondition(ai.searchConfiguration == first && ai.searchProviders.count == 1)
+        precondition(defaults.object(forKey: "aiSearchProvider") == nil)
+        precondition(ai.saveSearch(first, key: "synthetic-first-key"))
+        var second = AISearchConfiguration()
+        second.name = "Search Two"; second.baseURL = "https://search-two.invalid/v1"
+        precondition(ai.saveSearch(second, key: "synthetic-second-key"))
+        precondition(ai.searchConfiguration?.id == first.id && ai.keyedSearchProviders == [first.id, second.id])
+        ai.selectSearch(second.id)
+        first.name = "Edited One"
+        precondition(ai.saveSearch(first) && ai.searchConfiguration == second)
+        let restored = AIController(defaults: defaults)
+        precondition(restored.searchSettings == ai.searchSettings)
+        let keys = try ai.backupCredentials()
+        precondition(keys.searchProviders[first.id.uuidString] == "synthetic-first-key")
+        precondition(keys.searchProviders[second.id.uuidString] == "synthetic-second-key")
+        let backup = SettingsBackup(settings: BrowserSettings(), launchAtLogin: false, layout: [:],
+            providers: [], selectedProvider: UUID(), searchSettings: ai.searchSettings,
+            sites: [], folders: [], imported: [:], scope: [.ai], credentials: keys)
+        let decoded = try JSONDecoder().decode(SettingsBackup.self, from: JSONEncoder().encode(backup))
+        try decoded.validate()
+        precondition(decoded.searchSettings == ai.searchSettings && decoded.credentials?.count == 2)
+        let fresh = decoded.withFreshCredentialIDs()
+        try fresh.validate()
+        precondition(fresh.searchSettings.selectedProvider == fresh.searchSettings.providers[1].id)
+        precondition(fresh.searchSettings.providers.allSatisfy { ![first.id, second.id].contains($0.id) && $0.keyEnvironment.isEmpty })
+        precondition(fresh.credentials?.searchProviders[fresh.searchSettings.providers[0].id.uuidString] == "synthetic-first-key")
+        precondition(fresh.credentials?.searchProviders[fresh.searchSettings.providers[1].id.uuidString] == "synthetic-second-key")
+        var invalid = backup
+        invalid.searchSettings.providers.append(first)
+        rejects { try invalid.validate() }
+        invalid = backup; invalid.searchSettings.selectedProvider = UUID()
+        rejects { try invalid.validate() }
+        invalid = backup; invalid.credentials?.searchProviders[UUID().uuidString] = "unassociated"
+        rejects { try invalid.validate() }
+        var legacy = backup; legacy.version = 3
+        rejects { _ = try JSONEncoder().encode(legacy) }
+        legacy.searchSettings = AISearchSettings(providers: [first], selectedProvider: first.id)
+        legacy.credentials?.searchProviders.removeValue(forKey: second.id.uuidString)
+        let old = try JSONDecoder().decode(SettingsBackup.self, from: JSONEncoder().encode(legacy))
+        try old.validate()
+        precondition(old.searchSettings.selected == first && old.credentials?.searchProviders[first.id.uuidString] == "synthetic-first-key")
+        ai.removeSearchKey(first.id)
+        precondition(ai.searchHasKey && ai.keyedSearchProviders == [second.id])
+        ai.deleteSearch(second.id)
+        precondition(ai.searchConfiguration == first && !ai.searchHasKey)
+        ai.deleteSearch(first.id)
+        precondition(AIController(defaults: defaults).searchProviders.isEmpty)
+        let bad = AISearchSettings(providers: [first, first], selectedProvider: first.id)
+        for corrupt in [Data("broken".utf8), try JSONEncoder().encode(bad)] {
+            defaults.set(corrupt, forKey: "aiSearchProviders")
+            let damaged = AIController(defaults: defaults)
+            precondition(!damaged.saveSearch(second))
+            damaged.deleteSearch()
+            precondition(!damaged.canRestoreSettings && defaults.data(forKey: "aiSearchProviders") == corrupt)
+        }
+        print("PASS: search provider migration, independent selection/keys, restart, multi-provider backup, fresh IDs and corruption protection")
     }
 
     @MainActor private static func homeShortcutOrder() throws {
