@@ -232,7 +232,16 @@ enum SettingsPageSelfCheck {
         try await fixture.click("[data-action='add-search']", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-page-heading h2')?.textContent==='添加联网搜索供应商'")
         precondition(store.ai.searchProviders.count == searchCount)
-        try await fixture.click(".ai-page-heading button", web: web)
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const header=document.querySelector('.ai-page-heading'),
+                icon=header.querySelector('svg').getBoundingClientRect(),
+                field=document.querySelector('.ai-grid .entry-field').getBoundingClientRect(),
+                title=header.querySelector('h2');
+                return Math.abs(icon.left+1-field.left)<1 &&
+                    getComputedStyle(title).textAlign==='right' &&
+                    Math.abs(title.getBoundingClientRect().right-field.right)<1;})()
+            """, "Secondary editor arrow must align with form labels and title must stay on the right")
+        try await fixture.click(".ai-page-heading .settings-back", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         precondition(store.ai.searchProviders.count == searchCount)
         try await fixture.click("[data-action='add-search']", web: web)

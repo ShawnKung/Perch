@@ -121,6 +121,13 @@
     const node = make('button', title, 'action'); node.type = 'button'; node.addEventListener('click', action);
     return node;
   }
+  function backButton(title,action) {
+    const button=act(title,action), icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+      path=document.createElementNS(icon.namespaceURI,'path');
+    icon.setAttribute('viewBox','0 0 10 16');icon.setAttribute('aria-hidden','true');
+    path.setAttribute('d','M8 2 2 8l6 6');icon.append(path);
+    button.classList.add('settings-back');button.prepend(icon);return button;
+  }
   let openMenu;
   function menu(title, label, ...items) {
     const node=make('details','','settings-menu'), summary=make('summary',title), actions=make('div','','settings-menu-items');
@@ -226,10 +233,10 @@
     }
     function editorHeading(title,back) {
       const heading=make('div','','ai-editor-heading ai-page-heading');
-      heading.append(act('返回 AI',back),make('h2',title));return heading;
+      heading.append(backButton('返回 AI',back),make('h2',title));return heading;
     }
     const providers=block('模型供应商'), cards=make('div','','ai-providers'), add=make('details','','ai-add');
-    add.append(make('summary','＋ 添加模型供应商'),group(...state.ai.types.map(kind=>act(kind,()=>{
+    add.append(make('summary','＋ 添加模型供应商','ai-add-trigger'),group(...state.ai.types.map(kind=>act(kind,()=>{
       add.open=false;
       command('addProvider',{kind},()=>{
         const p=state.ai.draftProvider;
@@ -254,7 +261,7 @@
     const addAgent=act('＋ 添加 ACP Agent',()=>{
       command('addAgent',{},()=>{const p=state.ai.draftProvider;if(p)openAgentEditor(p);});
     });
-    addAgent.classList.add('ai-add-agent');
+    addAgent.classList.add('ai-add-agent','ai-add-trigger');
     agents.append(agentCards,addAgent);
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
       panel(p.name,p.agent.executable||'尚未配置程序',
@@ -264,7 +271,7 @@
       command('addSearch',{},()=>{const p=state.ai.draftSearch;if(p)openEditor(p,true);});
     });
     addSearch.dataset.action='add-search';
-    addSearch.classList.add('ai-add-agent');
+    addSearch.classList.add('ai-add-agent','ai-add-trigger');
     searchBlock.append(searchCards,addSearch);
     replaceIfChanged(searchCards,()=>state.ai.searchProviders,items=>items.map(p=>{
       const card=panel(p.name,p.baseURL,
@@ -577,7 +584,7 @@
     function deleteItems(ids){
       if(ids.length&&confirm(`删除 ${ids.length} 个所选项目？所选目录内的书签也会删除。`))send('delete',{ids});
     }
-    const back=act('← 返回上一级',()=>{
+    const back=backButton('返回上一级',()=>{
       const parent=state.library.folders.find(f=>f.id===currentFolder())?.parent;
       changeScope(parent?'folder:'+parent:rootScope);
     });
@@ -670,7 +677,8 @@
       renderSidebar(lib);
       add.disabled=addFolder.disabled=source!==null||Boolean(g);
       add.style.visibility=addFolder.style.visibility=selectionBar.style.visibility=g?'hidden':'';
-      back.hidden=!folder; heading.replaceChildren(make('strong',title),group(back,
+      back.hidden=!folder;heading.classList.toggle('bookmark-subheading',Boolean(folder));
+      heading.replaceChildren(back,make('strong',title),group(
         ...(g?[menu('⋯',`${title}的操作`,...groupActions(g))]:[])));
       currentRows=[];
       const order=lib.sites.map(s=>s.id), sitesByFolder=new Map(), foldersByParent=new Map();

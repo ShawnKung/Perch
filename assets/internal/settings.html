@@ -79,10 +79,18 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-add .controls{position:absolute;top:100%;left:50%;transform:translateX(-50%);z-index:2;display:grid;min-width:170px;gap:2px;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:white;box-shadow:0 3px 12px #0002}
 .ai-add .action{border:0;text-align:left;color:inherit;padding:4px 9px}
 .ai-add:hover,.settings-menu summary:hover{background:var(--perch-sidebar,#eef0f5)}
+.ai-add-trigger{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:38px;padding:10px;border:0;border-radius:8px;background:white;color:inherit;font-weight:550;text-align:center;cursor:pointer}
+.ai-add-trigger:hover{background:var(--perch-sidebar,#eef0f5)}
 .ai-panel .action,.ai-editor .action,.bookmark-manager .action{color:inherit;padding:3px 9px;border-radius:5px}
 .ai-editor{display:grid;gap:16px}
 .ai-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .ai-editor-heading h2{font-size:16px;margin:0;text-align:right}
+.ai-page-heading{gap:16px;min-height:36px}
+.ai-page-heading h2{min-width:0;text-align:right}
+.settings-back.action{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;min-height:32px;padding:4px 8px;margin-left:-9px;border:0;background:transparent}
+.settings-back svg{width:10px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.settings-back[hidden]{display:none}
+.settings-back:hover{background:var(--perch-sidebar,#eef0f5)}
 .ai-save-actions{width:100%}.ai-save-actions .desc{margin-left:auto;text-align:right}
 .ai-grid .entry-field,.ai-search-options .entry-field{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px 18px;margin:0}
 .ai-grid{display:grid;gap:12px}
@@ -116,6 +124,7 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-heading{padding:0 6px 6px;min-width:0}
 .bookmark-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bookmark-heading .controls{flex:none}
+.bookmark-subheading strong{margin-left:auto;text-align:right}
 .bookmark-item{position:relative;display:flex;align-items:center;gap:2px;min-height:38px;border-radius:5px;padding:0 5px 0 22px}
 .bookmark-item-name{flex:1;min-width:0;align-self:stretch;padding:3px 0;font-size:12px;font-weight:500}
 .bookmark-item-name span{display:block}
