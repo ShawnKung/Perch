@@ -725,7 +725,8 @@
   $('search-source').onchange = () => send('searchSource',{source:$('search-source').value});
   const agentModel = () => state?.agent ? (state.agentOptions||[]).find(o=>o.category==='model') : null;
   const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
-  const selectedOption = option => option?.options.find(o=>o.value===option.currentValue)?.name||'';
+  const choiceLabel = (option,choice) => option?.category==='thought_level'&&/^provider default$/i.test(choice?.name||'')?'Default':choice?.name||'';
+  const selectedOption = option => choiceLabel(option,option?.options.find(o=>o.value===option.currentValue));
   function closeModels(restoreFocus=false) {
     if(!$('models').hidden&&!modelClosing)animateModels(false);
     pendingModelChoice=null;
@@ -875,7 +876,7 @@
           if(choice.group && group!==choice.group) {
             group=choice.group;$('model-list').append(node('div','model-group small muted',group));
           }
-          const b=appendChoice(choice.name,choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
+          const b=appendChoice(choiceLabel(option,choice),choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
           visibleChoices++;
           b.disabled=state.busy||state.agentConfiguring||state.archived;
           b.dataset.configOption=option.id;b.dataset.configValue=choice.value;
@@ -1084,7 +1085,7 @@
       (state.reasoningLevels||[]).find(o=>o.value===state.reasoningEffort)?.name||'';
     preserve('label',$('model-button'),signature([label,effortLabel]),()=> {
       const chevron=node('span','model-chevron','⌃');chevron.setAttribute('aria-hidden','true');
-      $('model-button').replaceChildren(node('span','truncate',label),
+      $('model-button').replaceChildren(node('span','model-name truncate',label),
         ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]),chevron);
     });
     $('model-button').title=state.agent?

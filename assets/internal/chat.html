@@ -108,6 +108,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #references{position:fixed;z-index:50;bottom:80px;right:12px;width:min(280px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;line-height:normal}
 #toolbar{height:34px;display:flex;gap:8px;align-items:center}#toolbar #attach{margin-right:auto}
 #model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}
+#model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
 #search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center}
 #search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
@@ -141,6 +142,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list button.model-provider{padding-left:9px}
 #model-list button.model-setting{padding-left:9px;gap:8px}
 .model-setting .model-value{margin-left:auto;max-width:60%;color:var(--muted)}
+.model-setting[data-model-pane=model] .model-value{font-size:calc(1em * 14 / 13);color:var(--ink)}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
 </style></head><body>
