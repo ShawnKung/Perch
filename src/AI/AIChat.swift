@@ -25,6 +25,7 @@ final class AIController: ObservableObject {
     @Published var draftClosedReferences: [UUID: [AIPageReference]] = [:] { didSet { scheduleConversationSave() } }
     private var newChatOwners: [UUID: UUID] = [:]
     private var newChatModel: AIModelSelection?
+    private var modelReasoningEfforts: [UUID: [String: String]] = [:]
     struct QueuedMessage: Identifiable {
         let id = UUID()
         let sessionID: UUID
@@ -140,6 +141,11 @@ final class AIController: ObservableObject {
                     }
                     newChatOwners = archive.newChatOwners ?? [:]
                     newChatModel = archive.newChatModel
+                    modelReasoningEfforts = archive.modelReasoningEfforts ?? [:]
+                    if let selection = newChatModel, let effort = selection.reasoningEffort,
+                       modelReasoningEfforts[selection.providerID]?[selection.model] == nil {
+                        modelReasoningEfforts[selection.providerID, default: [:]][selection.model] = effort
+                    }
                 } catch {
                     damagedArchive = true
                     storageError = "对话记录无法读取，原文件已保留。请在保存目录中备份并检查。"
@@ -221,7 +227,8 @@ final class AIController: ObservableObject {
                     quote: edit != nil ? edit?.quote : draftQuotes[owner]))
             })
             let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
-                                                drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel)
+                                                drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
+                                                modelReasoningEfforts: modelReasoningEfforts)
             let data = try JSONEncoder().encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
@@ -358,11 +365,15 @@ final class AIController: ObservableObject {
     }
     func selectModel(_ model: String, provider id: UUID, tab: UUID) {
         guard !isConfiguringAgent(for: tab),
-              providers.contains(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
-        let externalChange = provider(for: tab).id != id &&
-            (provider(for: tab).agent != nil || providers.first(where: { $0.id == id })?.agent != nil)
+              let selectedProvider = providers.first(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
+        let previousProvider = provider(for: tab), previousModel = self.model(for: tab)
+        let externalChange = previousProvider.id != id &&
+            (previousProvider.agent != nil || selectedProvider.agent != nil)
         if externalChange, sessions[tab]?.messages.isEmpty == false {
             return
+        }
+        if previousProvider.id != id || previousModel != model, let effort = reasoningEffort(for: tab) {
+            modelReasoningEfforts[previousProvider.id, default: [:]][previousModel] = effort
         }
         if externalChange {
             if let sessionID = sessions[tab]?.id { agents.removeValue(forKey: sessionID)?.close() }
@@ -370,33 +381,42 @@ final class AIController: ObservableObject {
             sessions[tab]?.agentOptions = []
         }
         if sessions[tab] == nil { sessions[tab] = AISession() }
+        let unchanged = sessions[tab]?.providerID == id && sessions[tab]?.model == model
+        let effort = resolvedReasoningEffort(provider: selectedProvider, model: model,
+            saved: unchanged ? sessions[tab]?.reasoningEffort : nil)
         if sessions[tab]?.messages.isEmpty == true {
-            newChatModel = AIModelSelection(providerID: id, model: model)
+            newChatModel = AIModelSelection(providerID: id, model: model, reasoningEffort: effort)
         }
         updateConversations([sessions[tab]!.id]) { session in
-            if session.providerID != id || session.model != model { session.reasoningEffort = nil }
-            session.providerID = id; session.model = model
+            session.providerID = id; session.model = model; session.reasoningEffort = effort
         }
+    }
+    private func resolvedReasoningEffort(provider: AIConfiguration, model: String, saved: String? = nil,
+                                         usePreference: Bool = true) -> String? {
+        guard provider.agent == nil, let options = provider.reasoning(for: model) else { return nil }
+        let preferred = usePreference ? modelReasoningEfforts[provider.id]?[model] : nil
+        return [saved, preferred].compactMap { $0 }.first { options.levels.contains($0) }
+            ?? options.levels[(options.levels.count - 1) / 2]
     }
     func reasoningEffort(for tab: UUID) -> String? {
         let provider = provider(for: tab), model = model(for: tab)
-        guard provider.agent == nil, let options = provider.reasoning(for: model) else { return nil }
         let saved = sessions[tab]?.reasoningEffort ??
             (sessions[tab]?.messages.isEmpty != false && newChatModel?.providerID == provider.id && newChatModel?.model == model
                 ? newChatModel?.reasoningEffort : nil)
-        return saved.flatMap { options.levels.contains($0) ? $0 : nil }
+        return resolvedReasoningEffort(provider: provider, model: model, saved: saved,
+                                      usePreference: sessions[tab]?.messages.isEmpty != false)
     }
     func selectReasoningEffort(_ effort: String, tab: UUID) {
         let provider = provider(for: tab), model = model(for: tab)
         guard provider.agent == nil, sessions[tab]?.isArchived != true,
-              provider.reasoning(for: model) != nil,
-              effort.isEmpty || provider.reasoning(for: model)?.levels.contains(effort) == true else { return }
+              provider.reasoning(for: model)?.levels.contains(effort) == true else { return }
         if sessions[tab] == nil { sessions[tab] = AISession() }
+        modelReasoningEfforts[provider.id, default: [:]][model] = effort
         if sessions[tab]?.messages.isEmpty == true {
-            newChatModel = AIModelSelection(providerID: provider.id, model: model, reasoningEffort: effort.isEmpty ? nil : effort)
+            newChatModel = AIModelSelection(providerID: provider.id, model: model, reasoningEffort: effort)
         }
         updateConversations([sessions[tab]!.id]) { session in
-            session.providerID = provider.id; session.model = model; session.reasoningEffort = effort.isEmpty ? nil : effort
+            session.providerID = provider.id; session.model = model; session.reasoningEffort = effort
         }
     }
     func refreshModelCapabilities(tab: UUID) {
@@ -441,8 +461,12 @@ final class AIController: ObservableObject {
                 return owner
             }
             let owner = UUID()
+            let selectedModel = newChatModel?.providerID == provider.id &&
+                provider.models.contains(newChatModel?.model ?? "") ? newChatModel?.model ?? provider.model : provider.model
+            let model = provider.agent == nil ? selectedModel : ""
             let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
-                providerID: provider.id, model: provider.agent == nil ? provider.model : "")
+                providerID: provider.id, model: model,
+                reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
             sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
@@ -462,7 +486,8 @@ final class AIController: ObservableObject {
         let owner = savedOwner ?? (sessions[previous]?.messages.isEmpty != false &&
             sessions[previous]?.isArchived != true ? previous : UUID())
         if sessions[owner] == nil {
-            sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner))
+            sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner),
+                                        reasoningEffort: reasoningEffort(for: owner))
         }
         if hasDraft && owner != previous && savedOwner == nil {
             drafts[owner] = draft.text; draftFiles[owner] = draft.files
@@ -477,7 +502,8 @@ final class AIController: ObservableObject {
     func updateUserDraft(_ text: String, owner: UUID, origin: AIConversationOrigin = .chat) {
         guard drafts[owner] != text else { return }
         if sessions[owner] == nil && !text.isEmpty {
-            sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner))
+            sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner),
+                                       reasoningEffort: reasoningEffort(for: owner))
         }
         drafts[owner] = text
         guard let session = sessions[owner] else { return }
@@ -1042,21 +1068,6 @@ final class AIController: ObservableObject {
         for item in items {
             if let id = item["id"] as? String, models.contains(id), let found = AIReasoningOptions.discover(item) { options[id] = found }
         }
-        let incomplete = items.contains { item in
-            let metadata = item["metadata"] as? [String: Any] ?? [:]
-            return metadata["default_reasoning_level"] as? String != nil && AIReasoningOptions.discover(item) == nil
-        }
-        // Some compatible gateways expose supported levels only in the extended catalog.
-        // Its failure must never prevent discovery from the standard model list.
-        if incomplete, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            parts.queryItems = [URLQueryItem(name: "client_version", value: "1")]
-            if let extendedURL = parts.url, let extended = try? await fetch(extendedURL) {
-                for item in extended {
-                    if let id = (item["slug"] ?? item["id"]) as? String, models.contains(id),
-                       let found = AIReasoningOptions.discover(item) { options[id] = found }
-                }
-            }
-        }
         try Task.checkCancellation()
         if let index = providers.firstIndex(where: { $0.id == value.id && $0.baseURL == value.baseURL && $0.apiProtocol == value.apiProtocol }) {
             providers[index].reasoningOptions = options
@@ -1155,6 +1166,9 @@ final class AIController: ObservableObject {
         var session = sessions[tab] ?? AISession()
         if session.providerID == nil {
             session.providerID = configuration.id; session.model = model
+        }
+        if session.providerID == configuration.id && session.model == model {
+            session.reasoningEffort = effort
         }
         let shouldSummarize = session.titleAttempted != true && session.summaryTitle == nil && session.messages.isEmpty
         session.titleAttempted = true

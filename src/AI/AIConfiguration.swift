@@ -105,22 +105,23 @@ struct AIReasoningOptions: Codable, Equatable {
     var levels: [String]
     var defaultLevel: String?
     var thinkingType: String? = nil
-    static let allowed = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     static func discover(_ item: [String: Any]) -> AIReasoningOptions? {
         let metadata = item["metadata"] as? [String: Any] ?? [:]
-        let raw = item["supported_reasoning_levels"] ?? metadata["supported_reasoning_levels"]
+        let reasoning = (item["reasoning"] ?? metadata["reasoning"]) as? [String: Any] ?? [:]
+        let raw = reasoning["supported_efforts"]
+            ?? item["supported_reasoning_levels"] ?? metadata["supported_reasoning_levels"]
             ?? item["reasoning_efforts"] ?? metadata["reasoning_efforts"]
         let values = (raw as? [Any] ?? []).compactMap { value -> String? in
             value as? String ?? (value as? [String: Any])?["effort"] as? String
         }
         var seen = Set<String>()
-        let levels = values.filter { allowed.contains($0) && seen.insert($0).inserted }
+        let levels = values.filter {
+            $0.utf8.count <= 32 && $0.range(of: #"^[a-z][a-z0-9_-]*$"#, options: .regularExpression) != nil
+                && seen.insert($0).inserted
+        }
         guard !levels.isEmpty else { return nil }
-        let current = (item["default_reasoning_level"] ?? metadata["default_reasoning_level"]) as? String
+        let current = (reasoning["default_effort"] ?? item["default_reasoning_level"] ?? metadata["default_reasoning_level"]) as? String
         return AIReasoningOptions(levels: levels, defaultLevel: current.flatMap { levels.contains($0) ? $0 : nil })
-    }
-    static func label(_ level: String) -> String {
-        ["none": "关闭", "minimal": "最低", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高"][level] ?? level
     }
     func apply(_ level: String?, to body: inout [String: Any], protocol apiProtocol: AIProtocol) {
         guard let level, levels.contains(level) else { return }

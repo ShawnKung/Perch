@@ -183,9 +183,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentConfiguring"] = ai.isConfiguringAgent(for: owner)
         state["newConversation"] = value.messages.isEmpty
         if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
-            state["reasoningLevels"] = options.levels.map { ["value": $0, "name": AIReasoningOptions.label($0)] }
+            state["reasoningLevels"] = options.levels.map { ["value": $0, "name": $0] }
             state["reasoningEffort"] = ai.reasoningEffort(for: owner) ?? ""
-            state["reasoningDefault"] = options.defaultLevel.map(AIReasoningOptions.label) ?? "自动"
         }
         state["permission"] = encoded(ai.permissions[owner])
         state["archived"] = value.isArchived == true

@@ -844,7 +844,7 @@
       row('模型',state.agent?(selectedOption(agentModel())||state.provider):(state.model||'选择模型'),'model');
       if(!state.agent&&state.reasoningLevels?.length) {
         const selected=state.reasoningLevels.find(o=>o.value===state.reasoningEffort);
-        row('推理等级',selected?.name||state.reasoningDefault||'自动','reasoning');
+        row('推理等级',selected?.name||'','reasoning');
       }
       for(const option of (state.agentOptions||[]).filter(o=>o.category!=='model'&&o.options.length))
         row(optionLabel(option),selectedOption(option),'option:'+option.id);
@@ -857,7 +857,7 @@
       $('model-list').append(b);return b;
     };
     if(modelPane==='reasoning') {
-      for(const choice of [{value:'',name:'自动'},...(state.reasoningLevels||[])]) {
+      for(const choice of state.reasoningLevels||[]) {
         const b=appendChoice(choice.name,choice.value===state.reasoningEffort,
           ()=>{send('reasoning',{value:choice.value});returnToModelSettings();});
         b.disabled=state.archived;b.dataset.reasoningValue=choice.value;
