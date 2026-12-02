@@ -554,16 +554,18 @@ enum ACPIntegrationCheck {
             throw PerchError("Native right click changed open count or menu: count=\(opened.count), titles=\(fileMenu!.items.map(\.title))")
         }
         let openItem = fileMenu!.items[0], revealItem = fileMenu!.items[1]
-        guard NSStringFromSelector(openItem.action!) == "activateFile:",
-              NSStringFromSelector(revealItem.action!) == "activateFile:" else {
-            throw PerchError("File menu action resolved to an unexpected Objective-C selector")
-        }
         print("PASS: native right click reaches the two-item file menu")
-        _ = revealItem.target?.perform(revealItem.action!, with: revealItem)
+        guard let revealAction = revealItem.action,
+              NSApp.sendAction(revealAction, to: revealItem.target, from: revealItem) else {
+            throw PerchError("Finder menu action could not be dispatched")
+        }
         guard revealed.count == 1 && revealed[0] == opened[0] && opened.count == 5 else {
             throw PerchError("Finder action failed: revealed=\(revealed.count), opened=\(opened.count)")
         }
-        _ = openItem.target?.perform(openItem.action!, with: openItem)
+        guard let openAction = openItem.action,
+              NSApp.sendAction(openAction, to: openItem.target, from: openItem) else {
+            throw PerchError("Open file menu action could not be dispatched")
+        }
         guard opened.count == 6 && opened.last == opened[0] else { throw PerchError("Native file menu open action failed") }
         let openedCount = opened.count
         let protectedDraft = store.ai.drafts[uiOwner], protectedOwner = store.chatOwner, selected = store.selected
@@ -725,7 +727,7 @@ enum ACPIntegrationCheck {
         print("PASS: native model capability changes animate both ways, rapid reversal settles without blank space")
         try await fixture.click("[data-model-pane='reasoning']", web: directWeb)
         try await AIChatPageSelfCheck.check(directWeb, """
-            document.querySelectorAll('[data-reasoning-value]').length===3 &&
+            [...document.querySelectorAll('[data-reasoning-value]')].map(e=>e.dataset.reasoningValue).join(',')==='low,high' &&
                 (matchMedia('(prefers-reduced-motion: reduce)').matches || document.getElementById('models').getAnimations().length>0)
             """, "直连推理菜单未按能力声明显示，或切换没有高度动效")
         try await fixture.click("[data-reasoning-value='high']", web: directWeb)
@@ -733,7 +735,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.check(directWeb, "document.activeElement.dataset.modelPane==='reasoning'", "直连推理选择后未返回一级菜单对应行")
         precondition(store.ai.reasoningEffort(for: directOwner) == "high")
         try await AIChatPageSelfCheck.check(directWeb, """
-            document.getElementById('model-button').textContent.includes('高') &&
+            document.getElementById('model-button').textContent.includes('high') &&
                 document.getElementById('composer').value==='保留直接草稿' &&
                 document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
             """, "选择推理等级丢失草稿/选区或没有更新摘要")

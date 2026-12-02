@@ -202,6 +202,7 @@ struct SettingsBackup: Codable {
         copy.providers = providers.map { provider in
             var value = provider
             value.id = UUID(); value.legacyAccount = nil; value.keyEnvironment = nil
+            value.capabilities = [:]
             value.agent?.enabled = false
             if provider.id == selectedProvider { copy.selectedProvider = value.id }
             if let key = credentials?.providers[provider.id.uuidString] {

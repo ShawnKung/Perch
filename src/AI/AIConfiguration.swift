@@ -50,8 +50,11 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     var keyEnvironment: String?
     var legacyAccount: String?
     var nativeSearch: AINativeSearch = .none
+    var automaticProtocol = false
+    var automaticSearch = false
+    var capabilities: [String: AIModelCapability] = [:]
     var agent: ACPConfiguration?
-    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, agent }
+    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, automaticProtocol, automaticSearch, capabilities, agent }
     init(provider: AIProvider = .openAI, baseURL: String = AIProvider.openAI.baseURL, model: String = AIProvider.openAI.model) {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.models = model.isEmpty ? [] : [model]
     }
@@ -69,6 +72,9 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
         keyEnvironment = try c.decodeIfPresent(String.self, forKey: .keyEnvironment)
         legacyAccount = try c.decodeIfPresent(String.self, forKey: .legacyAccount)
         nativeSearch = try c.decodeIfPresent(AINativeSearch.self, forKey: .nativeSearch) ?? .none
+        automaticProtocol = try c.decodeIfPresent(Bool.self, forKey: .automaticProtocol) ?? false
+        automaticSearch = try c.decodeIfPresent(Bool.self, forKey: .automaticSearch) ?? false
+        capabilities = try c.decodeIfPresent([String: AIModelCapability].self, forKey: .capabilities) ?? [:]
         agent = try c.decodeIfPresent(ACPConfiguration.self, forKey: .agent)
         if !c.contains(.id) { legacyAccount = endpoint.map { provider.rawValue + "|" + $0.absoluteString } }
     }

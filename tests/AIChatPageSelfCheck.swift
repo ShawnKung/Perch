@@ -497,21 +497,22 @@ enum AIChatPageSelfCheck {
             """, "消息时间应并入标题行，正文下方不应预留时间行")
         try await fixture.click("#composer", web: web)
         for _ in 0..<8 {
-            try await fixture.key(48, "\t")
+            try await fixture.key(48, "\t", flags: .option)
             if try await web.evaluateJavaScript("document.activeElement.id") as? String == "search-source" { break }
         }
         try await check(web, """
-            (()=>{const control=document.getElementById('search-source-control'),select=document.getElementById('search-source'),
+            (()=>{const control=document.getElementById('search-source-control'),button=document.getElementById('search-source'),
                 r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect(),
                 highlight=getComputedStyle(control,'::before');
-                return select===document.activeElement && select.matches(':focus-visible') &&
+                return button.tagName==='BUTTON' && button.getAttribute('aria-haspopup')==='menu' &&
+                    button===document.activeElement && button.matches(':focus-visible') &&
                     Math.abs(r.x+r.width/2-icon.x-icon.width/2)<.01 &&
                     Math.abs(r.y+r.height/2-icon.y-icon.height/2)<.01 &&
                     highlight.left==='0px' && highlight.right==='0px' && highlight.top===highlight.bottom &&
                     highlight.backgroundColor!=='rgba(0, 0, 0, 0)' &&
-                    document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===select;
+                    document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button;
             })()
-            """, "联网方式图标与高亮没有居中，或原生选择器丢失键盘焦点/命中范围")
+            """, "联网方式图标与高亮没有居中，或菜单按钮丢失键盘焦点/命中范围")
         if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             let image = try await web.takeSnapshot(configuration: nil)
             if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
@@ -519,7 +520,17 @@ enum AIChatPageSelfCheck {
                     to: URL(fileURLWithPath: path).appendingPathComponent("search-source-centered.png"))
             }
         }
-        print("PASS: native Tab focuses search picker; icon/highlight centers and native select hit area align")
+        let searchMenu = web.controller!.searchMenu()
+        precondition(searchMenu.items.count == 3)
+        let automaticTitle = searchMenu.items[0].attributedTitle!
+        precondition(automaticTitle.string == "自动\t" + store.ai.automaticSearchTitle(for: web.controller!.owner))
+        precondition(automaticTitle.attribute(.foregroundColor, at: automaticTitle.length - 1, effectiveRange: nil) as? NSColor == .secondaryLabelColor)
+        let paragraph = automaticTitle.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as! NSParagraphStyle
+        precondition(paragraph.tabStops.first?.alignment == .right)
+        let detailFont = automaticTitle.attribute(.font, at: automaticTitle.length - 1, effectiveRange: nil) as! NSFont
+        precondition(detailFont.pointSize == searchMenu.font.pointSize - 1)
+        precondition(automaticTitle.attribute(.baselineOffset, at: automaticTitle.length - 1, effectiveRange: nil) is CGFloat)
+        print("PASS: native Tab focuses search menu; icon/highlight centers, hit area and automatic route subtitle align")
         try await toolbarCursor(fixture: fixture, web: web)
         try await fixture.click("#model-button", web: web)
         try await fixture.click("[data-model-pane='model']", web: web)
@@ -914,9 +925,14 @@ enum AIChatPageSelfCheck {
                 throw PerchError("Image paste \(pasteType.rawValue): handled=\(handled), key=\(fixture.panel.isKeyWindow), responder=\(String(describing: fixture.panel.firstResponder)), files=\(store.ai.draftFiles[owner]?.count ?? 0), types=\(board.types ?? []), DOM=\(state ?? "nil"); \(error)")
             }
         }
-        for _ in 0..<3 {
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            try await Task.sleep(nanoseconds: 150_000_000)
+        for count in 4...6 {
+            try await fixture.click("#composer", web: web)
+            try await waitFor(web, "document.activeElement.id==='composer' && document.hasFocus()")
+            guard NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) else {
+                throw PerchError("Image paste \(count) did not reach the responder")
+            }
+            if count <= 5 { try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == count } }
+            else { try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')") }
         }
         guard store.ai.draftFiles[owner]?.count == 5 else { throw PerchError("Image paste must enforce five-file limit") }
         try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")

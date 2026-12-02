@@ -579,7 +579,14 @@ final class AIController: ObservableObject {
     }
     func searchRoute(for tab: UUID) -> AISearchChoice {
         guard searchEnabled(for: tab) else { return .off }
-        return resolvedSearch(searchChoice(for: tab), configuration: provider(for: tab), search: searchConfiguration)
+        return resolvedSearch(searchChoice(for: tab), configuration: provider(for: tab).resolved(for: model(for: tab)), search: searchConfiguration)
+    }
+    func automaticSearchTitle(for tab: UUID) -> String {
+        switch resolvedSearch(.automatic, configuration: provider(for: tab).resolved(for: model(for: tab)), search: searchConfiguration) {
+        case .native: return "模型原生搜索"
+        case .deepSeek: return searchConfiguration?.name ?? "独立搜索"
+        default: return "暂无可用方式"
+        }
     }
     private func resolvedSearch(_ choice: AISearchChoice, configuration: AIConfiguration, search: AISearchConfiguration?) -> AISearchChoice {
         guard configuration.agent == nil else { return .off }
@@ -651,6 +658,7 @@ final class AIController: ObservableObject {
     }
     func newProviderConfiguration(_ supplier: AIProvider) -> AIConfiguration {
         var value = AIConfiguration(provider: supplier, baseURL: supplier.baseURL, model: supplier.model)
+        value.automaticProtocol = true; value.automaticSearch = true
         value.name = "\(supplier.rawValue) \(providers.filter { $0.provider == supplier }.count + 1)"
         return value
     }
@@ -839,6 +847,7 @@ final class AIController: ObservableObject {
     }
     @discardableResult
     func save(_ value: AIConfiguration, key: String = "", removeKey: Bool = false) -> Bool {
+        var value = value
         guard !damaged else { return false }
         guard let account = value.account, !value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             settingsError = "请填写显示名称和有效的 API 地址。"
@@ -853,6 +862,11 @@ final class AIController: ObservableObject {
             settingsError = "AI Key 不能包含换行，Key 或 API 地址过长。"; return false
         }
         do {
+            let credential = key.isEmpty ? (removeKey ? nil : try keys.read(account)) : key
+            value.capabilities = value.capabilities.filter {
+                $0.value.connection == value.capabilityConnection &&
+                    credential.map(AIModelCapability.credentialID) == $0.value.credential && value.models.contains($0.key)
+            }
             if !key.isEmpty || removeKey { try keys.write(key.isEmpty ? nil : key, account: account) }
             if let index = providers.firstIndex(where: { $0.id == value.id }) { providers[index] = value }
             else { providers.append(value) }
@@ -870,6 +884,9 @@ final class AIController: ObservableObject {
         guard let account = configuration.account else { return }
         do {
             try keys.write(nil, account: account)
+            configuration.capabilities = [:]
+            if let index = providers.firstIndex(where: { $0.id == configuration.id }) { providers[index].capabilities = [:] }
+            try persist()
             for tab in Array(tasks.keys) { stop(tab) }
             refreshKey(); settingsError = nil
         } catch { settingsError = error.localizedDescription }
@@ -934,6 +951,10 @@ final class AIController: ObservableObject {
         }
         var queuedConfiguration = providers.first(where: { $0.id == queued.configuration.id }) ?? queued.configuration
         queuedConfiguration.nativeSearch = queued.configuration.nativeSearch
+        queuedConfiguration.automaticSearch = queued.configuration.automaticSearch
+        queuedConfiguration.automaticProtocol = queued.configuration.automaticProtocol
+        queuedConfiguration.apiProtocol = queued.configuration.apiProtocol
+        queuedConfiguration.capabilities = queued.configuration.capabilities
         queuedMessages[tab]?.removeFirst()
         if !send(queued.question, tab: tab, browser: nil, usePage: false, attachments: queued.attachments,
                  pages: queued.pages.map(\.0), availablePageProvider: queued.availablePages, origin: queued.origin,
@@ -1109,13 +1130,19 @@ final class AIController: ObservableObject {
         // Sessions and unsent drafts outlive their views; only live page references depend on tabs.
         draftReferences = draftReferences.mapValues { $0.filter { ids.contains($0) } }
     }
-    func models(for value: AIConfiguration, key supplied: String, updateCapabilities: Bool = true) async throws -> [String] {
-        guard let url = value.modelsURL, let account = value.account else { throw PerchError("请先填写有效的 API 地址。") }
+    func credential(for value: AIConfiguration, supplied: String) throws -> String {
+        guard let account = value.account else { throw PerchError("请先填写有效的 API 地址。") }
         let key = supplied.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let credential = key.isEmpty ? try keys.read(account) : key, !credential.isEmpty,
               credential.utf8.count <= 16384, !credential.contains("\n"), !credential.contains("\r") else {
             throw PerchError("请先输入或导入此接口的 Key。")
         }
+        return credential
+    }
+    func models(for value: AIConfiguration, key supplied: String, updateCapabilities: Bool = true,
+                receiveCapabilities: (([String: AIReasoningOptions]) -> Void)? = nil) async throws -> [String] {
+        guard let url = value.modelsURL else { throw PerchError("请先填写有效的 API 地址。") }
+        let credential = try credential(for: value, supplied: supplied)
         func fetch(_ url: URL) async throws -> [[String: Any]] {
             var request = URLRequest(url: url)
             request.timeoutInterval = 30
@@ -1146,6 +1173,7 @@ final class AIController: ObservableObject {
             if let id = item["id"] as? String, models.contains(id), let found = AIReasoningOptions.discover(item) { options[id] = found }
         }
         try Task.checkCancellation()
+        receiveCapabilities?(options)
         if updateCapabilities, let index = providers.firstIndex(where: { $0.id == value.id && $0.baseURL == value.baseURL && $0.apiProtocol == value.apiProtocol }) {
             providers[index].reasoningOptions = options
             if configuration.id == value.id { configuration.reasoningOptions = options }
@@ -1160,8 +1188,6 @@ final class AIController: ObservableObject {
         let model = modelOverride ?? model(for: tab)
         let effort = reasoningOverride ?? reasoningEffort(for: tab)
         let search = fromQueue ? searchConfigurationOverride : searchConfiguration
-        let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
-        if route == .native { configuration.apiProtocol = configuration.nativeSearch.effectiveProtocol(configuration.apiProtocol) }
         guard sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab), !damaged,
               providers.contains(where: { $0.id == configuration.id }),
               configuration.agent != nil || configuration.models.contains(model) else { return false }
@@ -1181,10 +1207,15 @@ final class AIController: ObservableObject {
                 key = saved
             }
         } catch { settingsError = error.localizedDescription; return false }
+        configuration.capabilities = configuration.capabilities.filter { $0.value.credential == AIModelCapability.credentialID(key) }
+        let originalConfiguration = configuration
+        configuration = originalConfiguration.resolved(for: model)
+        let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
+        if route == .native { configuration = originalConfiguration.resolved(for: model, searching: true) }
         let searchKey: String?
         do {
             if route == .native && configuration.nativeSearch.definition(protocol: configuration.apiProtocol) == nil {
-                throw PerchError("当前模型供应商未配置原生搜索，请切换联网方式。")
+                throw PerchError("当前模型的联网能力尚未验证，请在模型设置中检测，或选择独立搜索。")
             }
             if route == .deepSeek {
                 guard let search, search.endpoint != nil, let saved = try keys.read(search.account) else {
@@ -1209,7 +1240,7 @@ final class AIController: ObservableObject {
             if usePage && browser == nil { return false }
             queuedMessages[tab, default: []].append(QueuedMessage(sessionID: sessionID, question: question, quote: quote, attachments: attachments,
                 pages: referenced.map { ($0, $0.webView.url) }, availablePages: availablePageProvider ?? { availablePages },
-                origin: origin, sidebarURL: sidebarURL, configuration: configuration, model: model,
+                origin: origin, sidebarURL: sidebarURL, configuration: originalConfiguration, model: model,
                 reasoningEffort: effort,
                 searchChoice: route, searchConfiguration: search))
             if tasks[tab] == nil && !pausedQueues.contains(tab) { sendNextQueuedMessage(tab) }

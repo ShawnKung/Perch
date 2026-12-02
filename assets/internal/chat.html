@@ -120,7 +120,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #search-source-control::before{content:"";position:absolute;inset:3px 0;border-radius:5px;z-index:-1;pointer-events:none}
 #search-source-control:has(:focus-visible){color:var(--perch-accent)}
 #search-source-control:has(:focus-visible)::before{background:var(--perch-sidebar)}
-#search-source{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;font-size:11px}
+#search-source{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent}
 #toolbar,#toolbar *{cursor:default}
 #archive,#editing{margin-bottom:8px}#queue{max-width:632px;padding:0 6px;margin-bottom:8px}.queue-list{max-height:84px;overflow:auto}.queue-item{display:flex;gap:6px;padding:3px 8px;border-radius:7px;background:var(--perch-mint);margin:4px 0;font-size:calc(1em * 10 / 13)}
 #mentions{border:1px solid var(--perch-line);border-radius:12px;background:white;padding:6px;margin-bottom:8px}#mention-list{max-height:184px;overflow:auto}
@@ -159,7 +159,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 <div id="composer-box"><div id="draft-items"></div>
 <textarea id="composer" aria-label="向 AI 提问，输入 @ 引用标签页" placeholder="输入问题，@ 引用标签页"></textarea>
 <div id="toolbar"><button id="attach" class="icon-button" aria-label="添加附件" title="添加文本、代码、PDF 或图片"></button>
-<button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><select id="search-source" aria-label="选择联网方式"></select></span>
+<button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><button id="search-source" aria-label="选择联网方式" aria-haspopup="menu"></button></span>
 <button id="model-button" class="truncate" aria-label="选择模型"></button>
 <button id="stop" aria-label="停止生成" title="停止生成" hidden></button><button id="send" aria-label="发送"></button></div>
 </div>

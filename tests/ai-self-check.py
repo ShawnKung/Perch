@@ -79,11 +79,12 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            catalog = {"models": [{"slug": "fixture", "supported_reasoning_levels": [
-                {"effort": "low"}, {"effort": "high"}, {"effort": "high"}, {"effort": "invalid"}
-            ], "default_reasoning_level": "high"}]} if "client_version=" in self.path else {
-                "data": [{"id": "fixture", "metadata": {"default_reasoning_level": "high"}},
-                         {"id": "alternate"}]}
+            assert self.path == "/reasoning/models", "Model discovery must use the standard catalog endpoint"
+            catalog = {"data": [
+                {"id": "fixture", "reasoning": {"supported_efforts": ["low", "high", "high", "invalid!"],
+                                               "default_effort": "high"}},
+                {"id": "alternate"}
+            ]}
             self.wfile.write(json.dumps(catalog).encode())
             return
         if self.path != "/v1/models":
@@ -129,7 +130,6 @@ class Provider(BaseHTTPRequestHandler):
             else:
                 assert self.headers["Authorization"] == "Bearer synthetic-key"
             assert b"synthetic-key" not in body
-            assert payload["model"] == "fixture"
             if responses:
                 assert payload["instructions"] and payload["store"] is False
                 payload["messages"] = payload["input"]
@@ -143,6 +143,7 @@ class Provider(BaseHTTPRequestHandler):
                 available = json.loads(system_text.split("<available_pages>\n", 1)[1].split("\n</available_pages>", 1)[0])
             last = payload["messages"][-1]
             content = last.get("content", last.get("output", ""))
+            assert payload["model"] == ("alternate" if content == "Effort unsupported fixture" else "fixture")
             tool_result = (
                 last.get("type") == "function_call_output" or last.get("role") == "tool" or
                 isinstance(content, list) and any(p.get("type") == "tool_result" for p in content)
@@ -164,7 +165,7 @@ class Provider(BaseHTTPRequestHandler):
                     del payload["tools"]
             if payload.get("stream") and isinstance(content, str) and content.startswith("Effort "):
                 effort = content.split()[1]
-                if effort == "automatic":
+                if effort == "unsupported":
                     assert "reasoning_effort" not in payload and "reasoning" not in payload and "output_config" not in payload
                 elif anthropic:
                     assert payload["output_config"]["effort"] == effort

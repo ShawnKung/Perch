@@ -42,7 +42,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   "$ROOT/src/AI/AIChat.swift" "$ROOT/src/AI/AIConfiguration.swift" "$ROOT/src/AI/AIConversation.swift" "$ROOT/src/AI/AILocalFileLink.swift" \
   "$ROOT/src/AI/AIModelProtocol.swift" "$ROOT/src/AI/AIModelRuntime.swift" "$ROOT/src/AI/AIBrowserContext.swift" \
   "$ROOT/src/AI/ACPTypes.swift" "$ROOT/src/AI/ACPConnection.swift" "$ROOT/src/AI/ACPRuntime.swift" "$ROOT/src/AI/ACPBrowserServer.swift" \
-  "$ROOT/src/AI/AISearch.swift" "$ROOT/src/AI/AIGeneratedFile.swift" \
+  "$ROOT/src/AI/AISearch.swift" "$ROOT/src/AI/AICapability.swift" "$ROOT/src/AI/AIGeneratedFile.swift" \
   "$ROOT/src/AI/AIFilePreview.swift" "$ROOT/src/AI/AIInteraction.swift" "$ROOT/src/AI/AITable.swift" \
   "$ROOT/src/AI/AIAttachment.swift" "$ROOT/src/AI/AIMarkdown.swift" "$ROOT/src/AI/AIDiagram.swift" \
   "$ROOT/src/AI/AIHistory.swift" "$ROOT/src/AI/AIChatPage.swift" "$ROOT/src/AI/AIViews.swift" \

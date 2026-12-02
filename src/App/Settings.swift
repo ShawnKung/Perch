@@ -41,6 +41,14 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     var discoveredModels: [String] = []
     var discoveryID = ""
     var modelTask: Task<Void, Never>?
+    var capabilityTask: Task<Void, Never>?
+    var capabilityRequest = ""
+    var capabilityModel = ""
+    var capabilityNote = ""
+    var capabilityVerified = false
+    var detectedConfiguration: AIConfiguration?
+    var discoveredConfiguration: AIConfiguration?
+    var discoveredCredential = ""
     var providerDraft: AIConfiguration?
     var searchDraft: AISearchConfiguration?
     var passwordLoaded = false
@@ -82,6 +90,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     func stop() {
         deactivate()
         modelTask?.cancel(); modelTask = nil
+        capabilityTask?.cancel(); capabilityTask = nil
+        detectedConfiguration = nil; capabilityRequest = ""; capabilityNote = ""
+        discoveredConfiguration = nil
         discoveredModels = []; discoveryID = ""
         providerDraft = nil; searchDraft = nil
         subscriptions.removeAll(); errors.removeAll(); passwordLoaded = false; activeURL = nil
