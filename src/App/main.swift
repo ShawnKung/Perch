@@ -1150,6 +1150,7 @@ final class Store: ObservableObject {
         }
         if aiVisible { referenceCurrentPage() }
         if !isChatPage && browser == nil { openChat(owner: owner) }
+        ai.composerFocusRequests[owner] = UUID()
     }
     func openSidebarConversation(_ conversation: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == selected }), !isChatPage else { return }

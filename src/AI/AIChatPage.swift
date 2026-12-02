@@ -164,6 +164,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ["id": AISearchChoice.deepSeek.rawValue, "title": ai.searchConfiguration.map { "独立搜索 · \($0.name)" } ?? "独立搜索（未配置）", "enabled": ai.searchHasKey]
         ]
         if let request = ai.composerFocusRequests[owner] {
+            if focusRequest != request { web.window?.makeFirstResponder(web) }
             focusRequest = request
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.ai.composerFocusRequests[self.owner] == request else { return }
@@ -234,7 +235,6 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         guard let store else { return }
         cancelFiles(); fileError = nil
         store.newChat(group: group)
-        ai.composerFocusRequests[store.chatOwner] = UUID()
     }
     func exportMarkdown() {
         guard store != nil else { return }
