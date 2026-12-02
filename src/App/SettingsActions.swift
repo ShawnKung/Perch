@@ -29,24 +29,38 @@ extension SettingsPageBridge {
     }
 
     func aiState(_ ai: AIController) -> [String: Any] {
-        let search = ai.searchConfiguration ?? AISearchConfiguration()
+        func provider(_ value: AIConfiguration) -> [String: Any] {
+            var summaries: [String: String] = [:]
+            for model in value.models { summaries[model] = value.capability(for: model)?.summary }
+            return ["id": value.id.uuidString, "name": value.name, "providerID": value.providerID, "baseURL": value.baseURL,
+             "protocol": value.apiProtocol.rawValue, "models": value.models, "search": value.nativeSearch.rawValue,
+             "automaticProtocol": value.automaticProtocol, "automaticSearch": value.automaticSearch,
+             "capabilities": summaries,
+             "hasKey": ai.keyedProviders.contains(value.id),
+             "agent": value.agent.map { ["executable": $0.executable, "arguments": $0.arguments,
+                 "directory": $0.directory, "enabled": $0.enabled] as [String: Any] } as Any? ?? NSNull(),
+             "configured": value.agent?.enabled ?? (ai.keyedProviders.contains(value.id) && value.endpoint != nil && !value.models.isEmpty)]
+        }
+        func search(_ value: AISearchConfiguration) -> [String: Any] {
+            ["id": value.id.uuidString, "name": value.name, "baseURL": value.baseURL,
+             "hasKey": ai.keyedSearchProviders.contains(value.id),
+             "configured": value.endpoint != nil && ai.keyedSearchProviders.contains(value.id),
+             "current": value.id == ai.searchConfiguration?.id]
+        }
         return [
-            "providers": ai.providers.map {
-                ["id": $0.id.uuidString, "name": $0.name, "providerID": $0.providerID, "baseURL": $0.baseURL,
-                 "protocol": $0.apiProtocol.rawValue, "models": $0.models, "search": $0.nativeSearch.rawValue,
-                 "hasKey": ai.keyedProviders.contains($0.id),
-                 "agent": $0.agent.map { ["executable": $0.executable, "arguments": $0.arguments,
-                     "directory": $0.directory, "enabled": $0.enabled] as [String: Any] } as Any? ?? NSNull(),
-                 "configured": $0.agent?.enabled ?? (ai.keyedProviders.contains($0.id) && $0.endpoint != nil && !$0.models.isEmpty)] as [String: Any]
-            },
+            "providers": ai.providers.map(provider),
+            "draftProvider": providerDraft.map(provider) as Any? ?? NSNull(),
+            "draftSearch": searchDraft.map(search) as Any? ?? NSNull(),
             "types": AIProvider.allCases.map(\.rawValue), "protocols": AIProtocol.allCases.map(\.rawValue),
             "searchCompatibility": Dictionary(uniqueKeysWithValues: AIProtocol.allCases.map { api in
                 (api.rawValue, AINativeSearch.allCases.filter { $0.definition(protocol: api) != nil }.map(\.rawValue))
             }),
             "searchModes": AINativeSearch.allCases.map { ["id": $0.rawValue, "title": $0.title] },
-            "searchName": search.name, "searchURL": search.baseURL, "searchConfigured": ai.searchConfiguration != nil,
-            "searchHasKey": ai.searchHasKey, "needsReset": ai.needsReset,
+            "searchProviders": ai.searchProviders.map(search), "needsReset": ai.needsReset,
             "models": discoveredModels, "discoveryID": discoveryID, "discovering": modelTask != nil,
+            "capabilityRequest": capabilityRequest, "capabilityModel": capabilityModel,
+            "checkingCapability": capabilityTask != nil, "capabilityNote": capabilityNote,
+            "capabilityVerified": capabilityVerified,
             "directory": ai.conversationDirectory?.path ?? ""
         ]
     }
@@ -59,9 +73,21 @@ extension SettingsPageBridge {
             throw PerchError("密钥过长或包含换行。")
         }
         switch action {
-        case "addAgent": ai.addAgent()
+        case "addAgent":
+            guard !ai.needsReset else { throw PerchError(ai.settingsError ?? "AI 配置无法读取。") }
+            providerDraft = ai.newAgentConfiguration(); searchDraft = nil
+        case "cancelEdit":
+            capabilityTask?.cancel(); capabilityTask = nil
+            detectedConfiguration = nil; capabilityRequest = ""; capabilityNote = ""
+            discoveredConfiguration = nil
+            if providerDraft?.id == id { providerDraft = nil }
+            if searchDraft?.id == id { searchDraft = nil }
+            if discoveryID == id?.uuidString {
+                modelTask?.cancel(); modelTask = nil; discoveredModels = []; discoveryID = ""
+            }
         case "saveAgent":
-            guard let id, var config = ai.providers.first(where: { $0.id == id && $0.agent != nil }),
+            guard let id, var config = ai.providers.first(where: { $0.id == id }) ?? providerDraft.flatMap({ $0.id == id ? $0 : nil }),
+                  config.agent != nil,
                   let name = body["name"] as? String, name.count <= 256,
                   let executable = body["executable"] as? String, let directory = body["directory"] as? String,
                   let raw = body["arguments"] as? String, raw.utf8.count <= 32768,
@@ -70,14 +96,22 @@ extension SettingsPageBridge {
             config.name = name
             config.agent = ACPConfiguration(executable: executable, arguments: arguments, directory: directory, enabled: enabled)
             guard ai.saveAgent(config) else { throw PerchError(ai.settingsError ?? "无法保存 Agent。") }
+            if providerDraft?.id == id { providerDraft = nil }
         case "addProvider":
-            if let raw = body["kind"] as? String, let type = AIProvider(rawValue: raw), !ai.needsReset { ai.addProvider(type) }
+            guard let raw = body["kind"] as? String, let type = AIProvider(rawValue: raw), !ai.needsReset else {
+                throw PerchError("无法创建供应商草稿。")
+            }
+            providerDraft = ai.newProviderConfiguration(type); searchDraft = nil
         case "deleteProvider", "removeKey":
             guard let id, ai.providers.contains(where: { $0.id == id }) else { return }
             if action == "deleteProvider" { ai.deleteProvider(id) }
             else { ai.select(id); ai.removeKey() }
-        case "saveProvider", "models":
-            guard let id, var config = ai.providers.first(where: { $0.id == id && $0.agent == nil }),
+        case "cancelCapability":
+            capabilityTask?.cancel(); capabilityTask = nil
+            capabilityRequest = ""; capabilityNote = ""
+        case "saveProvider", "models", "detectCapability":
+            guard let id, var config = ai.providers.first(where: { $0.id == id }) ?? providerDraft.flatMap({ $0.id == id ? $0 : nil }),
+                  config.agent == nil,
                   let name = body["name"] as? String, name.count <= 256,
                   let providerID = body["providerID"] as? String, providerID.count <= 64,
                   let url = body["baseURL"] as? String, url.count <= 4096,
@@ -87,18 +121,66 @@ extension SettingsPageBridge {
                   models.allSatisfy({ !$0.isEmpty && $0.count <= 512 }) else { throw PerchError("请检查供应商字段和模型名称的长度。") }
             config.name = name; config.providerID = providerID; config.baseURL = url
             config.apiProtocol = apiProtocol
+            config.automaticProtocol = body["automaticProtocol"] as? Bool ?? config.automaticProtocol
+            config.automaticSearch = body["automaticSearch"] as? Bool ?? config.automaticSearch
             config.nativeSearch = search.definition(protocol: apiProtocol) == nil ? .none : search
             var seen = Set<String>()
             config.models = models.filter { seen.insert($0).inserted }
             if !config.models.contains(config.model) { config.model = config.models.first ?? "" }
+            if let detected = detectedConfiguration, detected.id == id,
+               detected.capabilityConnection == config.capabilityConnection {
+                config.capabilities.merge(detected.capabilities) { _, new in new }
+            }
+            if let discovered = discoveredConfiguration, discovered.capabilityConnection == config.capabilityConnection,
+               body["removeKey"] as? Bool != true || !key.isEmpty,
+               let credential = try? ai.credential(for: config, supplied: key),
+               discoveredCredential == AIModelCapability.credentialID(credential) {
+                config.reasoningOptions = discovered.reasoningOptions
+            } else if let previous = ai.providers.first(where: { $0.id == id }),
+                      previous.capabilityConnection != config.capabilityConnection || !key.isEmpty || body["removeKey"] as? Bool == true {
+                config.reasoningOptions = [:]
+            }
             if action == "saveProvider" {
-                guard ai.save(config, key: key) else { throw PerchError(ai.settingsError ?? "无法保存模型供应商。") }
+                guard ai.save(config, key: key, removeKey: body["removeKey"] as? Bool == true) else { throw PerchError(ai.settingsError ?? "无法保存模型供应商。") }
+                if providerDraft?.id == id { providerDraft = nil }
+            } else if action == "detectCapability" {
+                guard let model = body["model"] as? String, config.models.contains(model),
+                      let request = body["probeRequest"] as? String, request.count <= 64,
+                      body["removeKey"] as? Bool != true || !key.isEmpty else {
+                    throw PerchError("请选择一个模型并提供密钥后检测。")
+                }
+                let credential = try ai.credential(for: config, supplied: key)
+                capabilityTask?.cancel()
+                capabilityRequest = request; capabilityModel = model; capabilityNote = ""
+                capabilityVerified = false
+                capabilityTask = Task { @MainActor [weak self] in
+                    do {
+                        let result = try await AICapabilityProbe.detect(config, model: model, key: credential)
+                        guard !Task.isCancelled, self?.capabilityRequest == request else { return }
+                        var detected = config
+                        detected.capabilities[model] = result
+                        self?.detectedConfiguration = detected
+                        self?.capabilityNote = result.summary
+                        self?.capabilityVerified = true
+                    } catch {
+                        guard !Task.isCancelled, self?.capabilityRequest == request else { return }
+                        self?.capabilityNote = "未完成检测：" + error.localizedDescription
+                    }
+                    self?.capabilityTask = nil; self?.update()
+                }
             } else {
+                guard body["removeKey"] as? Bool != true || !key.isEmpty else { throw PerchError("请先输入密钥。") }
+                let credential = try ai.credential(for: config, supplied: key)
                 modelTask?.cancel()
                 discoveredModels = []; discoveryID = id.uuidString
                 modelTask = Task { @MainActor [weak self] in
                     do {
-                        let names = try await ai.models(for: config, key: key)
+                        let names = try await ai.models(for: config, key: credential, updateCapabilities: false) { options in
+                            guard !Task.isCancelled else { return }
+                            var discovered = config; discovered.reasoningOptions = options
+                            self?.discoveredConfiguration = discovered
+                            self?.discoveredCredential = AIModelCapability.credentialID(credential)
+                        }
                         guard !Task.isCancelled else { return }
                         self?.discoveredModels = names
                     } catch {
@@ -108,14 +190,23 @@ extension SettingsPageBridge {
                     self?.modelTask = nil; self?.update()
                 }
             }
+        case "addSearch":
+            guard ai.canRestoreSettings else { throw PerchError(ai.searchSettingsError ?? ai.settingsError ?? "搜索配置无法读取。") }
+            searchDraft = ai.newSearchConfiguration(); providerDraft = nil
+        case "selectSearch":
+            guard let id else { return }
+            ai.selectSearch(id)
         case "saveSearch":
-            guard let name = body["name"] as? String, name.count <= 256,
+            guard let id, var config = ai.searchProviders.first(where: { $0.id == id }) ?? searchDraft.flatMap({ $0.id == id ? $0 : nil }),
+                  let name = body["name"] as? String, name.count <= 256,
                   let url = body["baseURL"] as? String, url.count <= 4096 else { throw PerchError("请检查搜索供应商名称和 API 地址的长度。") }
-            var config = ai.searchConfiguration ?? AISearchConfiguration()
             config.name = name; config.baseURL = url
-            guard ai.saveSearch(config, key: key) else { throw PerchError(ai.searchSettingsError ?? "无法保存搜索供应商。") }
-        case "removeSearchKey": ai.removeSearchKey()
-        case "deleteSearch": ai.deleteSearch()
+            guard ai.saveSearch(config, key: key, removeKey: body["removeKey"] as? Bool == true) else { throw PerchError(ai.searchSettingsError ?? "无法保存搜索供应商。") }
+            if searchDraft?.id == id { searchDraft = nil }
+        case "removeSearchKey", "deleteSearch":
+            guard let id, ai.searchProviders.contains(where: { $0.id == id }) else { return }
+            if action == "removeSearchKey" { ai.removeSearchKey(id) }
+            else { ai.deleteSearch(id) }
         case "reset": if ai.needsReset { ai.resetConfiguration() }
         case "directory":
             guard let directory = ai.conversationDirectory else { return }
@@ -124,7 +215,8 @@ extension SettingsPageBridge {
             guard NSWorkspace.shared.open(directory) else { throw PerchError("无法打开存储文件夹。") }
         default: return
         }
-        if action != "models", let message = action.contains("Search") ? ai.searchSettingsError : ai.settingsError {
+        if !["models", "detectCapability", "cancelCapability", "addAgent", "addProvider", "addSearch", "cancelEdit"].contains(action),
+           let message = action.contains("Search") ? ai.searchSettingsError : ai.settingsError {
             throw PerchError(message)
         }
     }

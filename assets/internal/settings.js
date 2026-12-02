@@ -121,6 +121,13 @@
     const node = make('button', title, 'action'); node.type = 'button'; node.addEventListener('click', action);
     return node;
   }
+  function backButton(title,action) {
+    const button=act(title,action), icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+      path=document.createElementNS(icon.namespaceURI,'path');
+    icon.setAttribute('viewBox','0 0 10 16');icon.setAttribute('aria-hidden','true');
+    path.setAttribute('d','M8 2 2 8l6 6');icon.append(path);
+    button.classList.add('settings-back');button.prepend(icon);return button;
+  }
   let openMenu;
   function menu(title, label, ...items) {
     const node=make('details','','settings-menu'), summary=make('summary',title), actions=make('div','','settings-menu-items');
@@ -187,7 +194,9 @@
     return key;
   }
   window.perchClearSettingsSecrets = () => {
-    document.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
+    document.querySelectorAll('input[type=password]').forEach(input => {
+      if(input.value){input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));}
+    });
   };
   window.addEventListener('blur', window.perchClearSettingsSecrets);
   window.addEventListener('pagehide', window.perchClearSettingsSecrets);
@@ -213,15 +222,26 @@
       text.append(make('strong',name),make('small',description,'desc'));
       node.append(text,group(...actions)); return node;
     }
-    function badge(configured,hasKey=configured) {
-      return make('span',`${hasKey?'●':'○'} ${configured?'已配置':'待配置'}`,'ai-badge');
+    function currentSearchIcon() {
+      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+        circle=document.createElementNS(icon.namespaceURI,'circle'),
+        path=document.createElementNS(icon.namespaceURI,'path'),
+        title=document.createElementNS(icon.namespaceURI,'title');
+      icon.setAttribute('viewBox','0 0 16 16');icon.setAttribute('role','img');
+      icon.setAttribute('aria-label','当前使用');icon.classList.add('ai-current');
+      circle.setAttribute('cx','8');circle.setAttribute('cy','8');circle.setAttribute('r','8');
+      path.setAttribute('d','m4 8 2.5 2.5L12 5');title.textContent='当前使用';
+      icon.append(title,circle,path);return icon;
+    }
+    function editorHeading(title,back) {
+      const heading=make('div','','ai-editor-heading ai-page-heading');
+      heading.append(backButton('返回 AI',back),make('h2',title));return heading;
     }
     const providers=block('模型供应商'), cards=make('div','','ai-providers'), add=make('details','','ai-add');
-    add.append(make('summary','＋ 添加模型供应商'),group(...state.ai.types.map(kind=>act(kind,()=>{
+    add.append(make('summary','＋ 添加模型供应商','ai-add-trigger'),group(...state.ai.types.map(kind=>act(kind,()=>{
       add.open=false;
-      const ids=new Set(state.ai.providers.map(p=>p.id));
       command('addProvider',{kind},()=>{
-        const p=state.ai.providers.find(p=>!ids.has(p.id));
+        const p=state.ai.draftProvider;
         if(p)openEditor(p);
       });
     }))));
@@ -234,28 +254,35 @@
     providers.append(reset);
     bind(()=>{reset.hidden=!state.ai.needsReset; add.hidden=state.ai.needsReset;});
     replaceIfChanged(cards,()=>state.ai.providers.filter(p=>!p.agent),items=>items.map(p=>{
-      const card=panel(p.name,`${p.providerID} · ${p.protocol} · ${p.models.length} 个模型`,badge(p.configured,p.hasKey),
+      const card=panel(p.name,`${p.automaticProtocol?'自动适配':p.protocol} · ${p.models.length} 个模型`,
         act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});}));
       card.dataset.provider=p.id;
       return card;
     }));
     const agents=block('外部 Agent'), agentCards=make('div','','ai-providers');
     const addAgent=act('＋ 添加 ACP Agent',()=>{
-      const ids=new Set(state.ai.providers.map(p=>p.id));
-      command('addAgent',{},()=>{const p=state.ai.providers.find(p=>!ids.has(p.id));if(p)openAgentEditor(p);});
+      command('addAgent',{},()=>{const p=state.ai.draftProvider;if(p)openAgentEditor(p);});
     });
-    addAgent.classList.add('ai-add-agent');
+    addAgent.classList.add('ai-add-agent','ai-add-trigger');
     agents.append(agentCards,addAgent);
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
-      panel(p.name,p.agent.executable||'尚未配置程序',badge(p.configured),
+      panel(p.name,p.agent.executable||'尚未配置程序',
         act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});}))));
-    const searchBlock=block('联网搜索供应商'), searchCard=make('div');
-    searchBlock.append(searchCard);
-    replaceIfChanged(searchCard,()=>[state.ai.searchName,state.ai.searchHasKey,state.ai.searchConfigured],([name,hasKey,configured])=>[
-      panel(name,'独立搜索 API，可用于已支持工具调用的模型。',badge(hasKey),
-        act(configured?'编辑':'添加',()=>openEditor()),
-        ...(configured?[act('删除',()=>{if(confirm('删除搜索供应商？'))send('deleteSearch');})]:[]))
-    ]);
+    const searchBlock=block('联网搜索供应商'), searchCards=make('div','','ai-providers');
+    const addSearch=act('＋ 添加联网搜索供应商',()=>{
+      command('addSearch',{},()=>{const p=state.ai.draftSearch;if(p)openEditor(p,true);});
+    });
+    addSearch.dataset.action='add-search';
+    addSearch.classList.add('ai-add-agent','ai-add-trigger');
+    searchBlock.append(searchCards,addSearch);
+    replaceIfChanged(searchCards,()=>state.ai.searchProviders,items=>items.map(p=>{
+      const card=panel(p.name,p.baseURL,
+        ...(p.current?[currentSearchIcon()]:[]),
+        ...(!p.current?[act('使用',()=>send('selectSearch',{id:p.id}))]:[]),
+        act('编辑',()=>openEditor(p,true)),
+        act('删除',()=>{if(confirm('删除此搜索供应商？'))send('deleteSearch',{id:p.id});}));
+      card.dataset.searchProvider=p.id;return card;
+    }));
     if(state.ai.directory) block('对话存储').append(panel('存储位置',state.ai.directory,button('在 Finder 中打开','directory')));
     const sender=select('aiSendWithCommand',[['false','回车'],['true','Command + 回车']]);
     sender.setAttribute('aria-label','发送消息按键');
@@ -267,78 +294,113 @@
 
     function openAgentEditor(p) {
       if(pending)return;
+      const isNew=!state.ai.providers.some(v=>v.id===p.id);
       const name=field('text',p.name), executable=field('text',p.agent.executable),
         directory=field('text',p.agent.directory), args=field('text',JSON.stringify(p.agent.arguments)),
         enabled=field('checkbox',p.agent.enabled), note=make('small','','desc');
       executable.placeholder='/absolute/path/to/acp-agent';directory.placeholder='/absolute/path/to/workspace';
       args.placeholder='["--flag","value"]';
-      const grid=make('div','','ai-grid'), heading=make('div','','ai-editor-heading');
+      const grid=make('div','','ai-grid');
       const main=$('content').parentElement, top=main.scrollTop;
       const close=()=>{
+        if(pending)return;
+        send('cancelEdit',{id:p.id});
         refreshEditor=null;editor.replaceChildren();editor.hidden=true;overview.hidden=false;
         $('title').hidden=false;$('search').disabled=false;filter();main.scrollTop=top;
       };
       const save=done=>command('saveAgent',{id:p.id,name:name.value,executable:executable.value,
         directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
-      heading.append(act('‹ AI',()=>save(close)),make('h2','编辑外部 Agent'));
+      const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
         labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
-      const footer=group(act('保存',()=>save()),act('打开聊天',()=>save(()=>send('chat'))),note);
+      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
+      const footer=group(confirm,
+        ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);
       footer.classList.add('ai-save-actions');note.setAttribute('role','status');
       editor.replaceChildren(heading,grid,footer);
       overview.hidden=true;editor.hidden=false;$('title').hidden=true;$('search').disabled=true;
       filter();main.scrollTop=0;name.focus();
     }
-    function openEditor(p) {
+    function openEditor(p,searching=false) {
       if(pending)return;
-      const searching=!p, ai=state.ai;
-      const name=field('text',p?.name??ai.searchName), url=field('text',p?.baseURL??ai.searchURL),
-        key=credentialField(p?.hasKey??ai.searchHasKey), grid=make('div','','ai-grid');
-      const providerID=field('text',p?.providerID), api=picker(ai.protocols.map(v=>[v,v]),p?.protocol),
-        search=picker([]), enabled=field('checkbox',Boolean(p&&p.search!=='none'));
+      const ai=state.ai;
+      const isNew=!(searching?ai.searchProviders:ai.providers).some(v=>v.id===p.id);
+      let removeKey=false;
+      const name=field('text',p.name), url=field('text',p.baseURL),
+        key=credentialField(p.hasKey), grid=make('div','','ai-grid');
+      const providerID=field('text',p?.providerID),
+        api=picker([['automatic','自动检测'],...ai.protocols.map(v=>[v,v])],p.automaticProtocol?'automatic':p.protocol),
+        search=picker([]);
       const models=new Set(p?.models??[]), manual=field('text'), catalog=make('div','','model-catalog'),
-        count=make('small','','desc'), note=make('small','','desc');
+        note=make('small','','desc');
       name.placeholder=searching?'搜索供应商名称':'模型供应商名称';
       providerID.placeholder='my-provider'; url.placeholder=searching?'https://api.deepseek.com/v1':'https://example.com/v1';
       manual.placeholder='手动输入模型名称'; manual.setAttribute('aria-label','手动输入模型名称');
-      const payload=()=>searching?{name:name.value,baseURL:url.value,key:key.value}:{
-        id:p.id,name:name.value,providerID:providerID.value,baseURL:url.value,protocol:api.value,
-        search:enabled.checked?search.value:'none',key:key.value,models:[...models]
+      const payload=()=>searching?{id:p.id,name:name.value,baseURL:url.value,key:key.value,removeKey}:{
+        id:p.id,name:name.value,providerID:providerID.value,baseURL:url.value,
+        protocol:api.value==='automatic'?p.protocol:api.value,automaticProtocol:api.value==='automatic',
+        automaticSearch:search.value==='automatic',search:search.value==='automatic'?'none':search.value,
+        key:key.value,models:[...models],removeKey
       };
-      let baseline=JSON.stringify(payload());
       const main=$('content').parentElement, overviewScroll=main.scrollTop;
       const close=()=>{
+        if(pending)return;
+        send('cancelEdit',{id:p.id});
         refreshEditor=null; editor.replaceChildren(); editor.hidden=true; overview.hidden=false;
         overview.animate([{opacity:.75},{opacity:1}],{duration:motion(160)});
         $('title').hidden=false; $('search').disabled=false; filter(); main.scrollTop=overviewScroll;
-        const target=p?cards.querySelector(`[data-provider="${p.id}"] button`):searchCard.querySelector('button');
-        target?.focus({preventScroll:true});
+        const target=searching?searchCards.querySelector(`[data-search-provider="${p.id}"] button`):
+          cards.querySelector(`[data-provider="${p.id}"] button`);
+        (target??(searching?addSearch:add.firstChild))?.focus({preventScroll:true});
       };
-      const save=(done,force=false)=>{
+      const save=done=>{
         const data=payload();
-        if(!force&&JSON.stringify(data)===baseline){done?.();return;}
         command(searching?'saveSearch':'saveProvider',data,()=>{
-          const saved=searching?state.ai.searchHasKey:state.ai.providers.find(v=>v.id===p.id)?.hasKey;
+          const saved=(searching?state.ai.searchProviders:state.ai.providers).find(v=>v.id===p.id)?.hasKey;
           if(key.value===data.key)key.value='';
           key.placeholder=credentialField(saved).placeholder;
-          baseline=JSON.stringify({...data,key:''}); note.textContent='已保存';
-          if(JSON.stringify(payload())===baseline)done?.();
+          removeKey=false;note.textContent='已保存';done?.();
         });
       };
-      const heading=make('div','','ai-editor-heading');
-      heading.append(act(searching?'‹ AI':'‹ 模型供应商',()=>save(close)),
-        make('h2',searching?'编辑联网搜索供应商':'编辑模型供应商'));
+      const heading=editorHeading(`${isNew?'添加':'编辑'}${searching?'联网搜索供应商':'模型供应商'}`,close);
       if(searching) grid.append(labeled('搜索服务',make('span','DeepSeek Search')));
-      else grid.append(labeled('Provider ID',providerID));
-      grid.append(labeled('显示名称',name),labeled('API 地址',url));
-      if(!searching)grid.append(labeled('API 协议',api));
+      if(searching)grid.append(labeled('显示名称',name));
+      grid.append(labeled('API 地址',url));
       grid.append(labeled('API 密钥',key));
       const remove=act('移除密钥',()=>{
-        if(confirm('移除此密钥？'))command(searching?'removeSearchKey':'removeKey',{id:p?.id??''},()=>{key.value='';});
+        removeKey=true;key.value='';key.placeholder='点确定后移除已保存密钥';
+        note.textContent='密钥将在确定后移除';remove.hidden=true;
+        invalidateCapability();
       });
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
-      const endpoint=()=>JSON.stringify([api.value,url.value]);
+      let requestID='', checking=false, results={...(p.capabilities??{})}, completedRequest='';
+      const probeModel=picker([]), probeNote=make('small','','desc');
+      probeNote.setAttribute('role','status');
+      const detect=act('检测连接与联网',()=>{
+        if(pending)return;
+        if(checking){send('cancelCapability');requestID='';checking=false;updateProbe();return;}
+        if(!probeModel.value)return;
+        requestID=`${Date.now()}-${Math.random()}`;checking=true;
+        probeNote.textContent='正在检测连接与联网…';
+        command('detectCapability',{...payload(),model:probeModel.value,probeRequest:requestID},()=>{});
+        updateProbe();
+      });
+      const endpoint=()=>JSON.stringify([api.value,url.value,key.value,removeKey]);
+      function updateProbe() {
+        const selected=probeModel.value;
+        probeModel.replaceChildren(...[...models].map(n=>option(n,n)));
+        if(models.has(selected))probeModel.value=selected;
+        probeModel.disabled=checking||!models.size;
+        detect.disabled=!models.size&&!checking;
+        detect.textContent=checking?'取消检测':'检测连接与联网';
+        if(!checking)probeNote.textContent=results[probeModel.value]??'联网未验证';
+      }
+      function invalidateCapability() {
+        if(searching)return;
+        send('cancelCapability');requestID='';checking=false;results={};updateProbe();
+      }
+      probeModel.addEventListener('change',updateProbe);
       function renderModels() {
         const names=[...new Set([...discovered,...models])].sort();
         catalog.hidden=!names.length;
@@ -348,57 +410,93 @@
           label.title=n; label.append(box,make('span',n));
           box.addEventListener('change',()=>{
             if(box.checked)models.add(n);else models.delete(n);
-            updateCount();
+            updateProbe();
           });
           choices.append(label);
         }
         const toolbar=make('div','','ai-editor-heading');
         toolbar.append(make('strong','模型目录'),group(act('全选',()=>{names.forEach(n=>models.add(n));renderModels();}),
           act('清空',()=>{models.clear();renderModels();})));
-        catalog.replaceChildren(toolbar,choices);updateCount();
+        catalog.replaceChildren(toolbar,choices);updateProbe();
       }
-      function updateCount(){count.textContent=`${models.size} 个模型`;}
       const addModel=()=>{
         const n=manual.value.trim();
         if(n.length&&n.length<=512){models.add(n);manual.value='';addModelButton.disabled=true;renderModels();}
       };
-      const addModelButton=act('添加',addModel), load=act('拉取模型',()=>{
+      const addModelButton=act('添加',addModel), load=act('获取模型列表',()=>{
         discoverySource=endpoint(); send('models',payload());
       });
       if(!searching) {
         addModelButton.disabled=true;
         manual.addEventListener('input',()=>{addModelButton.disabled=!manual.value.trim()||manual.value.trim().length>512;});
         manual.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addModel();}});
-        grid.append(labeled('模型',group(manual,addModelButton,load)));
-        const searchOptions=make('div','','ai-search-options'), searchRow=labeled('搜索协议',search);
+        grid.append(labeled('模型',group(load)));
+        const advanced=make('div','','ai-advanced'), advancedBody=make('div','','ai-advanced-body'),
+          clip=make('div'), advancedGrid=make('div','','ai-grid');
+        advancedBody.id=`ai-advanced-${p.id}`;advancedBody.inert=true;
+        const toggle=act('高级设置',()=>{
+          const open=toggle.getAttribute('aria-expanded')!=='true';
+          toggle.setAttribute('aria-expanded',String(open));
+          advancedBody.toggleAttribute('data-expanded',open);advancedBody.inert=!open;
+        });
+        toggle.classList.add('ai-advanced-toggle');
+        toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls',advancedBody.id);
+        const chevron=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+          path=document.createElementNS(chevron.namespaceURI,'path');
+        chevron.setAttribute('viewBox','0 0 10 16');chevron.setAttribute('aria-hidden','true');
+        path.setAttribute('d','m2 2 6 6-6 6');chevron.append(path);toggle.prepend(chevron);
+        clip.append(advancedGrid);advancedBody.append(clip);advanced.append(toggle,advancedBody);
         const syncSearch=(preferred=search.value)=>{
-          const choices=ai.searchCompatibility[api.value]??[];
-          search.replaceChildren(...ai.searchModes.filter(v=>choices.includes(v.id)).map(v=>option(v.id,v.title)));
-          if(choices.includes(preferred))search.value=preferred;
-          enabled.disabled=!choices.length;if(!choices.length)enabled.checked=false;
-          searchRow.hidden=!enabled.checked;
+          const choices=ai.searchCompatibility[api.value==='automatic'?p.protocol:api.value]??[];
+          search.replaceChildren(option('automatic','自动检测'),option('none','关闭'),
+            ...ai.searchModes.filter(v=>choices.includes(v.id)).map(v=>option(v.id,v.title)));
+          search.value=['automatic','none',...choices].includes(preferred)?preferred:'automatic';
         };
-        const toggle=make('label','','model-choice');toggle.append(enabled,make('span','联网搜索'));
-        searchOptions.append(toggle,searchRow); syncSearch(p.search); baseline=JSON.stringify(payload());
-        api.addEventListener('change',()=>{syncSearch();discovered=[];renderModels();});
-        enabled.addEventListener('change',()=>{searchRow.hidden=!enabled.checked;});
-        url.addEventListener('input',()=>{discovered=[];renderModels();});
-        editor.append(catalog,searchOptions); renderModels();
+        syncSearch(p.automaticSearch?'automatic':p.search);
+        advancedGrid.append(labeled('显示名称',name),labeled('Provider ID',providerID),
+          labeled('聊天协议',api),labeled('联网方式',search),labeled('手动添加模型',group(manual,addModelButton)));
+        api.addEventListener('change',()=>{syncSearch();discovered=[];invalidateCapability();renderModels();});
+        url.addEventListener('input',()=>{
+          if(isNew&&name.value===p.name){try{name.value=new URL(url.value).hostname||p.name;}catch{}}
+          discovered=[];invalidateCapability();renderModels();
+        });
+        key.addEventListener('input',()=>{discovered=[];invalidateCapability();renderModels();});
+        search.addEventListener('change',()=>{if(checking)invalidateCapability();});
+        const probe=make('div','','ai-search-options ai-probe');
+        probe.append(group(probeModel,detect),probeNote,make('small','仅检测所选模型，发送公开短问题，可能产生少量调用费用。','desc'));
+        probeModel.setAttribute('aria-label','选择要检测的模型');
+        editor.append(catalog,probe,advanced); renderModels();
       }
       const footer=make('div','','ai-editor-heading');
-      footer.append(group(count,note),group(remove,act('确定',()=>save(undefined,true)),
-        ...(!searching?[act('打开聊天',()=>save(()=>send('chat'),true))]:[])));
+      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
+      confirm.classList.add('ai-confirm');
+      footer.append(note,group(remove,confirm,
+        ...(!searching&&!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[])));
       editor.append(footer);
       refreshEditor=()=>{
-        remove.hidden=!(searching?state.ai.searchHasKey:state.ai.providers.find(v=>v.id===p.id)?.hasKey);
-        key.placeholder=credentialField(!remove.hidden).placeholder;
+        remove.hidden=removeKey||!(searching?state.ai.searchProviders:state.ai.providers).find(v=>v.id===p.id)?.hasKey;
+        if(!removeKey)key.placeholder=credentialField(!remove.hidden).placeholder;
         if(searching)return;
+        if(checking&&pending&&state.receipt===pending.id&&state.error) {
+          checking=false;requestID='';updateProbe();probeNote.textContent=state.error;
+        }
+        if(requestID&&state.ai.capabilityRequest===requestID) {
+          checking=state.ai.checkingCapability;
+          if(!checking&&state.ai.capabilityNote) {
+            results[state.ai.capabilityModel]=state.ai.capabilityNote;
+            if(completedRequest!==requestID&&state.ai.capabilityVerified) {
+              search.value='automatic';completedRequest=requestID;
+            }
+          }
+          updateProbe();
+          if(checking)probeNote.textContent='正在检测连接与联网…';
+        }
         const {discoveryID,models:names,discovering}=state.ai;
         const stamp=JSON.stringify([discoveryID,names,discovering]);
         if(stamp===lastDiscovery)return;
         const first=lastDiscovery===undefined;lastDiscovery=stamp;
         load.disabled=p.id===discoveryID&&discovering;
-        load.textContent=load.disabled?'读取中…':'拉取模型';
+        load.textContent=load.disabled?'获取中…':'获取模型列表';
         if(first||discoveryID!==p.id||discovering||discoverySource!==endpoint())return;
         discovered=names;renderModels();
         if(names.length)note.textContent=`探测到 ${names.length} 个模型，请勾选需要的模型`;
@@ -426,7 +524,7 @@
       secret.autocomplete='new-password';
       origin.disabled=user.disabled=Boolean(item);
       editor.replaceChildren(labeled('网站',origin),labeled('用户名',user),labeled('密码',secret),
-        group(act('保存',()=>{
+        group(act('确定',()=>{
           if (!secret.value) return;
           send('save',{id:item?.id??'',origin:origin.value,username:user.value,secret:secret.value});
           secret.value='';
@@ -524,7 +622,7 @@
         parent=picker(folders(item?.id),item?.folder ?? item?.parent ?? currentFolder()),
         home=field('checkbox',item?.home!=='false'),
         color=picker(state.library.colors.map(c=>[c.id,c.name]),item?.color);
-      const controls=group(act('保存',()=>{
+      const controls=group(act('确定',()=>{
         const data={id:item?.id??'',title:title.value,folder:parent.value,address:address.value,home:home.checked,color:color.value};
         savedEditor={title,request:++request};
         send(groupMode?'editGroup':folderMode?'folder':'save',{...data,request});
@@ -552,7 +650,7 @@
     function deleteItems(ids){
       if(ids.length&&confirm(`删除 ${ids.length} 个所选项目？所选目录内的书签也会删除。`))send('delete',{ids});
     }
-    const back=act('← 返回上一级',()=>{
+    const back=backButton('返回上一级',()=>{
       const parent=state.library.folders.find(f=>f.id===currentFolder())?.parent;
       changeScope(parent?'folder:'+parent:rootScope);
     });
@@ -645,7 +743,8 @@
       renderSidebar(lib);
       add.disabled=addFolder.disabled=source!==null||Boolean(g);
       add.style.visibility=addFolder.style.visibility=selectionBar.style.visibility=g?'hidden':'';
-      back.hidden=!folder; heading.replaceChildren(make('strong',title),group(back,
+      back.hidden=!folder;heading.classList.toggle('bookmark-subheading',Boolean(folder));
+      heading.replaceChildren(back,make('strong',title),group(
         ...(g?[menu('⋯',`${title}的操作`,...groupActions(g))]:[])));
       currentRows=[];
       const order=lib.sites.map(s=>s.id), sitesByFolder=new Map(), foldersByParent=new Map();

@@ -41,6 +41,16 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     var discoveredModels: [String] = []
     var discoveryID = ""
     var modelTask: Task<Void, Never>?
+    var capabilityTask: Task<Void, Never>?
+    var capabilityRequest = ""
+    var capabilityModel = ""
+    var capabilityNote = ""
+    var capabilityVerified = false
+    var detectedConfiguration: AIConfiguration?
+    var discoveredConfiguration: AIConfiguration?
+    var discoveredCredential = ""
+    var providerDraft: AIConfiguration?
+    var searchDraft: AISearchConfiguration?
     var passwordLoaded = false
     private var revealSheet: NSWindow?
     private var previewingTheme = false
@@ -80,7 +90,11 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     func stop() {
         deactivate()
         modelTask?.cancel(); modelTask = nil
+        capabilityTask?.cancel(); capabilityTask = nil
+        detectedConfiguration = nil; capabilityRequest = ""; capabilityNote = ""
+        discoveredConfiguration = nil
         discoveredModels = []; discoveryID = ""
+        providerDraft = nil; searchDraft = nil
         subscriptions.removeAll(); errors.removeAll(); passwordLoaded = false; activeURL = nil
     }
     func start() {
@@ -108,9 +122,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                               store.$importedBookmarks.map { _ in () }.eraseToAnyPublisher(),
                               store.passwords.objectWillChange.eraseToAnyPublisher(),
                               store.ai.$keyedProviders.map { _ in () }.eraseToAnyPublisher(),
-                              store.ai.$searchHasKey.map { _ in () }.eraseToAnyPublisher(),
+                              store.ai.$keyedSearchProviders.map { _ in () }.eraseToAnyPublisher(),
                               store.ai.$providers.map { _ in () }.eraseToAnyPublisher(),
-                              store.ai.$searchConfiguration.map { _ in () }.eraseToAnyPublisher()] {
+                              store.ai.$searchSettings.map { _ in () }.eraseToAnyPublisher()] {
                 publisher.sink { [weak self] in
                     DispatchQueue.main.async { self?.update() }
                 }.store(in: &subscriptions)

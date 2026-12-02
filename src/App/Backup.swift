@@ -78,20 +78,25 @@ enum BackupScope: String, Codable, CaseIterable {
 
 struct BackupCredentials: Codable {
     var providers: [String: String] = [:]
+    var searchProviders: [String: String] = [:]
+    var count: Int { providers.count + searchProviders.count }
+}
+
+private struct LegacyBackupCredentials: Codable {
+    var providers: [String: String]
     var search: String?
-    var count: Int { providers.count + (search == nil ? 0 : 1) }
 }
 
 struct SettingsBackup: Codable {
     var format = "dev.perch.settings-bookmarks"
-    var version = 3
+    var version = 4
     var created = Date()
     var settings: BrowserSettings
     var launchAtLogin: Bool
     var layout: [String: LayoutPreference.Value]
     var providers: [AIConfiguration]
     var selectedProvider: UUID
-    var search: AISearchConfiguration?
+    var searchSettings = AISearchSettings()
     var sites: [Site]
     var folders: [BookmarkFolder]
     var imported: [String: [BookmarkNode]]
@@ -102,7 +107,7 @@ struct SettingsBackup: Codable {
     var scopeDescription: String { BackupScope.allCases.filter(scope.contains).map(\.title).joined(separator: "、") }
 
     func validate() throws {
-        guard format == "dev.perch.settings-bookmarks", [1, 2, 3].contains(version), !scope.isEmpty,
+        guard format == "dev.perch.settings-bookmarks", [1, 2, 3, 4].contains(version), !scope.isEmpty,
               version != 1 || (scope == Set(BackupScope.allCases) && credentials == nil) else {
             throw PerchError("不支持此备份格式或版本，请使用兼容版本的 Perch。")
         }
@@ -130,15 +135,13 @@ struct SettingsBackup: Codable {
                       provider.providerID.range(of: #"^[a-z][a-z0-9_-]{0,63}$"#, options: .regularExpression) != nil,
                       provider.models.count <= 10000 else { throw PerchError("备份中的 AI 配置无效。") }
             }
-            if let search, search.endpoint == nil || search.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                throw PerchError("备份中的搜索配置无效。")
-            }
+            try searchSettings.validate()
         }
         if let credentials {
             let accounts = Set(providers.filter { $0.account != nil }.map { $0.id.uuidString })
-            let keys = Array(credentials.providers.values) + (credentials.search.map { [$0] } ?? [])
+            let keys = Array(credentials.providers.values) + Array(credentials.searchProviders.values)
             guard scope.contains(.ai), Set(credentials.providers.keys).isSubset(of: accounts),
-                  credentials.search == nil || search != nil,
+                  Set(credentials.searchProviders.keys).isSubset(of: Set(searchSettings.providers.map { $0.id.uuidString })),
                   keys.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16384 && !$0.contains("\n") && !$0.contains("\r") }) else {
                 throw PerchError("备份中的 AI 密钥或关联配置无效。")
             }
@@ -199,6 +202,7 @@ struct SettingsBackup: Codable {
         copy.providers = providers.map { provider in
             var value = provider
             value.id = UUID(); value.legacyAccount = nil; value.keyEnvironment = nil
+            value.capabilities = [:]
             value.agent?.enabled = false
             if provider.id == selectedProvider { copy.selectedProvider = value.id }
             if let key = credentials?.providers[provider.id.uuidString] {
@@ -206,7 +210,15 @@ struct SettingsBackup: Codable {
             }
             return value
         }
-        copy.search?.id = UUID(); copy.search?.keyEnvironment = ""
+        copy.credentials?.searchProviders = [:]
+        copy.searchSettings.providers = searchSettings.providers.map { search in
+            var value = search; value.id = UUID(); value.keyEnvironment = ""
+            if search.id == searchSettings.selectedProvider { copy.searchSettings.selectedProvider = value.id }
+            if let key = credentials?.searchProviders[search.id.uuidString] {
+                copy.credentials?.searchProviders[value.id.uuidString] = key
+            }
+            return value
+        }
         copy.tabGroups = tabGroups?.map { group in
             var value = group; value.id = UUID()
             value.hiddenTabs = group.hiddenTabs?.map { tab in
@@ -224,12 +236,34 @@ struct SettingsBackup: Codable {
 extension SettingsBackup {
     private enum CodingKeys: String, CodingKey {
         case format, version, created, scope, settings, launchAtLogin, layout, providers, selectedProvider
-        case search, sites, folders, imported, tabGroups, homeShortcutOrder, credentials
+        case search, searchSettings, sites, folders, imported, tabGroups, homeShortcutOrder, credentials
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let version = try c.decode(Int.self, forKey: .version)
         let scope = version == 1 ? Set(BackupScope.allCases) : try c.decode(Set<BackupScope>.self, forKey: .scope)
+        var searchSettings = AISearchSettings()
+        var credentials: BackupCredentials?
+        if scope.contains(.ai) {
+            if version >= 4 {
+                searchSettings = try c.decode(AISearchSettings.self, forKey: .searchSettings)
+                credentials = try c.decodeIfPresent(BackupCredentials.self, forKey: .credentials)
+            } else {
+                if let search = try c.decodeIfPresent(AISearchConfiguration.self, forKey: .search) {
+                    searchSettings = AISearchSettings(providers: [search], selectedProvider: search.id)
+                }
+                if let old = try c.decodeIfPresent(LegacyBackupCredentials.self, forKey: .credentials) {
+                    var value = BackupCredentials(providers: old.providers)
+                    if let key = old.search {
+                        guard let search = searchSettings.selected else { throw PerchError("备份中的搜索密钥缺少关联配置。") }
+                        value.searchProviders[search.id.uuidString] = key
+                    }
+                    credentials = value
+                }
+            }
+        } else if c.contains(.credentials) {
+            throw PerchError("备份中的密钥缺少 AI 配置范围。")
+        }
         self.init(format: try c.decode(String.self, forKey: .format), version: version,
             created: try c.decode(Date.self, forKey: .created),
             settings: scope.contains(.settings) ? try c.decode(BrowserSettings.self, forKey: .settings) : BrowserSettings(),
@@ -237,13 +271,13 @@ extension SettingsBackup {
             layout: scope.contains(.settings) ? try c.decode([String: LayoutPreference.Value].self, forKey: .layout) : [:],
             providers: scope.contains(.ai) ? try c.decode([AIConfiguration].self, forKey: .providers) : [],
             selectedProvider: scope.contains(.ai) ? try c.decode(UUID.self, forKey: .selectedProvider) : UUID(),
-            search: scope.contains(.ai) ? try c.decodeIfPresent(AISearchConfiguration.self, forKey: .search) : nil,
+            searchSettings: searchSettings,
             sites: scope.contains(.bookmarks) ? try c.decode([Site].self, forKey: .sites) : [],
             folders: scope.contains(.bookmarks) ? try c.decode([BookmarkFolder].self, forKey: .folders) : [],
             imported: scope.contains(.bookmarks) ? try c.decode([String: [BookmarkNode]].self, forKey: .imported) : [:],
             tabGroups: version >= 3 && scope.contains(.bookmarks) ? try c.decodeIfPresent([TabGroup].self, forKey: .tabGroups) : nil,
             homeShortcutOrder: version >= 3 && scope.contains(.bookmarks) ? try c.decodeIfPresent([UUID].self, forKey: .homeShortcutOrder) : nil,
-            scope: scope, credentials: try c.decodeIfPresent(BackupCredentials.self, forKey: .credentials))
+            scope: scope, credentials: credentials)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -255,7 +289,17 @@ extension SettingsBackup {
         }
         if scope.contains(.ai) {
             try c.encode(providers, forKey: .providers); try c.encode(selectedProvider, forKey: .selectedProvider)
-            try c.encodeIfPresent(search, forKey: .search); try c.encodeIfPresent(credentials, forKey: .credentials)
+            if version >= 4 {
+                try c.encode(searchSettings, forKey: .searchSettings)
+                try c.encodeIfPresent(credentials, forKey: .credentials)
+            } else {
+                guard searchSettings.providers.count <= 1 else { throw PerchError("旧备份格式不支持多个搜索供应商。") }
+                try c.encodeIfPresent(searchSettings.selected, forKey: .search)
+                if let credentials {
+                    let key = searchSettings.selected.flatMap { credentials.searchProviders[$0.id.uuidString] }
+                    try c.encode(LegacyBackupCredentials(providers: credentials.providers, search: key), forKey: .credentials)
+                }
+            }
         }
         if scope.contains(.bookmarks) {
             try c.encode(sites, forKey: .sites); try c.encode(folders, forKey: .folders); try c.encode(imported, forKey: .imported)

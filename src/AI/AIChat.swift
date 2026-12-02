@@ -7,7 +7,10 @@ final class AIController: ObservableObject {
     @Published private(set) var configuration: AIConfiguration
     @Published private(set) var providers: [AIConfiguration] = []
     @Published private(set) var keyedProviders: Set<UUID> = []
-    @Published private(set) var searchConfiguration: AISearchConfiguration?
+    @Published private(set) var searchSettings = AISearchSettings()
+    @Published private(set) var keyedSearchProviders: Set<UUID> = []
+    var searchProviders: [AISearchConfiguration] { searchSettings.providers }
+    var searchConfiguration: AISearchConfiguration? { searchSettings.selected }
     @Published private(set) var searchHasKey = false
     @Published private(set) var searchSettingsError: String?
     private var damagedSearch = false
@@ -25,6 +28,7 @@ final class AIController: ObservableObject {
     @Published var draftClosedReferences: [UUID: [AIPageReference]] = [:] { didSet { scheduleConversationSave() } }
     private var newChatOwners: [UUID: UUID] = [:]
     private var newChatModel: AIModelSelection?
+    private var modelReasoningEfforts: [UUID: [String: String]] = [:]
     struct QueuedMessage: Identifiable {
         let id = UUID()
         let sessionID: UUID
@@ -74,6 +78,7 @@ final class AIController: ObservableObject {
     @Published private(set) var configuringAgents: Set<UUID> = []
     @Published private(set) var permissions: [UUID: AIAgentPermission] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var activeSearchRequests: [UUID: (request: UUID, provider: UUID)] = [:]
     private var pendingSave: Task<Void, Never>?
     private var damagedArchive = false
     let conversationDirectory: URL?
@@ -104,8 +109,22 @@ final class AIController: ObservableObject {
                 settingsError = "AI 配置无法读取，原始数据已保留。请重置 AI 配置后重试。"
             }
         } else { configuration = AIConfiguration() }
-        if let data = defaults.data(forKey: "aiSearchProvider") {
-            do { searchConfiguration = try JSONDecoder().decode(AISearchConfiguration.self, from: data) }
+        if defaults.object(forKey: "aiSearchProviders") != nil || defaults.object(forKey: "aiSearchProvider") != nil {
+            do {
+                let loaded: AISearchSettings
+                let storageKey = defaults.object(forKey: "aiSearchProviders") != nil ? "aiSearchProviders" : "aiSearchProvider"
+                guard let data = defaults.data(forKey: storageKey) else { throw PerchError("搜索配置存储类型无效。") }
+                if storageKey == "aiSearchProviders" {
+                    loaded = try JSONDecoder().decode(AISearchSettings.self, from: data)
+                } else {
+                    let legacy = try JSONDecoder().decode(AISearchConfiguration.self, from: data)
+                    loaded = AISearchSettings(providers: [legacy], selectedProvider: legacy.id)
+                }
+                try loaded.validate()
+                defaults.set(try JSONEncoder().encode(loaded), forKey: "aiSearchProviders")
+                searchSettings = loaded
+                defaults.removeObject(forKey: "aiSearchProvider")
+            }
             catch { damagedSearch = true; searchSettingsError = "搜索配置无法读取，原始数据已保留。请备份后修复配置。" }
         }
         if !damaged { migrateKeys() }
@@ -140,6 +159,11 @@ final class AIController: ObservableObject {
                     }
                     newChatOwners = archive.newChatOwners ?? [:]
                     newChatModel = archive.newChatModel
+                    modelReasoningEfforts = archive.modelReasoningEfforts ?? [:]
+                    if let selection = newChatModel, let effort = selection.reasoningEffort,
+                       modelReasoningEfforts[selection.providerID]?[selection.model] == nil {
+                        modelReasoningEfforts[selection.providerID, default: [:]][selection.model] = effort
+                    }
                 } catch {
                     damagedArchive = true
                     storageError = "对话记录无法读取，原文件已保留。请在保存目录中备份并检查。"
@@ -221,7 +245,8 @@ final class AIController: ObservableObject {
                     quote: edit != nil ? edit?.quote : draftQuotes[owner]))
             })
             let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
-                                                drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel)
+                                                drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
+                                                modelReasoningEfforts: modelReasoningEfforts)
             let data = try JSONEncoder().encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
@@ -273,7 +298,9 @@ final class AIController: ObservableObject {
                 credentials.providers[provider.id.uuidString] = key
             }
         }
-        credentials.search = try searchConfiguration.flatMap { try keys.read($0.account) }
+        for search in searchProviders {
+            if let key = try keys.read(search.account) { credentials.searchProviders[search.id.uuidString] = key }
+        }
         return credentials
     }
 
@@ -286,7 +313,9 @@ final class AIController: ObservableObject {
                     guard let account = provider.account, let key = credentials.providers[provider.id.uuidString] else { return nil }
                     return (account, key)
                 }
-                if let search = backup.search, let key = credentials.search { values.append((search.account, key)) }
+                for search in backup.searchSettings.providers {
+                    if let key = credentials.searchProviders[search.id.uuidString] { values.append((search.account, key)) }
+                }
                 for (account, key) in values {
                     guard try keys.read(account) == nil else { throw PerchError("导入密钥账户已存在，请重新导入。") }
                     accounts.append(account)
@@ -308,9 +337,11 @@ final class AIController: ObservableObject {
     func restoreSettings(_ backup: SettingsBackup) {
         providers = backup.providers
         configuration = providers.first(where: { $0.id == backup.selectedProvider }) ?? providers.first ?? AIConfiguration()
-        searchConfiguration = backup.search
+        searchSettings = backup.searchSettings
         keyedProviders = Set(backup.providers.filter { backup.credentials?.providers[$0.id.uuidString] != nil }.map(\.id))
-        hasKey = keyedProviders.contains(configuration.id); searchHasKey = backup.credentials?.search != nil
+        keyedSearchProviders = Set(searchProviders.filter { backup.credentials?.searchProviders[$0.id.uuidString] != nil }.map(\.id))
+        hasKey = keyedProviders.contains(configuration.id)
+        searchHasKey = searchConfiguration.map { keyedSearchProviders.contains($0.id) } ?? false
         settingsError = nil; searchSettingsError = nil
         refreshAgents()
         // Live requests retain their captured configuration; drafts and conversations stay intact.
@@ -319,9 +350,14 @@ final class AIController: ObservableObject {
         do {
             keyedProviders = Set(try providers.filter { value in try value.account.flatMap { try keys.read($0) } != nil }.map(\.id))
             hasKey = keyedProviders.contains(configuration.id)
-            searchHasKey = try searchConfiguration.map { try keys.read($0.account) != nil } ?? false
         }
         catch { hasKey = false; settingsError = error.localizedDescription }
+        do {
+            keyedSearchProviders = Set(try searchProviders.filter { try keys.read($0.account) != nil }.map(\.id))
+            searchHasKey = searchConfiguration.map { keyedSearchProviders.contains($0.id) } ?? false
+        } catch {
+            keyedSearchProviders = []; searchHasKey = false; searchSettingsError = error.localizedDescription
+        }
     }
     private func persist() throws {
         defaults.set(try JSONEncoder().encode(providers), forKey: "aiProviders")
@@ -358,11 +394,15 @@ final class AIController: ObservableObject {
     }
     func selectModel(_ model: String, provider id: UUID, tab: UUID) {
         guard !isConfiguringAgent(for: tab),
-              providers.contains(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
-        let externalChange = provider(for: tab).id != id &&
-            (provider(for: tab).agent != nil || providers.first(where: { $0.id == id })?.agent != nil)
+              let selectedProvider = providers.first(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
+        let previousProvider = provider(for: tab), previousModel = self.model(for: tab)
+        let externalChange = previousProvider.id != id &&
+            (previousProvider.agent != nil || selectedProvider.agent != nil)
         if externalChange, sessions[tab]?.messages.isEmpty == false {
             return
+        }
+        if previousProvider.id != id || previousModel != model, let effort = reasoningEffort(for: tab) {
+            modelReasoningEfforts[previousProvider.id, default: [:]][previousModel] = effort
         }
         if externalChange {
             if let sessionID = sessions[tab]?.id { agents.removeValue(forKey: sessionID)?.close() }
@@ -370,33 +410,42 @@ final class AIController: ObservableObject {
             sessions[tab]?.agentOptions = []
         }
         if sessions[tab] == nil { sessions[tab] = AISession() }
+        let unchanged = sessions[tab]?.providerID == id && sessions[tab]?.model == model
+        let effort = resolvedReasoningEffort(provider: selectedProvider, model: model,
+            saved: unchanged ? sessions[tab]?.reasoningEffort : nil)
         if sessions[tab]?.messages.isEmpty == true {
-            newChatModel = AIModelSelection(providerID: id, model: model)
+            newChatModel = AIModelSelection(providerID: id, model: model, reasoningEffort: effort)
         }
         updateConversations([sessions[tab]!.id]) { session in
-            if session.providerID != id || session.model != model { session.reasoningEffort = nil }
-            session.providerID = id; session.model = model
+            session.providerID = id; session.model = model; session.reasoningEffort = effort
         }
+    }
+    private func resolvedReasoningEffort(provider: AIConfiguration, model: String, saved: String? = nil,
+                                         usePreference: Bool = true) -> String? {
+        guard provider.agent == nil, let options = provider.reasoning(for: model) else { return nil }
+        let preferred = usePreference ? modelReasoningEfforts[provider.id]?[model] : nil
+        return [saved, preferred].compactMap { $0 }.first { options.levels.contains($0) }
+            ?? options.levels[(options.levels.count - 1) / 2]
     }
     func reasoningEffort(for tab: UUID) -> String? {
         let provider = provider(for: tab), model = model(for: tab)
-        guard provider.agent == nil, let options = provider.reasoning(for: model) else { return nil }
         let saved = sessions[tab]?.reasoningEffort ??
             (sessions[tab]?.messages.isEmpty != false && newChatModel?.providerID == provider.id && newChatModel?.model == model
                 ? newChatModel?.reasoningEffort : nil)
-        return saved.flatMap { options.levels.contains($0) ? $0 : nil }
+        return resolvedReasoningEffort(provider: provider, model: model, saved: saved,
+                                      usePreference: sessions[tab]?.messages.isEmpty != false)
     }
     func selectReasoningEffort(_ effort: String, tab: UUID) {
         let provider = provider(for: tab), model = model(for: tab)
         guard provider.agent == nil, sessions[tab]?.isArchived != true,
-              provider.reasoning(for: model) != nil,
-              effort.isEmpty || provider.reasoning(for: model)?.levels.contains(effort) == true else { return }
+              provider.reasoning(for: model)?.levels.contains(effort) == true else { return }
         if sessions[tab] == nil { sessions[tab] = AISession() }
+        modelReasoningEfforts[provider.id, default: [:]][model] = effort
         if sessions[tab]?.messages.isEmpty == true {
-            newChatModel = AIModelSelection(providerID: provider.id, model: model, reasoningEffort: effort.isEmpty ? nil : effort)
+            newChatModel = AIModelSelection(providerID: provider.id, model: model, reasoningEffort: effort)
         }
         updateConversations([sessions[tab]!.id]) { session in
-            session.providerID = provider.id; session.model = model; session.reasoningEffort = effort.isEmpty ? nil : effort
+            session.providerID = provider.id; session.model = model; session.reasoningEffort = effort
         }
     }
     func refreshModelCapabilities(tab: UUID) {
@@ -441,8 +490,12 @@ final class AIController: ObservableObject {
                 return owner
             }
             let owner = UUID()
+            let selectedModel = newChatModel?.providerID == provider.id &&
+                provider.models.contains(newChatModel?.model ?? "") ? newChatModel?.model ?? provider.model : provider.model
+            let model = provider.agent == nil ? selectedModel : ""
             let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
-                providerID: provider.id, model: provider.agent == nil ? provider.model : "")
+                providerID: provider.id, model: model,
+                reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
             sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
@@ -462,7 +515,8 @@ final class AIController: ObservableObject {
         let owner = savedOwner ?? (sessions[previous]?.messages.isEmpty != false &&
             sessions[previous]?.isArchived != true ? previous : UUID())
         if sessions[owner] == nil {
-            sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner))
+            sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner),
+                                        reasoningEffort: reasoningEffort(for: owner))
         }
         if hasDraft && owner != previous && savedOwner == nil {
             drafts[owner] = draft.text; draftFiles[owner] = draft.files
@@ -477,7 +531,8 @@ final class AIController: ObservableObject {
     func updateUserDraft(_ text: String, owner: UUID, origin: AIConversationOrigin = .chat) {
         guard drafts[owner] != text else { return }
         if sessions[owner] == nil && !text.isEmpty {
-            sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner))
+            sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner),
+                                       reasoningEffort: reasoningEffort(for: owner))
         }
         drafts[owner] = text
         guard let session = sessions[owner] else { return }
@@ -524,54 +579,102 @@ final class AIController: ObservableObject {
     }
     func searchRoute(for tab: UUID) -> AISearchChoice {
         guard searchEnabled(for: tab) else { return .off }
-        return resolvedSearch(searchChoice(for: tab), configuration: provider(for: tab), search: searchConfiguration)
+        return resolvedSearch(searchChoice(for: tab), configuration: provider(for: tab).resolved(for: model(for: tab)), search: searchConfiguration)
+    }
+    func automaticSearchTitle(for tab: UUID) -> String {
+        switch resolvedSearch(.automatic, configuration: provider(for: tab).resolved(for: model(for: tab)), search: searchConfiguration) {
+        case .native: return "模型原生搜索"
+        case .deepSeek: return searchConfiguration?.name ?? "独立搜索"
+        default: return "暂无可用方式"
+        }
     }
     private func resolvedSearch(_ choice: AISearchChoice, configuration: AIConfiguration, search: AISearchConfiguration?) -> AISearchChoice {
         guard configuration.agent == nil else { return .off }
         guard choice == .automatic else { return choice }
         if configuration.nativeSearch.definition(protocol: configuration.apiProtocol) != nil { return .native }
-        return search?.endpoint != nil && searchHasKey ? .deepSeek : .off
+        return search.map { $0.endpoint != nil && keyedSearchProviders.contains($0.id) } == true ? .deepSeek : .off
     }
     @discardableResult
-    func saveSearch(_ value: AISearchConfiguration, key: String = "") -> Bool {
+    func saveSearch(_ value: AISearchConfiguration, key: String = "", removeKey: Bool = false) -> Bool {
         guard !damagedSearch else { return false }
         guard value.endpoint != nil, !value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               key.utf8.count <= 16384, !key.contains("\n"), !key.contains("\r") else {
             searchSettingsError = "请填写有效的搜索 API 地址、名称和密钥。"; return false
         }
         do {
-            if !key.isEmpty { try keys.write(key, account: value.account) }
-            defaults.set(try JSONEncoder().encode(value), forKey: "aiSearchProvider")
-            searchConfiguration = value; searchSettingsError = nil; refreshKey()
+            var next = searchSettings
+            if let index = next.providers.firstIndex(where: { $0.id == value.id }) { next.providers[index] = value }
+            else { next.providers.append(value) }
+            if next.selectedProvider == nil { next.selectedProvider = value.id }
+            try next.validate()
+            let data = try JSONEncoder().encode(next)
+            if !key.isEmpty || removeKey { try keys.write(key.isEmpty ? nil : key, account: value.account) }
+            defaults.set(data, forKey: "aiSearchProviders")
+            searchSettings = next; searchSettingsError = nil; refreshKey()
+            if removeKey && key.isEmpty { stopSearchRequests(value.id) }
             return true
         } catch { searchSettingsError = error.localizedDescription; return false }
     }
-    func deleteSearch() {
-        guard !damagedSearch else { return }
+    func newSearchConfiguration() -> AISearchConfiguration {
+        var value = AISearchConfiguration()
+        value.name = "搜索供应商 \(searchProviders.count + 1)"
+        return value
+    }
+    func selectSearch(_ id: UUID) {
+        guard !damagedSearch, searchProviders.contains(where: { $0.id == id }) else { return }
         do {
-            if let value = searchConfiguration { try keys.write(nil, account: value.account) }
-            searchConfiguration = nil; searchHasKey = false
-            defaults.removeObject(forKey: "aiSearchProvider"); searchSettingsError = nil
+            var next = searchSettings; next.selectedProvider = id
+            defaults.set(try JSONEncoder().encode(next), forKey: "aiSearchProviders")
+            searchSettings = next
+            searchHasKey = keyedSearchProviders.contains(id); searchSettingsError = nil
         } catch { searchSettingsError = error.localizedDescription }
     }
-    func removeSearchKey() {
-        guard let value = searchConfiguration else { return }
+    func deleteSearch(_ id: UUID? = nil) {
+        guard !damagedSearch else { return }
+        guard let value = searchProviders.first(where: { $0.id == (id ?? searchSettings.selectedProvider) }) else { return }
+        do {
+            var next = searchSettings; next.providers.removeAll { $0.id == value.id }
+            if next.selectedProvider == value.id { next.selectedProvider = next.providers.first?.id }
+            let data = try JSONEncoder().encode(next)
+            try keys.write(nil, account: value.account)
+            defaults.set(data, forKey: "aiSearchProviders")
+            searchSettings = next; searchSettingsError = nil; refreshKey()
+            stopSearchRequests(value.id)
+        } catch { searchSettingsError = error.localizedDescription }
+    }
+    private func stopSearchRequests(_ provider: UUID) {
+        for (tab, request) in activeSearchRequests where request.provider == provider && sessions[tab]?.requestID == request.request {
+            stop(tab)
+        }
+    }
+    func removeSearchKey(_ id: UUID? = nil) {
+        guard !damagedSearch,
+              let value = searchProviders.first(where: { $0.id == (id ?? searchSettings.selectedProvider) }) else { return }
         do {
             try keys.write(nil, account: value.account)
-            for tab in Array(tasks.keys) { stop(tab) }
-            searchHasKey = false; searchSettingsError = nil
+            stopSearchRequests(value.id)
+            searchSettingsError = nil; refreshKey()
         } catch { searchSettingsError = error.localizedDescription }
     }
-    func addProvider(_ supplier: AIProvider) {
+    func newProviderConfiguration(_ supplier: AIProvider) -> AIConfiguration {
         var value = AIConfiguration(provider: supplier, baseURL: supplier.baseURL, model: supplier.model)
+        value.automaticProtocol = true; value.automaticSearch = true
         value.name = "\(supplier.rawValue) \(providers.filter { $0.provider == supplier }.count + 1)"
+        return value
+    }
+    func addProvider(_ supplier: AIProvider) {
+        let value = newProviderConfiguration(supplier)
         providers.append(value); configuration = value; hasKey = false
         do { try persist() } catch { settingsError = error.localizedDescription }
     }
-    func addAgent() {
-        guard !damaged else { return }
+    func newAgentConfiguration() -> AIConfiguration {
         var value = AIConfiguration(provider: .custom, baseURL: "", model: "")
         value.name = "外部 Agent"; value.agent = ACPConfiguration()
+        return value
+    }
+    func addAgent() {
+        guard !damaged else { return }
+        let value = newAgentConfiguration()
         providers.append(value); configuration = value; hasKey = false
         do { try persist() } catch { settingsError = error.localizedDescription }
     }
@@ -579,13 +682,18 @@ final class AIController: ObservableObject {
     func saveAgent(_ value: AIConfiguration) -> Bool {
         do {
             guard !damaged, let agent = value.agent,
-                  providers.contains(where: { $0.id == value.id && $0.agent != nil }),
+                  !providers.contains(where: { $0.id == value.id && $0.agent == nil }),
                   !value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw PerchError("Agent 配置无效。")
             }
             try agent.validate(checkExecutable: agent.enabled)
-            providers[providers.firstIndex(where: { $0.id == value.id })!] = value
-            if configuration.id == value.id { configuration = value }
+            if let index = providers.firstIndex(where: { $0.id == value.id }) {
+                providers[index] = value
+                if configuration.id == value.id { configuration = value }
+            } else {
+                providers.append(value)
+                if providers.count == 1 { configuration = value }
+            }
             try persist(); settingsError = nil
             refreshAgents()
             return true
@@ -738,7 +846,8 @@ final class AIController: ObservableObject {
         } catch { settingsError = error.localizedDescription }
     }
     @discardableResult
-    func save(_ value: AIConfiguration, key: String = "") -> Bool {
+    func save(_ value: AIConfiguration, key: String = "", removeKey: Bool = false) -> Bool {
+        var value = value
         guard !damaged else { return false }
         guard let account = value.account, !value.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             settingsError = "请填写显示名称和有效的 API 地址。"
@@ -753,13 +862,21 @@ final class AIController: ObservableObject {
             settingsError = "AI Key 不能包含换行，Key 或 API 地址过长。"; return false
         }
         do {
-            if !key.isEmpty { try keys.write(key, account: account) }
+            let credential = key.isEmpty ? (removeKey ? nil : try keys.read(account)) : key
+            value.capabilities = value.capabilities.filter {
+                $0.value.connection == value.capabilityConnection &&
+                    credential.map(AIModelCapability.credentialID) == $0.value.credential && value.models.contains($0.key)
+            }
+            if !key.isEmpty || removeKey { try keys.write(key.isEmpty ? nil : key, account: account) }
             if let index = providers.firstIndex(where: { $0.id == value.id }) { providers[index] = value }
             else { providers.append(value) }
             configuration = value
             try persist()
             settingsError = nil
             refreshKey()
+            if removeKey && key.isEmpty {
+                for tab in Array(tasks.keys) { stop(tab) }
+            }
             return true
         } catch { settingsError = error.localizedDescription; return false }
     }
@@ -767,6 +884,9 @@ final class AIController: ObservableObject {
         guard let account = configuration.account else { return }
         do {
             try keys.write(nil, account: account)
+            configuration.capabilities = [:]
+            if let index = providers.firstIndex(where: { $0.id == configuration.id }) { providers[index].capabilities = [:] }
+            try persist()
             for tab in Array(tasks.keys) { stop(tab) }
             refreshKey(); settingsError = nil
         } catch { settingsError = error.localizedDescription }
@@ -831,6 +951,10 @@ final class AIController: ObservableObject {
         }
         var queuedConfiguration = providers.first(where: { $0.id == queued.configuration.id }) ?? queued.configuration
         queuedConfiguration.nativeSearch = queued.configuration.nativeSearch
+        queuedConfiguration.automaticSearch = queued.configuration.automaticSearch
+        queuedConfiguration.automaticProtocol = queued.configuration.automaticProtocol
+        queuedConfiguration.apiProtocol = queued.configuration.apiProtocol
+        queuedConfiguration.capabilities = queued.configuration.capabilities
         queuedMessages[tab]?.removeFirst()
         if !send(queued.question, tab: tab, browser: nil, usePage: false, attachments: queued.attachments,
                  pages: queued.pages.map(\.0), availablePageProvider: queued.availablePages, origin: queued.origin,
@@ -1006,13 +1130,19 @@ final class AIController: ObservableObject {
         // Sessions and unsent drafts outlive their views; only live page references depend on tabs.
         draftReferences = draftReferences.mapValues { $0.filter { ids.contains($0) } }
     }
-    func models(for value: AIConfiguration, key supplied: String) async throws -> [String] {
-        guard let url = value.modelsURL, let account = value.account else { throw PerchError("请先填写有效的 API 地址。") }
+    func credential(for value: AIConfiguration, supplied: String) throws -> String {
+        guard let account = value.account else { throw PerchError("请先填写有效的 API 地址。") }
         let key = supplied.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let credential = key.isEmpty ? try keys.read(account) : key, !credential.isEmpty,
               credential.utf8.count <= 16384, !credential.contains("\n"), !credential.contains("\r") else {
             throw PerchError("请先输入或导入此接口的 Key。")
         }
+        return credential
+    }
+    func models(for value: AIConfiguration, key supplied: String, updateCapabilities: Bool = true,
+                receiveCapabilities: (([String: AIReasoningOptions]) -> Void)? = nil) async throws -> [String] {
+        guard let url = value.modelsURL else { throw PerchError("请先填写有效的 API 地址。") }
+        let credential = try credential(for: value, supplied: supplied)
         func fetch(_ url: URL) async throws -> [[String: Any]] {
             var request = URLRequest(url: url)
             request.timeoutInterval = 30
@@ -1042,23 +1172,9 @@ final class AIController: ObservableObject {
         for item in items {
             if let id = item["id"] as? String, models.contains(id), let found = AIReasoningOptions.discover(item) { options[id] = found }
         }
-        let incomplete = items.contains { item in
-            let metadata = item["metadata"] as? [String: Any] ?? [:]
-            return metadata["default_reasoning_level"] as? String != nil && AIReasoningOptions.discover(item) == nil
-        }
-        // Some compatible gateways expose supported levels only in the extended catalog.
-        // Its failure must never prevent discovery from the standard model list.
-        if incomplete, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            parts.queryItems = [URLQueryItem(name: "client_version", value: "1")]
-            if let extendedURL = parts.url, let extended = try? await fetch(extendedURL) {
-                for item in extended {
-                    if let id = (item["slug"] ?? item["id"]) as? String, models.contains(id),
-                       let found = AIReasoningOptions.discover(item) { options[id] = found }
-                }
-            }
-        }
         try Task.checkCancellation()
-        if let index = providers.firstIndex(where: { $0.id == value.id && $0.baseURL == value.baseURL && $0.apiProtocol == value.apiProtocol }) {
+        receiveCapabilities?(options)
+        if updateCapabilities, let index = providers.firstIndex(where: { $0.id == value.id && $0.baseURL == value.baseURL && $0.apiProtocol == value.apiProtocol }) {
             providers[index].reasoningOptions = options
             if configuration.id == value.id { configuration.reasoningOptions = options }
             try persist()
@@ -1072,8 +1188,6 @@ final class AIController: ObservableObject {
         let model = modelOverride ?? model(for: tab)
         let effort = reasoningOverride ?? reasoningEffort(for: tab)
         let search = fromQueue ? searchConfigurationOverride : searchConfiguration
-        let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
-        if route == .native { configuration.apiProtocol = configuration.nativeSearch.effectiveProtocol(configuration.apiProtocol) }
         guard sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab), !damaged,
               providers.contains(where: { $0.id == configuration.id }),
               configuration.agent != nil || configuration.models.contains(model) else { return false }
@@ -1093,10 +1207,15 @@ final class AIController: ObservableObject {
                 key = saved
             }
         } catch { settingsError = error.localizedDescription; return false }
+        configuration.capabilities = configuration.capabilities.filter { $0.value.credential == AIModelCapability.credentialID(key) }
+        let originalConfiguration = configuration
+        configuration = originalConfiguration.resolved(for: model)
+        let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
+        if route == .native { configuration = originalConfiguration.resolved(for: model, searching: true) }
         let searchKey: String?
         do {
             if route == .native && configuration.nativeSearch.definition(protocol: configuration.apiProtocol) == nil {
-                throw PerchError("当前模型供应商未配置原生搜索，请切换联网方式。")
+                throw PerchError("当前模型的联网能力尚未验证，请在模型设置中检测，或选择独立搜索。")
             }
             if route == .deepSeek {
                 guard let search, search.endpoint != nil, let saved = try keys.read(search.account) else {
@@ -1121,7 +1240,7 @@ final class AIController: ObservableObject {
             if usePage && browser == nil { return false }
             queuedMessages[tab, default: []].append(QueuedMessage(sessionID: sessionID, question: question, quote: quote, attachments: attachments,
                 pages: referenced.map { ($0, $0.webView.url) }, availablePages: availablePageProvider ?? { availablePages },
-                origin: origin, sidebarURL: sidebarURL, configuration: configuration, model: model,
+                origin: origin, sidebarURL: sidebarURL, configuration: originalConfiguration, model: model,
                 reasoningEffort: effort,
                 searchChoice: route, searchConfiguration: search))
             if tasks[tab] == nil && !pausedQueues.contains(tab) { sendNextQueuedMessage(tab) }
@@ -1156,6 +1275,9 @@ final class AIController: ObservableObject {
         if session.providerID == nil {
             session.providerID = configuration.id; session.model = model
         }
+        if session.providerID == configuration.id && session.model == model {
+            session.reasoningEffort = effort
+        }
         let shouldSummarize = session.titleAttempted != true && session.summaryTitle == nil && session.messages.isEmpty
         session.titleAttempted = true
         if session.origin == nil { session.origin = origin }
@@ -1177,8 +1299,12 @@ final class AIController: ObservableObject {
         session.requestID = requestID; session.phase = .waiting; session.error = nil; session.updated = Date()
         session.userActivity = session.updated; sessions[tab] = session
         saveConversations()
+        if route == .deepSeek, let search { activeSearchRequests[tab] = (requestID, search.id) }
         tasks[tab] = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.activeSearchRequests[tab]?.request == requestID { self.activeSearchRequests.removeValue(forKey: tab) }
+            }
             do {
                 if shouldSummarize && configuration.agent == nil {
                     let title = try? await self.modelRuntime.summarizeTitle(String(question.prefix(500)), configuration: configuration, model: model, key: key)

@@ -50,8 +50,11 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     var keyEnvironment: String?
     var legacyAccount: String?
     var nativeSearch: AINativeSearch = .none
+    var automaticProtocol = false
+    var automaticSearch = false
+    var capabilities: [String: AIModelCapability] = [:]
     var agent: ACPConfiguration?
-    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, agent }
+    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, automaticProtocol, automaticSearch, capabilities, agent }
     init(provider: AIProvider = .openAI, baseURL: String = AIProvider.openAI.baseURL, model: String = AIProvider.openAI.model) {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.models = model.isEmpty ? [] : [model]
     }
@@ -69,6 +72,9 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
         keyEnvironment = try c.decodeIfPresent(String.self, forKey: .keyEnvironment)
         legacyAccount = try c.decodeIfPresent(String.self, forKey: .legacyAccount)
         nativeSearch = try c.decodeIfPresent(AINativeSearch.self, forKey: .nativeSearch) ?? .none
+        automaticProtocol = try c.decodeIfPresent(Bool.self, forKey: .automaticProtocol) ?? false
+        automaticSearch = try c.decodeIfPresent(Bool.self, forKey: .automaticSearch) ?? false
+        capabilities = try c.decodeIfPresent([String: AIModelCapability].self, forKey: .capabilities) ?? [:]
         agent = try c.decodeIfPresent(ACPConfiguration.self, forKey: .agent)
         if !c.contains(.id) { legacyAccount = endpoint.map { provider.rawValue + "|" + $0.absoluteString } }
     }
@@ -105,22 +111,23 @@ struct AIReasoningOptions: Codable, Equatable {
     var levels: [String]
     var defaultLevel: String?
     var thinkingType: String? = nil
-    static let allowed = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     static func discover(_ item: [String: Any]) -> AIReasoningOptions? {
         let metadata = item["metadata"] as? [String: Any] ?? [:]
-        let raw = item["supported_reasoning_levels"] ?? metadata["supported_reasoning_levels"]
+        let reasoning = (item["reasoning"] ?? metadata["reasoning"]) as? [String: Any] ?? [:]
+        let raw = reasoning["supported_efforts"]
+            ?? item["supported_reasoning_levels"] ?? metadata["supported_reasoning_levels"]
             ?? item["reasoning_efforts"] ?? metadata["reasoning_efforts"]
         let values = (raw as? [Any] ?? []).compactMap { value -> String? in
             value as? String ?? (value as? [String: Any])?["effort"] as? String
         }
         var seen = Set<String>()
-        let levels = values.filter { allowed.contains($0) && seen.insert($0).inserted }
+        let levels = values.filter {
+            $0.utf8.count <= 32 && $0.range(of: #"^[a-z][a-z0-9_-]*$"#, options: .regularExpression) != nil
+                && seen.insert($0).inserted
+        }
         guard !levels.isEmpty else { return nil }
-        let current = (item["default_reasoning_level"] ?? metadata["default_reasoning_level"]) as? String
+        let current = (reasoning["default_effort"] ?? item["default_reasoning_level"] ?? metadata["default_reasoning_level"]) as? String
         return AIReasoningOptions(levels: levels, defaultLevel: current.flatMap { levels.contains($0) ? $0 : nil })
-    }
-    static func label(_ level: String) -> String {
-        ["none": "关闭", "minimal": "最低", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高"][level] ?? level
     }
     func apply(_ level: String?, to body: inout [String: Any], protocol apiProtocol: AIProtocol) {
         guard let level, levels.contains(level) else { return }

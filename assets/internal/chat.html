@@ -108,6 +108,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #references{position:fixed;z-index:50;bottom:80px;right:12px;width:min(280px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;line-height:normal}
 #toolbar{height:34px;display:flex;gap:8px;align-items:center}#toolbar #attach{margin-right:auto}
 #model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}
+#model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
 #search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center}
 #search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
@@ -119,14 +120,13 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #search-source-control::before{content:"";position:absolute;inset:3px 0;border-radius:5px;z-index:-1;pointer-events:none}
 #search-source-control:has(:focus-visible){color:var(--perch-accent)}
 #search-source-control:has(:focus-visible)::before{background:var(--perch-sidebar)}
-#search-source{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;font-size:11px}
+#search-source{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent}
 #toolbar,#toolbar *{cursor:default}
 #archive,#editing{margin-bottom:8px}#queue{max-width:632px;padding:0 6px;margin-bottom:8px}.queue-list{max-height:84px;overflow:auto}.queue-item{display:flex;gap:6px;padding:3px 8px;border-radius:7px;background:var(--perch-mint);margin:4px 0;font-size:calc(1em * 10 / 13)}
 #mentions{border:1px solid var(--perch-line);border-radius:12px;background:white;padding:6px;margin-bottom:8px}#mention-list{max-height:184px;overflow:auto}
 #mentions button{display:flex;flex-direction:column;text-align:left;width:100%;padding:8px;border-radius:8px}
 #mentions button[aria-selected=true]{background:var(--perch-mint)}#mentions small{color:var(--muted)}
 #models{position:fixed;z-index:50;right:12px;bottom:80px;width:min(290px,calc(100vw - 24px));max-height:min(350px,calc(100vh - 100px));padding:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;display:flex;flex-direction:column;gap:4px;transform-origin:bottom right;overflow:hidden}
-#models:not([data-pane=root]){height:min(350px,calc(100vh - 100px))}
 #model-header{display:flex;align-items:center;gap:6px;min-height:30px;flex:none}
 #model-title{padding:6px 9px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #model-back{display:flex;align-items:center;gap:6px;padding:6px 9px;text-align:left;flex:1}
@@ -136,13 +136,13 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 @media(prefers-reduced-motion:no-preference){#model-agent-switch button{transition:background .16s,box-shadow .16s}}
 #model-back .icon{transform:rotate(180deg)}
 #model-button .model-effort{flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#model-search{width:100%;padding:6px;border:0;background:transparent}#model-search:focus-visible{outline:none}#model-list{overflow:auto;flex:1}
-#models[data-pane=root] #model-list{flex:0 1 auto;min-height:0}
+#model-search{width:100%;padding:6px;border:0;background:transparent}#model-search:focus-visible{outline:none}#model-list{overflow:auto;flex:0 1 auto;min-height:0}
 #model-list .model-group{padding:6px 9px;line-height:1.4}
 #model-list button{display:flex;align-items:center;width:100%;min-height:38px;padding:9px 9px 9px 24px;text-align:left;line-height:1.4;border-radius:8px}#model-list button[aria-selected=true]{background:var(--perch-mint)}
 #model-list button.model-provider{padding-left:9px}
 #model-list button.model-setting{padding-left:9px;gap:8px}
 .model-setting .model-value{margin-left:auto;max-width:60%;color:var(--muted)}
+.model-setting[data-model-pane=model] .model-value{font-size:calc(1em * 14 / 13);color:var(--ink)}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
 </style></head><body>
@@ -159,7 +159,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 <div id="composer-box"><div id="draft-items"></div>
 <textarea id="composer" aria-label="向 AI 提问，输入 @ 引用标签页" placeholder="输入问题，@ 引用标签页"></textarea>
 <div id="toolbar"><button id="attach" class="icon-button" aria-label="添加附件" title="添加文本、代码、PDF 或图片"></button>
-<button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><select id="search-source" aria-label="选择联网方式"></select></span>
+<button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><button id="search-source" aria-label="选择联网方式" aria-haspopup="menu"></button></span>
 <button id="model-button" class="truncate" aria-label="选择模型"></button>
 <button id="stop" aria-label="停止生成" title="停止生成" hidden></button><button id="send" aria-label="发送"></button></div>
 </div>

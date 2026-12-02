@@ -722,10 +722,14 @@
   });
   $('send').onclick = () => {if (!$('send').disabled) {publish('send');composer.focus();}};
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['cancel-edit','cancelEdit'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
-  $('search-source').onchange = () => send('searchSource',{source:$('search-source').value});
+  $('search-source').onclick = () => {
+    const rect=$('search-source').getBoundingClientRect();
+    send('searchMenu',{x:rect.left,y:rect.top});
+  };
   const agentModel = () => state?.agent ? (state.agentOptions||[]).find(o=>o.category==='model') : null;
   const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
-  const selectedOption = option => option?.options.find(o=>o.value===option.currentValue)?.name||'';
+  const choiceLabel = (option,choice) => option?.category==='thought_level'&&/^provider default$/i.test(choice?.name||'')?'Default':choice?.name||'';
+  const selectedOption = option => choiceLabel(option,option?.options.find(o=>o.value===option.currentValue));
   function closeModels(restoreFocus=false) {
     if(!$('models').hidden&&!modelClosing)animateModels(false);
     pendingModelChoice=null;
@@ -844,7 +848,7 @@
       row('模型',state.agent?(selectedOption(agentModel())||state.provider):(state.model||'选择模型'),'model');
       if(!state.agent&&state.reasoningLevels?.length) {
         const selected=state.reasoningLevels.find(o=>o.value===state.reasoningEffort);
-        row('推理等级',selected?.name||state.reasoningDefault||'自动','reasoning');
+        row('推理等级',selected?.name||'','reasoning');
       }
       for(const option of (state.agentOptions||[]).filter(o=>o.category!=='model'&&o.options.length))
         row(optionLabel(option),selectedOption(option),'option:'+option.id);
@@ -857,7 +861,7 @@
       $('model-list').append(b);return b;
     };
     if(modelPane==='reasoning') {
-      for(const choice of [{value:'',name:'自动'},...(state.reasoningLevels||[])]) {
+      for(const choice of state.reasoningLevels||[]) {
         const b=appendChoice(choice.name,choice.value===state.reasoningEffort,
           ()=>{send('reasoning',{value:choice.value});returnToModelSettings();});
         b.disabled=state.archived;b.dataset.reasoningValue=choice.value;
@@ -875,7 +879,7 @@
           if(choice.group && group!==choice.group) {
             group=choice.group;$('model-list').append(node('div','model-group small muted',group));
           }
-          const b=appendChoice(choice.name,choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
+          const b=appendChoice(choiceLabel(option,choice),choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
           visibleChoices++;
           b.disabled=state.busy||state.agentConfiguring||state.archived;
           b.dataset.configOption=option.id;b.dataset.configValue=choice.value;
@@ -1072,10 +1076,8 @@
     $('stop').hidden=!state.busy;$('attach').disabled=state.archived || state.loadingFiles;
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
     $('search-enabled').hidden=state.agent;$('search-source-control').hidden=state.agent;
-    preserve('signature',$('search-source'),signature(state.searchSources),() => {
-      $('search-source').replaceChildren(...state.searchSources.map(source => {const o=node('option','',source.title);o.value=source.id;o.disabled=!source.enabled;return o;}));
-    });
-    $('search-source').value=state.searchSource;
+    $('search-source').title=state.searchSource==='automatic'?`自动 · ${state.automaticSearchTitle}`:
+      state.searchSources.find(source=>source.id===state.searchSource)?.title||'选择联网方式';
     const model=agentModel();
     const current=model?.options.find(o=>o.value===model.currentValue);
     const label=state.agent?(current?.name||state.provider):(state.model||'选择模型');
@@ -1084,7 +1086,7 @@
       (state.reasoningLevels||[]).find(o=>o.value===state.reasoningEffort)?.name||'';
     preserve('label',$('model-button'),signature([label,effortLabel]),()=> {
       const chevron=node('span','model-chevron','⌃');chevron.setAttribute('aria-hidden','true');
-      $('model-button').replaceChildren(node('span','truncate',label),
+      $('model-button').replaceChildren(node('span','model-name truncate',label),
         ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]),chevron);
     });
     $('model-button').title=state.agent?

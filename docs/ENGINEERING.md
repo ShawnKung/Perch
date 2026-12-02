@@ -103,6 +103,8 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 ## 模型供应商、协议与联网
 
 - 供应商配置使用可编辑且唯一的 Provider ID；钥匙串身份使用不可变 UUID，改名称或 ID 不丢密钥。探测模型需勾选后加入目录，不自动替换已选模型。
+- 新建供应商默认自动适配，手动协议及联网覆盖收进高级设置；旧配置缺少自动字段时保留手动行为。`AICapability.swift` 对单个模型按需发送短探测，聊天仅在接口拒绝时尝试其他协议，鉴权、限流、网络错误停止；每次检测总期限 90 秒，可取消，不随打开设置或读取目录批量调用。
+- 检测记录绑定供应商 UUID、规范化连接、协议设置、模型真实 ID 与凭据摘要，只有点击确定才落库。连接或凭据变化使证据失效，备份导入清除检测结果。菜单、聊天和队列共用配置解析；请求不因失败自行重复发送。目录中的推理选项也先保留在草稿中，ACP 的能力仍由外部 Agent 管理。
 - 接入 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages，按对应 SSE、附件、模型列表及工具回放协议实现；不写入私有服务地址、真实 Key 或专用环境变量名。
 - 执行边界：`AIChat.swift` 的 AIController 管理 owner、会话、草稿、队列、归档和 requestID；`AIConfiguration.swift`、`AIConversation.swift` 分别维护配置与兼容数据结构。`AIModelRuntime.swift` 接收冻结的 `AITurnInput`，独立执行 HTTP/SSE 与模型工具循环；供应商协议解析在 `AIModelProtocol.swift`。执行器通过 `AIExecutionEvent` 输出消息快照、阶段、Agent binding 或权限，控制器校验会话及 requestID 后应用，视图不拥有请求。
 - 外部执行使用 ACP v1 stdio JSON-RPC，与内置模型运行时并存，不把 ACP 当成模型 API 协议。`ACPConnection` 只处理进程、帧、请求关联、超时与退出；`ACPRuntime` 负责能力协商、Agent 会话、prompt、工具/计划/授权事件。参考 [Zed 外部 Agent](https://zed.dev/docs/ai/external-agents)、[ACP v1](https://agentclientprotocol.com/protocol/v1/initialization) 和 [Codex 客户端/执行服务边界](https://developers.openai.com/codex/app-server/)；Codex app-server 本身不等于 ACP。
@@ -111,18 +113,20 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - ACP 展示顺序由 `AIMessage.agentBlocks` 保存：正文与思考只保存一次，块引用 UTF-16 范围、tool ID 或计划状态；连续同类文字合并，工具更新不移动已有块。WebKit 复用稳定节点，引用索引排除思考和工具。旧存档无顺序记录时，将工具显示在回答之前，不补造时间线。
 - ACP 工具的 `locations` 与 diff 文件路径保存为可选的 `AIAgentFileLocation`，状态更新省略位置时保留原值；旧工具存档仍可解码。聊天文件链接以普通 Markdown 解析，但渲染时将本地目标改为内部锚点，继续经过 DOMPurify，不放开任意 URI 协议。`AIChatPageController` 校验主框架、会话和助手消息中的目标，再由 `AILocalFileLink` 解析本机绝对路径、文件 URI 或会话 binding 保存的工作目录；唯一匹配的 ACP 文件位置优先解析裸文件名，不扫描磁盘。左键通过 NSWorkspace 打开，右键使用原生菜单打开或在 Finder 中显示；执行菜单动作前重新校验文件存在和可读。远程文件 URI、其他协议、歧义路径和失效文件显示错误，不改变会话或草稿。文件 URI 的行号片段不传给系统默认应用；不实现远程下载、路径映射或任意编辑器行号协议。
 - Agent 模型选择使用标准 [Session Config Options](https://agentclientprotocol.com/protocol/session-config-options)：读取 new/resume/load 的 configOptions，接受 config_option_update，在会话空闲时通过 session/set_config_option 设置有序 select 选项（含提供方分组）。启动和启用配置后，控制器在后台为每个 Agent 准备一个会话并读取选项，不创建聊天历史、不发送 prompt；首次使用领取准备好的会话并补充后台准备，已有绑定仍按原会话恢复。停用、删除、配置变化和退出释放未领取会话。连接状态归运行层，菜单只展示转圈、就绪和标红失败，允许重试；管道关闭、超时及协议失败均更新状态。Agent 持有实际选择；未知类型忽略。binding 标记复制历史尚未发送，首次提示词仍携带必要的参考历史。
-- 直连推理选项保留模型目录的 supported_reasoning_levels / reasoning_efforts 和默认值；缺少等级但有默认值时，尝试兼容目录的 client_version 查询，失败不影响模型列表。选项不从模型名称推断；官方思考接口按公开文档提供端点能力配置。已选等级保存在会话和新会话默认值，排队时冻结，运行时分别发送 reasoning_effort、reasoning.effort、output_config.effort；未选择时保留接口默认，未公布能力时隐藏选择项。菜单打开、关闭和层级高度采用 Web Animations API，减少动态效果时立即完成。
+- 直连推理选项读取标准目录的 reasoning.supported_efforts / default_effort，并兼容 supported_reasoning_levels / reasoning_efforts 等目录字段，保留上游原值与顺序，不添加额外选项或从模型名称推断；官方思考接口按公开文档提供端点能力配置。优先恢复会话的有效选择，其次使用各供应商模型独立记忆的偏好，否则取列表中间偏低档；既有会话不受其他会话后来修改的偏好影响。选择与未发送草稿跨重启保留，排队时冻结，运行时分别发送 reasoning_effort、reasoning.effort、output_config.effort；未公布能力时隐藏选择项。菜单打开、关闭和层级高度采用 Web Animations API，减少动态效果时立即完成。
 - `AIBrowserContext` 共用正文/HTML 提取，`AIBrowserAccess` 冻结已引用页面、URL 和编号，导航或轮次结束使权限失效。支持 HTTP MCP 的 Agent 在建会话时注册 `ACPBrowserServer`：仅回环监听、随机凭据、校验 Host/Origin、请求大小与生命周期，只提供 get_page_html。MCP 地址只能在创建/恢复时注册，故监听器随会话保留，具体读取能力仅在活动轮次有效；未支持 HTTP MCP 时明确提示只提供快照。外部进程拥有用户账户权限，合作式协议授权不等于操作系统沙箱。
 - Agent 配置导入后禁用，不从备份自动执行。模型钥匙串密钥不传给 Agent；Agent 的认证、模型和搜索策略由其原生配置管理。`make test-acp` 使用合成子进程、临时历史、回环 HTTP 和隔离原生点击事件验证协议与权限，无真实账号或浏览数据。
 - Responses 使用 instructions/input 及 input_text/input_image，不请求远端存储会话；失败和未完成事件必须报错。工具 ID 和重复完整名称幂等处理，参数增量不能去重，保留旧存档兼容。
 - 消息思考字段独立于正文、搜索记录和工具回放；展示限额不能中止回答。原生搜索证据限额只统计搜索内容，不统计普通正文、思考或工具参数。
-- 联网能力由供应商显式声明，不能根据名称、品牌或私有地址猜测。自动模式只选一个后端，优先原生，失败不静默回退。
+- 联网能力使用按模型验证的服务端工具或用户手动覆盖，不能根据模型名称、普通文字链接或 HTTP 200 猜测。检测要求完整响应与结构化搜索完成证据，搜索失败不能标成已验证，引用是否返回单独记录；未观测到搜索保持未验证。自动模式只选一个后端，优先已验证的原生搜索，其次已配置的独立服务，失败不静默回退。
 - 联网开关与来源选择独立持久化，关闭保留来源，改来源不自动开启。旧 off 值兼容关闭加自动；失效但已选择的路线保持可见。
-- standard 原生搜索通过同供应商 Responses 执行，保留模型、UUID 和 Key，不写回配置；关闭和独立搜索仍按配置协议执行。已有明确 deepSeek 值不猜测迁移。
+- standard 原生搜索在 Chat Completions 配置下通过同供应商 Responses 执行，在 Anthropic 配置下使用对应工具；自动模式按该模型已验证的搜索接口执行。保留模型、UUID 和 Key，不写回手动协议；关闭和独立搜索按聊天协议执行。已有明确 deepSeek 值不猜测迁移。
 - 独立搜索使用独立配置与钥匙串账户，按 DeepSeek HTTP Search 协议发送 query/count/need_content；num 可作 count 的参数别名，两者同时存在必须一致。
+- 独立搜索可配置多个供应商，由 `AISearchSettings` 统一保存列表和当前选择，各项密钥独立；编辑不切换当前项，删除当前项后选列表首项。旧单项配置保留 UUID 迁移，备份版本 4 保存完整列表与逐项密钥，兼容版本 1–3。运行和排队请求保留受理时选定的配置。
 - 搜索仅由模型工具调用执行，保留响应、参数和调用预算。来源过滤非 HTTP(S) 或含凭据 URL，来源及用量进入历史和导出。
 - 提示词采用通用时效性、来源、证据和不确定性规则；提供当前日期与时区，不伪造知识截止日期，不为单个回答案例增加特例。
 - 供应商编辑页使用直接密钥输入，不主动执行环境变量导入。旧 keyEnvironment 只兼容读写；AIEnvironment 仅用于明确授权的隔离 CLI 连接检查。
+- 设置中的新增模型、搜索供应商和 Agent 由 Swift 消息桥生成临时配置，仅点「确定」才加入配置列表并写入密钥；返回及打开聊天不隐式保存。编辑中的密钥撤销在确定时提交，模型目录探测不持久化未确认的能力变化。独立编辑页共用左侧返回、右侧标题，返回图标与表单文字左边缘对齐。
 
 ## 数据、签名与安全边界
 
@@ -134,7 +138,7 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - 安装先暂存并验证新包，再替换；退出超时则中止，替换或签名验证失败恢复旧包。临时回滚包成功后清理；源码构建的本机签名不等于 Developer ID 或公证。
 - 不自动修改系统信任、钥匙串搜索列表或系统权限，不绕过密码访问认证、macOS 访问控制或 TLS 校验，不自动降低到 HTTP。
 - 浏览器导入源库只读，锁定数据库仅在受限临时快照上恢复。保留源隔离和分区 Cookie 跳过行为。
-- 设置备份由 `src/App/Backup.swift` 定义版本化 ZIP，v3 按 `BackupScope` 只编码勾选的设置、AI 配置和书签与标签组，兼容 v1 全量及 v2 分类备份；旧备份没有标签组时不覆盖现有分组。标签组统一导出为隐藏快照，导入校验网址、归属及 ID，生成新的组和标签 ID、清除 AI 会话关联，已有打开页面保留并解除旧分组。新增常规设置只维护原有 Codable 模型，不另列导出字段。布局偏好统一使用 `LayoutPreference` 键，捕获与恢复遍历其全部 case；新增独立配置模型时须接入 SettingsBackup 及 Store 的校验/应用流程。
+- 设置备份由 `src/App/Backup.swift` 定义版本化 ZIP，v4 按 `BackupScope` 只编码勾选的设置、AI 配置和书签与标签组，兼容 v1 全量、v2 分类及 v3 标签组备份；旧备份没有标签组时不覆盖现有分组。标签组统一导出为隐藏快照，导入校验网址、归属及 ID，生成新的组和标签 ID、清除 AI 会话关联，已有打开页面保留并解除旧分组。新增常规设置只维护原有 Codable 模型，不另列导出字段。布局偏好统一使用 `LayoutPreference` 键，捕获与恢复遍历其全部 case；新增独立配置模型时须接入 SettingsBackup 及 Store 的校验/应用流程。
 - ZIP 只允许单个 `perch-backup.json`，限压缩文件 32 MB、正文 16 MB、书签 50,000 个及 64 层，不将归档路径解压到磁盘。先校验和编码，再暂存新密钥、注册快捷键与登录项，失败恢复原快捷键并清理暂存密钥，成功后统一写入所选类别。损坏的本机配置禁止被对应类别的导入导出覆盖。
 - AI 密钥默认不导出，勾选后包含已保存的模型和搜索密钥；ZIP 为明文、文件权限 0600，临时目录 0700 且完成后清理。始终不含密码、Cookie、访问历史或会话，标签仅保存分组内的标题与地址及应用元数据。导入配置重新生成凭据 UUID、清除旧账户与环境变量绑定，密钥写入新账户且不覆盖或删除本机已有账户。运行请求保持原配置，备份未含的密钥需重新填写。
 - 导入窗口位置由 AppDelegate 立即恢复并适配当前屏幕，全屏或切换期间推迟到退出全屏；等待期间不让窗口移动/缩放通知覆盖导入位置。

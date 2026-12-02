@@ -7,7 +7,8 @@ struct AISearchMenu: View {
     @ObservedObject var ai: AIController
     let tab: UUID
     var body: some View {
-        let native = ai.provider(for: tab).nativeSearch.definition(protocol: ai.provider(for: tab).apiProtocol) != nil
+        let resolved = ai.provider(for: tab).resolved(for: ai.model(for: tab), searching: true)
+        let native = resolved.nativeSearch.definition(protocol: resolved.apiProtocol) != nil
         let choice = ai.searchChoice(for: tab)
         let enabled = ai.searchEnabled(for: tab)
         HStack(spacing: 2) {
@@ -29,7 +30,8 @@ struct AISearchMenu: View {
                 .help(enabled ? "联网已开启 · 点击关闭" : "联网已关闭 · 点击开启")
             Menu {
                 Picker("联网方式", selection: Binding(get: { choice }, set: { ai.setSearchSource($0, tab: tab) })) {
-                    Text("自动").tag(AISearchChoice.automatic)
+                    (Text("自动") + Text("    \(ai.automaticSearchTitle(for: tab))").foregroundColor(.secondary))
+                        .tag(AISearchChoice.automatic)
                     Text(native ? "模型原生搜索" : "模型原生搜索（未启用）")
                         .tag(AISearchChoice.native).disabled(!native)
                     if let search = ai.searchConfiguration {
@@ -38,12 +40,6 @@ struct AISearchMenu: View {
                         Text("独立搜索（未配置）").tag(AISearchChoice.deepSeek).disabled(true)
                     }
                 }.pickerStyle(.inline).labelsHidden()
-                if choice == .automatic {
-                    Divider()
-                    Text(native ? "自动选择：模型原生搜索" :
-                         ai.searchHasKey ? "自动选择：\(ai.searchConfiguration?.name ?? "独立搜索")" :
-                         "暂无可用的联网方式").disabled(true)
-                }
             } label: {
                 Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.gray).frame(width: 18, height: 28).contentShape(Rectangle())

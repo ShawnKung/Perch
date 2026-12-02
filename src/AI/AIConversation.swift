@@ -218,6 +218,7 @@ struct AIConversationArchive: Codable {
     var drafts: [UUID: AIChatDraft]?
     var newChatOwners: [UUID: UUID]?
     var newChatModel: AIModelSelection?
+    var modelReasoningEfforts: [UUID: [String: String]]?
 }
 
 struct AIModelSelection: Codable {

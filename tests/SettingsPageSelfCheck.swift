@@ -220,20 +220,64 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[inert]')?.textContent.includes('Imported child')")
         try await fixture.click(".bookmark-disclosure", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[data-expanded]')?.textContent.includes('Imported child')")
-        try await script("document.querySelector('#bookmark-list').scrollTop=120;")
+        try await AIChatPageSelfCheck.waitFor(web, """
+            !document.querySelector('.bookmark-children[data-expanded]').getAnimations().some(a=>a.playState==='running')
+            """)
+        let bookmarkScroll = try await web.callAsyncJavaScript("""
+            const list=document.querySelector('#bookmark-list');
+            list.scrollTop=120;
+            return list.scrollTop;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient) as? Double
+        guard let bookmarkScroll, bookmarkScroll > 0 else { throw PerchError("Imported bookmark fixture must allow scrolling") }
         try await route(.about, "!document.querySelector('#search').hidden")
         store.browser?.goBack()
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#bookmark-list')?.scrollTop===120")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#bookmark-list')?.scrollTop===offset",
+                                             arguments: ["offset": bookmarkScroll])
         var model = AIConfiguration(provider: .custom, baseURL: "https://model-fixture.invalid/v1", model: "fixture")
         model.name = "Fixture model provider"
         precondition(store.ai.save(model, key: "fixture-key-not-for-html"))
         try await route(.ai, "Boolean(document.querySelector('[data-provider]'))")
+        let searchCount = store.ai.searchProviders.count
+        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-page-heading h2')?.textContent==='添加联网搜索供应商'")
+        precondition(store.ai.searchProviders.count == searchCount)
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const header=document.querySelector('.ai-page-heading'),
+                icon=header.querySelector('svg').getBoundingClientRect(),
+                field=document.querySelector('.ai-grid .entry-field').getBoundingClientRect(),
+                title=header.querySelector('h2');
+                return Math.abs(icon.left+1-field.left)<1 &&
+                    getComputedStyle(title).textAlign==='right' &&
+                    Math.abs(title.getBoundingClientRect().right-field.right)<1;})()
+            """, "Secondary editor arrow must align with form labels and title must stay on the right")
+        try await fixture.click(".ai-page-heading .settings-back", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
+        try await AIChatPageSelfCheck.waitFor(web, "window.settingsFixtureState?.ai?.draftSearch===null")
+        precondition(store.ai.searchProviders.count == searchCount)
+        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('.ai-editor:not([hidden]) input[placeholder="搜索供应商名称"]')!==null
+            """)
+        try await script("document.querySelector('input[placeholder=\"搜索供应商名称\"]').value='Synthetic confirmed search';")
+        try await fixture.click("[data-action='confirm-settings']", web: web)
+        try await AISelfCheck.wait { store.ai.searchProviders.count == searchCount + 1 }
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         let aiBounds = try await web.evaluateJavaScript(bounds) as? [Double]
         precondition(aiBounds != nil && aiBounds == standardBounds)
         try await AIChatPageSelfCheck.check(web, "!document.querySelector('input[type=password]')",
                                              "AI overview must keep credential fields in the editor")
         try await fixture.click("[data-provider] button", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-editor:not([hidden]) input[type=password]') !== null")
+        try await AIChatPageSelfCheck.check(web, """
+            document.querySelector('.ai-advanced-toggle')?.getAttribute('aria-expanded')==='false' &&
+                document.querySelector('.ai-advanced-body')?.inert===true
+            """, "Advanced provider fields must start collapsed")
+        try await fixture.click(".ai-advanced-toggle", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('.ai-advanced-toggle')?.getAttribute('aria-expanded')==='true' &&
+                document.querySelector('.ai-advanced-body')?.inert===false &&
+                !document.querySelector('.ai-advanced-body').getAnimations().some(a=>a.playState==='running')
+            """)
         try await fixture.click(".ai-editor input[placeholder='模型供应商名称']", web: web)
         try await fixture.key(48, "\t")
         try await AIChatPageSelfCheck.check(web, """
@@ -261,7 +305,28 @@ enum SettingsPageSelfCheck {
             document.querySelector('.ai-editor input[type=password]')?.value===''
             """)
         try await fixture.click(".ai-editor-heading button", web: web)
-        try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "Updated fixture provider" } }
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
+        precondition(store.ai.providers.contains { $0.name == "Fixture model provider" })
+        precondition(!store.ai.providers.contains { $0.name == "Updated fixture provider" })
+        try await fixture.click("[data-provider] button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-editor').hidden")
+        try await fixture.click(".ai-advanced-toggle", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('.ai-advanced-body')?.inert===false &&
+                !document.querySelector('.ai-advanced-body').getAnimations().some(a=>a.playState==='running')
+            """)
+        try await script("document.querySelector('input[placeholder=\"模型供应商名称\"]').value='Updated fixture provider';")
+        try await fixture.click("[data-action='confirm-settings']", web: web)
+        do {
+            try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "Updated fixture provider" } }
+        } catch {
+            let detail = try? await web.callAsyncJavaScript("""
+                return JSON.stringify({receipt:window.settingsFixtureState?.receipt,error:window.settingsFixtureState?.error,
+                    status:document.querySelector('#status')?.textContent,
+                    editor:document.querySelector('.ai-editor')?.outerHTML});
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            throw PerchError("Provider confirmation failed: \(detail ?? "unavailable"); \(error.localizedDescription)")
+        }
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-overview:not([hidden])')?.innerText.includes('Updated fixture provider')")
         _ = try store.passwords.save([SavedPassword(origin: "https://settings-fixture.invalid/", username: "fixture-user", password: "fixture-secret-not-for-html")])
         try await route(.passwords, "document.querySelector('#password-list')?.textContent.includes('fixture-user')===true")

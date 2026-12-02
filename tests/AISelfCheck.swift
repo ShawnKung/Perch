@@ -196,43 +196,55 @@ enum AISelfCheck {
         let ai = AIController(defaults: defaults, conversationDirectory: directory)
         defer { ai.shutdown() }
         var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/reasoning", model: "fixture")
-        precondition(ai.save(config, key: "synthetic-key"))
+        func check(_ condition: @autoclosure () -> Bool, line: UInt = #line) throws {
+            guard condition() else { throw PerchError("Reasoning capability assertion failed at line \(line) (\(config.apiProtocol.rawValue))") }
+        }
+        try check(ai.save(config, key: "synthetic-key"))
         let names = try await ai.models(for: config, key: "")
-        precondition(names == ["fixture", "alternate"])
+        guard names == ["fixture", "alternate"] else { throw PerchError("Unexpected reasoning catalog: \(names)") }
         let discovered = ai.providers.first(where: { $0.id == config.id })!.reasoningOptions
-        precondition(discovered["fixture"]?.levels == ["low", "high"] && discovered["alternate"] == nil)
+        guard discovered["fixture"]?.levels == ["low", "high"] && discovered["alternate"] == nil else {
+            throw PerchError("Unexpected reasoning capabilities: \(discovered)")
+        }
         config.baseURL = baseURL + "/v1"; config.models = names; config.reasoningOptions = discovered
         for apiProtocol in AIProtocol.allCases {
             config.apiProtocol = apiProtocol
-            precondition(ai.save(config))
+            try check(ai.save(config))
             let tab = UUID()
             ai.selectModel("fixture", provider: config.id, tab: tab)
             ai.selectReasoningEffort("high", tab: tab)
-            precondition(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
+            try check(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
             ai.selectReasoningEffort("low", tab: tab)
-            precondition(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
-            precondition(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
+            try check(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
+            try check(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
             ai.selectReasoningEffort("invalid", tab: tab)
-            precondition(ai.reasoningEffort(for: tab) == "low")
+            try check(ai.reasoningEffort(for: tab) == "low")
             ai.selectReasoningEffort("high", tab: tab)
             try await wait { ai.sessions[tab]?.requestID == nil && (ai.queuedMessages[tab] ?? []).isEmpty }
-            precondition(ai.sessions[tab]?.error == nil && ai.sessions[tab]?.messages.last?.text == "Effort verified")
+            try check(ai.sessions[tab]?.error == nil && ai.sessions[tab]?.messages.last?.text == "Effort verified")
             let restored = AIController(defaults: defaults, conversationDirectory: directory)
-            precondition(restored.reasoningEffort(for: tab) == "high")
+            try check(restored.reasoningEffort(for: tab) == "low")
             let fork = ai.forkConversation(ai.sessions[tab]!.id)!
-            precondition(ai.conversations[fork]?.reasoningEffort == "high")
+            try check(ai.conversations[fork]?.reasoningEffort == "low")
             let newTab = UUID()
-            precondition(restored.reasoningEffort(for: newTab) == "high")
+            guard restored.reasoningEffort(for: newTab) == "high" else {
+                throw PerchError("New draft effort: \(restored.reasoningEffort(for: newTab) ?? "nil")")
+            }
             restored.shutdown()
+            ai.selectReasoningEffort("high", tab: tab)
             ai.selectReasoningEffort("", tab: tab)
-            precondition(ai.send("Effort automatic fixture", tab: tab, browser: nil, usePage: false))
+            try check(ai.reasoningEffort(for: tab) == "high")
+            try check(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
             try await wait { ai.sessions[tab]?.requestID == nil }
-            precondition(ai.sessions[tab]?.error == nil)
+            try check(ai.sessions[tab]?.error == nil)
             ai.selectModel("alternate", provider: config.id, tab: tab)
             ai.selectReasoningEffort("high", tab: tab)
-            precondition(ai.reasoningEffort(for: tab) == nil)
+            try check(ai.reasoningEffort(for: tab) == nil)
+            try check(ai.send("Effort unsupported fixture", tab: tab, browser: nil, usePage: false))
+            try await wait { ai.sessions[tab]?.requestID == nil }
+            try check(ai.sessions[tab]?.error == nil)
         }
-        print("PASS: model metadata/extended catalog, supported effort discovery, three protocol request fields, queued effort snapshot, persistence, fork, automatic and unsupported rejection")
+        print("PASS: standard catalog effort discovery, three protocol request fields, queued effort snapshot, persistence, fork, invalid choice rejection and unsupported omission")
     }
     static func draftReuse(baseURL: String) async throws {
         let suite = "dev.perch.draft-reuse.\(UUID())", defaults = UserDefaults(suiteName: suite)!
@@ -505,7 +517,8 @@ enum AISelfCheck {
         search.baseURL = baseURL + "/v1"
         precondition(search.endpoint?.path == "/v1/tools/search")
         precondition(ai.save(model, key: "synthetic-key") && ai.saveSearch(search, key: "synthetic-search-key"))
-        let stored = String(data: defaults.data(forKey: "aiSearchProvider")!, encoding: .utf8)!
+        precondition(ai.automaticSearchTitle(for: UUID()) == search.name)
+        let stored = String(data: defaults.data(forKey: "aiSearchProviders")!, encoding: .utf8)!
         precondition(!stored.contains("synthetic-search-key") && model.account != search.account)
         for args in ["not-json", "[]", "{}", "{\"query\":\"\"}", "{\"query\":\"q\",\"count\":true}", "{\"query\":\"q\",\"count\":1.2}", "{\"query\":\"q\",\"count\":11}", "{\"query\":\"q\",\"url\":\"https://example.com\"}",
                      "{\"query\":\"q\",\"num\":true}", "{\"query\":\"q\",\"num\":1.2}", "{\"query\":\"q\",\"num\":11}",
@@ -652,15 +665,22 @@ enum AISelfCheck {
         precondition(ai.sessions[nativeQueue]?.error == nil && ai.sessions[nativeQueue]?.messages.last?.searchSources?.count == 1)
         model.apiProtocol = .openAI; model.nativeSearch = .none
         precondition(ai.save(model) && ai.searchRoute(for: UUID()) == .deepSeek)
+        precondition(ai.automaticSearchTitle(for: UUID()) == search.name)
         let queued = UUID()
         ai.setSearchChoice(.off, tab: queued)
         precondition(ai.send("queue first fixture", tab: queued, browser: nil, usePage: false))
         ai.setSearchChoice(.deepSeek, tab: queued)
         precondition(ai.send("Search external fixture", tab: queued, browser: nil, usePage: false))
         precondition(ai.queuedMessages[queued]?.first?.searchChoice == .deepSeek)
+        var alternative = AISearchConfiguration()
+        alternative.baseURL = baseURL + "/search-error"
+        precondition(ai.saveSearch(alternative, key: "synthetic-alternative-key"))
+        ai.selectSearch(alternative.id)
+        precondition(ai.queuedMessages[queued]?.first?.searchConfiguration?.id == search.id)
         ai.setSearchChoice(.off, tab: queued)
         try await wait { ai.sessions[queued]?.requestID == nil && (ai.queuedMessages[queued] ?? []).isEmpty }
         precondition(ai.sessions[queued]?.messages.last?.searchStatus == "搜索完成")
+        ai.deleteSearch(alternative.id)
         search.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(search))
         let failed = UUID()
@@ -679,7 +699,8 @@ enum AISelfCheck {
         ai.removeSearchKey()
         precondition(ai.searchRoute(for: UUID()) == .off && ai.ready)
         ai.deleteSearch()
-        precondition(defaults.data(forKey: "aiSearchProvider") == nil)
+        precondition(ai.searchProviders.isEmpty && AIController(defaults: defaults).searchProviders.isEmpty)
+        defaults.removeObject(forKey: "aiSearchProviders")
         let damaged = Data("damaged".utf8)
         defaults.set(damaged, forKey: "aiSearchProvider")
         let protected = AIController(defaults: defaults)
@@ -709,6 +730,20 @@ enum AISelfCheck {
         let legacy = try JSONSerialization.data(withJSONObject: ["provider": AIProvider.custom.rawValue, "baseURL": baseURL + "/v1", "model": "fixture"])
         let migrated = try JSONDecoder().decode(AIConfiguration.self, from: legacy)
         precondition(migrated.keyEnvironment == nil && migrated.endpoint == config.endpoint && migrated.models == ["fixture"] && migrated.legacyAccount != nil && migrated.nativeSearch == .none)
+        precondition(!migrated.automaticProtocol && !migrated.automaticSearch)
+        precondition(!AICapabilityProbe.searchCompleted(["type": "response.web_search_call.in_progress"]))
+        precondition(!AICapabilityProbe.searchCompleted(["text": "Searched https://example.com"]))
+        precondition(AICapabilityProbe.searchCompleted(["type": "web_search_call", "status": "completed"]))
+        precondition(AICapabilityProbe.searchFailed(["content": [["type": "web_search_tool_result_error"]]]))
+        var detectedModel = config
+        detectedModel.automaticProtocol = true; detectedModel.automaticSearch = true
+        detectedModel.capabilities["fixture"] = AIModelCapability(connection: detectedModel.capabilityConnection,
+            credential: AIModelCapability.credentialID("synthetic-key"), chatProtocol: .openAI,
+            search: .standard, searchProtocol: .responses)
+        precondition(detectedModel.resolved(for: "fixture", searching: true).apiProtocol == .responses)
+        precondition(detectedModel.resolved(for: "other").nativeSearch == .none)
+        detectedModel.baseURL = "https://changed-fixture.invalid/v1"
+        precondition(detectedModel.capability(for: "fixture") == nil)
         for value in ["https://user:pass@example.com", "https://example.com/v1?key=secret",
                       "https://example.com/#secret", "file:///tmp", "https:///"] {
             precondition(AIConfiguration(provider: .custom, baseURL: value, model: "fixture").endpoint == nil)
