@@ -247,6 +247,7 @@
     for (let tail = last.nodeType === Node.TEXT_NODE ? last : walker.previousNode(); tail && offset > from; tail = walker.previousNode()) {
       const end = offset;
       offset -= tail.length;
+      if (tail.parentElement.closest('math,.perch-math')) continue;
       if (!thinking && tail.parentElement.closest('pre,code,table,blockquote,svg,button,.mermaid-diagram,.quoted-text,a')) continue;
       const start = Math.max(0,from-offset), limit = Math.min(end,value.length)-offset;
       if (start < limit) groups.push({tail,offset,start,limit});
@@ -314,7 +315,7 @@
       }
       return renderLink.call(this,token);
     };
-    root.innerHTML = DOMPurify.sanitize(marked.parse(value.text,{gfm:true,breaks:true,renderer}),{
+    perchRenderMarkdown(root,value.text,{gfm:true,breaks:true,renderer},{
       USE_PROFILES:{html:true}, FORBID_TAGS:['style','form','iframe','img','button','input','select','textarea'], FORBID_ATTR:['style','id','name']
     });
     root.querySelectorAll('pre').forEach(pre => {

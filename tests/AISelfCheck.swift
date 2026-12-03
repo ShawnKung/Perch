@@ -1492,6 +1492,72 @@ enum AISelfCheck {
         try await chatUI(config: uiConfiguration)
         try await markdown()
     }
+    static func mathSyntaxChecks(web: WKWebView, world: WKContentWorld) async throws {
+        let result = try await web.callAsyncJavaScript(#"""
+        const root=document.createElement('div');
+        root.style.cssText='width:260px;font-size:13px';
+        document.body.append(root);
+        const check=(value,message)=>{if(!value)throw new Error(message)};
+        const render=text=>perchRenderMarkdown(root,text,{gfm:true,breaks:true},
+          {USE_PROFILES:{html:true},FORBID_TAGS:['style','form','iframe','img','button'],FORBID_ATTR:['style','id']});
+        try {
+          render(String.raw`Inline $x_i^2$ and \(\lambda=\frac{h}{p}\).
+
+        $$\sum_{i=1}^n x_i$$
+
+        \[
+        \begin{pmatrix}1&2\\3&4\end{pmatrix}
+        \]`);
+          check(root.querySelectorAll('math').length===4,'All four TeX delimiters');
+          const fraction=root.querySelector('mfrac'),cells=root.querySelectorAll('mtd');
+          check(fraction.children[0].getBoundingClientRect().bottom<fraction.children[1].getBoundingClientRect().top,'Fraction layout');
+          check(cells.length===4 && cells[0].getBoundingClientRect().y<cells[2].getBoundingClientRect().y,'Matrix layout');
+          check(!root.querySelector('annotation'),'No hidden source duplication');
+          render(String.raw`Prices $5 and $10, escaped \$x\$, and `+'`$x$ \\(y\\)`'+`
+
+        \`\`\`latex
+        $z$ \\[x\\]
+        \`\`\``);
+          check(!root.querySelector('math') && root.querySelectorAll('code').length===2,'Prices, escaped dollars and code stay literal');
+          check(root.querySelector('pre code').textContent.includes('$z$'),'Fenced TeX source stays copyable');
+          render(String.raw`**Value $x_1$**.
+
+        > Quoted \(\frac{1}{2}\).
+
+        | Name | Value |
+        |---|---|
+        | Formula | $y^2$ |`);
+          check(root.querySelector('strong math') && root.querySelector('blockquote math') && root.querySelector('td math'),'Markdown nesting');
+          render('_The formula is $a_ b=c_ d$._');
+          check(root.querySelector('em math msub') && root.querySelectorAll('math').length===1,'Outer emphasis cannot consume TeX underscores');
+          const unfinished=String.raw`\[\frac{h}{`;
+          render(unfinished);
+          check(!root.querySelector('math') && root.textContent.trim()===unfinished,'Incomplete stream preserves original TeX');
+          const inlineUnfinished=String.raw`$x_i_`;
+          render(inlineUnfinished);
+          check(!root.querySelector('math,em') && root.textContent.trim()===inlineUnfinished,'Incomplete inline TeX is not Markdown emphasis');
+          render(String.raw`\[\frac{h}{p}\]`);
+          check(root.querySelector('mfrac'),'Completed stream renders');
+          const invalid=String.raw`\(\notARealCommand{x}\)`;
+          render(invalid);
+          check(!root.querySelector('math') && root.textContent.trim()===invalid,'Invalid TeX preserves original source');
+          render(String.raw`$\href{javascript:alert(1)}{x}$ $\includegraphics{https://fixture.invalid/image}$`);
+          check(!root.querySelector('a,img,iframe,style,script'),'TeX cannot introduce links or external resources');
+          render(String.raw`$\gdef\sharedMacro{x}\sharedMacro$`);
+          check(root.querySelector('math'),'Message-local macro works');
+          render(String.raw`$\sharedMacro$`);
+          check(!root.querySelector('math'),'Macros cannot escape a message render');
+          render(String.raw`$$`+Array(80).fill('x_i').join('+')+String.raw`$$`);
+          const display=root.querySelector('.perch-math-display');
+          check(display && display.scrollWidth>display.clientWidth && display.clientWidth<=260,'Long formula scrolls within message width');
+          display.scrollLeft=30;
+          check(display.scrollLeft>0,'Formula supports horizontal scrolling');
+          return true;
+        } finally {root.remove();}
+        """#, arguments: [:], in: nil, contentWorld: world)
+        guard result as? Bool == true else { throw PerchError("Math syntax checks failed") }
+        print("PASS: local TeX delimiters, native fractions/matrices, Markdown nesting, code/currency, stream completion, invalid source, trust boundary, macro isolation and long-formula scrolling")
+    }
     static func markdown() async throws {
         let coordinator = AIMarkdownView.Coordinator(height: .constant(100))
         // Use the initial-render path so didFinish cannot overwrite the fixture with empty text.
@@ -1510,7 +1576,14 @@ enum AISelfCheck {
         | 1 | 2 |
 
         <script>window.unwanted = true</script>
-        """
+        """ + #"""
+
+        行内公式 \(\lambda = \frac{h}{p}\) 与 $x_i^2$。
+
+        \[
+        \int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+        \]
+        """#
         let web = AIMarkdownView.webView(handler: coordinator)
         web.navigationDelegate = coordinator
         let window = Panel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
@@ -1526,9 +1599,18 @@ enum AISelfCheck {
           document.querySelector('#content').getBoundingClientRect().height > 100;
         """, arguments: [:], in: nil, contentWorld: .page)
         precondition(result as? Bool == true)
+        let math = try await web.callAsyncJavaScript("""
+        const fraction=document.querySelector('mfrac');
+        return document.querySelectorAll('math').length===3 &&
+          fraction.children[0].getBoundingClientRect().bottom < fraction.children[1].getBoundingClientRect().top &&
+          document.querySelectorAll('math annotation').length===0 &&
+          document.querySelector('math').getBoundingClientRect().width>0;
+        """, arguments: [:], in: nil, contentWorld: .page)
+        precondition(math as? Bool == true, "Native MathML must render fractions and integrals in the Markdown view")
+        try await mathSyntaxChecks(web: web, world: .page)
         print("PASS: bundled Markdown heading, bold, citation, code copy, table, HTML sanitization and layout")
         let initialScripts = try await web.callAsyncJavaScript("return {bytes:Array.from(document.scripts).reduce((n,s)=>n+s.textContent.length,0),loaded:!!window.mermaid}", arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
-        precondition(initialScripts["loaded"] as? Bool == false && (initialScripts["bytes"] as! Int) < 200000)
+        precondition(initialScripts["loaded"] as? Bool == false && (initialScripts["bytes"] as! Int) < 500000)
         AIMarkdownView.render("""
         ```mermaid
         flowchart LR

@@ -263,7 +263,12 @@ enum AIChatPageSelfCheck {
         [引用来源](https://fixture.invalid/source)
 
         <script>window.untrustedChatScript=true</script><button id="send">伪造发送</button>
-        """, sources: [AISearchSource(title: "合成来源", url: URL(string: "https://fixture.invalid/source")!, excerpt: "合成摘要")] +
+        """ + #"""
+
+        行内公式 \(\lambda=\frac{h}{p}\)。
+
+        $$\int_0^1 x^2\,dx=\frac{1}{3}$$
+        """#, sources: [AISearchSource(title: "合成来源", url: URL(string: "https://fixture.invalid/source")!, excerpt: "合成摘要")] +
             (1...24).map { AISearchSource(title: "合成搜索结果 \($0)", url: URL(string: "https://fixture.invalid/result-\($0)")!, excerpt: "") },
         references: [
             AIPageReference(title: "热量高低判断依据", url: referenceURL),
@@ -545,6 +550,27 @@ enum AIChatPageSelfCheck {
             let image = try await web.takeSnapshot(configuration: nil)
             if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
                 try bitmap.representation(using: .png, properties: [:])?.write(
+        try await check(web, """
+            document.querySelectorAll('.markdown math').length===2 &&
+            document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
+              document.querySelector('.markdown mfrac').children[1].getBoundingClientRect().top
+            """, "Chat 公式必须通过原生 MathML 显示分数和积分")
+        try await AISelfCheck.mathSyntaxChecks(web: web, world: .defaultClient)
+        _ = try await web.callAsyncJavaScript(#"""
+            const saved=JSON.parse(JSON.stringify(window.fixtureState));
+            const streaming=JSON.parse(JSON.stringify(saved)),answer=streaming.messages.find(m=>m.role==='assistant');
+            streaming.busy=true;answer.text=String.raw`流式公式 \(\frac{h}{`;answer.phase='正在回答…';
+            window.perchUpdate(streaming);
+            if(document.querySelector('.markdown math'))throw new Error('Incomplete formula rendered');
+            answer.text=String.raw`流式公式 \(\frac{h}{p}\) 后续文字`;
+            window.perchUpdate(streaming);
+            await new Promise(requestAnimationFrame);
+            const math=document.querySelector('.markdown math');
+            if(!math || !math.querySelector('mfrac') || math.querySelector('.chat-reveal-glyph'))
+              throw new Error('Completed streaming math lost its structure');
+            window.perchUpdate(saved);
+            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
+        print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
                     to: URL(fileURLWithPath: path).appendingPathComponent("model-search-focused.png"))
             }
         }

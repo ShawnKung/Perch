@@ -83,7 +83,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.setURLSchemeHandler(AIChatScheme(), forURLScheme: "perch-chat")
-        for name in ["marked.js", "purify.js", "diagram.js", "tables.js", "chat.js"] {
+        for name in ["marked.js", "purify.js", "katex.js", "math.js", "diagram.js", "tables.js", "chat.js"] {
             let source = (AIMarkdownView.asset(name) ?? "")
                 .replacingOccurrences(of: "window.webkit.messageHandlers.markdown.postMessage(", with: "window.perchMarkdown(")
             config.userContentController.addUserScript(WKUserScript(source: source,

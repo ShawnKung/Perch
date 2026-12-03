@@ -1,5 +1,11 @@
 Markdown rendering uses Marked 18.2.0 (MIT), DOMPurify 3.4.17 (Apache-2.0 or MPL-2.0), and Mermaid 10.9.3 (MIT).
 
+Chat math rendering uses KaTeX 0.19.1 (MIT), with MathML output rendered by WebKit.
+See LICENSE-katex-renderer. Upstream: https://katex.org/
+The npm package integrity is SHA-512:
+`jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==`.
+No math fonts, stylesheets or scripts are loaded from the network.
+
 Page export uses Turndown 7.2.5 and turndown-plugin-gfm 1.0.2 (MIT).
 See LICENSE-turndown and LICENSE-turndown-plugin-gfm.
 Upstream: https://github.com/mixmark-io/turndown and https://github.com/mixmark-io/turndown-plugin-gfm

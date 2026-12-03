@@ -244,6 +244,7 @@ struct AIMarkdownView: View {
     private static let mermaidSource = asset("mermaid.js") ?? ""
     private static let tableSource = asset("tables.js") ?? ""
     private static let chatSource = asset("chat.js") ?? ""
+    private static let mathSource = (asset("katex.js") ?? "") + "\n" + (asset("math.js") ?? "")
     static func render(_ text: String, web: WKWebView, sources: [AISearchSource] = [], quoteEnabled: Bool = false) {
         Task { @MainActor in
             PerchTheme.shared.update(web)
@@ -307,7 +308,7 @@ struct AIMarkdownView: View {
         \(AIDiagram.assets.style)
         \(InternalPage.buttonStyle)
         </style></head><body><div id="content"></div>
-        <script>\(marked)</script><script>\(purify)</script><script>\(AIDiagram.assets.script)</script>
+        <script>\(marked)</script><script>\(purify)</script><script>\(mathSource)</script><script>\(AIDiagram.assets.script)</script>
         <script>\(tableSource)</script><script>\(chatSource)</script><script>
         window.nativeCitationHover = \(embedded ? "true" : "false");
         let renderRevision = 0, diagramID = 0;
@@ -319,7 +320,7 @@ struct AIMarkdownView: View {
           }
           window.pendingMarkdown = null;
           window.webkit.messageHandlers.markdown.postMessage({citation:{action:'clear'}});
-          root.innerHTML = DOMPurify.sanitize(marked.parse(text, {gfm:true, breaks:true}), {USE_PROFILES:{html:true}, FORBID_TAGS:['style','form','iframe','img'], FORBID_ATTR:['style']});
+          perchRenderMarkdown(root, text, {gfm:true, breaks:true}, {USE_PROFILES:{html:true}, FORBID_TAGS:['style','form','iframe','img'], FORBID_ATTR:['style']});
           window.updateDiagramBounds?.();
           root.querySelectorAll('pre').forEach(pre => {
             const code = pre.querySelector('code'), button = document.createElement('button');
