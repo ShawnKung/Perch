@@ -481,6 +481,27 @@ enum AIChatPageSelfCheck {
         web.controller?.update()
         try await waitFor(web, "!!window.fixtureState")
         try await check(web, """
+            document.querySelectorAll('.markdown math').length===2 &&
+            document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
+              document.querySelector('.markdown mfrac').children[1].getBoundingClientRect().top
+            """, "Chat 公式必须通过原生 MathML 显示分数和积分")
+        try await AISelfCheck.mathSyntaxChecks(web: web, world: .defaultClient)
+        _ = try await web.callAsyncJavaScript(#"""
+            const saved=JSON.parse(JSON.stringify(window.fixtureState));
+            const streaming=JSON.parse(JSON.stringify(saved)),answer=streaming.messages.find(m=>m.role==='assistant');
+            streaming.busy=true;answer.text=String.raw`流式公式 \(\frac{h}{`;answer.phase='正在回答…';
+            window.perchUpdate(streaming);
+            if(document.querySelector('.markdown math'))throw new Error('Incomplete formula rendered');
+            answer.text=String.raw`流式公式 \(\frac{h}{p}\) 后续文字`;
+            window.perchUpdate(streaming);
+            await new Promise(requestAnimationFrame);
+            const math=document.querySelector('.markdown math');
+            if(!math || !math.querySelector('mfrac') || math.querySelector('.chat-reveal-glyph'))
+              throw new Error('Completed streaming math lost its structure');
+            window.perchUpdate(saved);
+            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
+        print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
+        try await check(web, """
             (() => {
                 const table=document.querySelector('.markdown table'), link=document.querySelector('.source-citation');
                 const reverse=value=>Array.isArray(value) ? value.map(reverse) :
@@ -550,27 +571,6 @@ enum AIChatPageSelfCheck {
             let image = try await web.takeSnapshot(configuration: nil)
             if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
                 try bitmap.representation(using: .png, properties: [:])?.write(
-        try await check(web, """
-            document.querySelectorAll('.markdown math').length===2 &&
-            document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
-              document.querySelector('.markdown mfrac').children[1].getBoundingClientRect().top
-            """, "Chat 公式必须通过原生 MathML 显示分数和积分")
-        try await AISelfCheck.mathSyntaxChecks(web: web, world: .defaultClient)
-        _ = try await web.callAsyncJavaScript(#"""
-            const saved=JSON.parse(JSON.stringify(window.fixtureState));
-            const streaming=JSON.parse(JSON.stringify(saved)),answer=streaming.messages.find(m=>m.role==='assistant');
-            streaming.busy=true;answer.text=String.raw`流式公式 \(\frac{h}{`;answer.phase='正在回答…';
-            window.perchUpdate(streaming);
-            if(document.querySelector('.markdown math'))throw new Error('Incomplete formula rendered');
-            answer.text=String.raw`流式公式 \(\frac{h}{p}\) 后续文字`;
-            window.perchUpdate(streaming);
-            await new Promise(requestAnimationFrame);
-            const math=document.querySelector('.markdown math');
-            if(!math || !math.querySelector('mfrac') || math.querySelector('.chat-reveal-glyph'))
-              throw new Error('Completed streaming math lost its structure');
-            window.perchUpdate(saved);
-            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
-        print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
                     to: URL(fileURLWithPath: path).appendingPathComponent("model-search-focused.png"))
             }
         }
