@@ -254,8 +254,45 @@ final class TabCloseButton: NSButton {
 }
 
 final class TabScrollView: NSScrollView {
+    static let bottomFadeHeight: CGFloat = 18
+    var fadesBottom = false {
+        didSet {
+            fadeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            fadeObservers.removeAll()
+            if fadesBottom {
+                wantsLayer = true
+                contentView.postsBoundsChangedNotifications = true
+                documentView?.postsFrameChangedNotifications = true
+                let changes: [(Notification.Name, NSView?)] = [
+                    (NSView.boundsDidChangeNotification, contentView),
+                    (NSView.frameDidChangeNotification, documentView)
+                ]
+                for (name, view) in changes {
+                    guard let view else { continue }
+                    fadeObservers.append(NotificationCenter.default.addObserver(forName: name,
+                        object: view, queue: .main) { [weak self] _ in self?.updateBottomFade() })
+                }
+            }
+            updateBottomFade()
+        }
+    }
+    private let bottomFade = CAGradientLayer()
+    private var fadeObservers: [NSObjectProtocol] = []
     var fadesScrollerIn = false
     private var lastScrollTime = Date.distantPast
+    deinit { fadeObservers.forEach { NotificationCenter.default.removeObserver($0) } }
+    private func updateBottomFade() {
+        guard fadesBottom else { layer?.mask = nil; return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bottomFade.frame = bounds
+        bottomFade.colors = [NSColor.white.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
+        bottomFade.startPoint = CGPoint(x: 0.5, y: 0)
+        bottomFade.endPoint = CGPoint(x: 0.5, y: 1)
+        bottomFade.locations = [0, NSNumber(value: max(0, 1 - Self.bottomFadeHeight / max(1, bounds.height))), 1]
+        layer?.mask = (documentView?.bounds.maxY ?? 0) > contentView.bounds.maxY + 1 ? bottomFade : nil
+        CATransaction.commit()
+    }
     private func fadeScrollerIn() {
         guard fadesScrollerIn, let scroller = verticalScroller else { return }
         let now = Date()
@@ -282,8 +319,8 @@ final class TabScrollView: NSScrollView {
         fadeScrollerIn()
         super.flashScrollers()
     }
-    override func tile() { super.tile(); fitColumn() }
-    override func layout() { super.layout(); fitColumn() }
+    override func tile() { super.tile(); fitColumn(); if fadesBottom { updateBottomFade() } }
+    override func layout() { super.layout(); fitColumn(); if fadesBottom { updateBottomFade() } }
     private func fitColumn() {
         guard let table = documentView as? NSTableView, let column = table.tableColumns.first,
               contentSize.width > 0 else { return }
@@ -388,7 +425,7 @@ final class TabRowWipe: NSView {
 final class TabListContainer: NSView {
     static let railGutter: CGFloat = 3
     static let groupAnimationDuration = 0.28
-    static let bottomFadeHeight: CGFloat = 18
+    static let bottomFadeHeight = TabScrollView.bottomFadeHeight
     let scroll = TabScrollView()
     var expansion: CGFloat = 1 { didSet { railViews.values.forEach { $0.expansion = expansion } } }
     private(set) var rails: [(id: UUID, rows: ClosedRange<Int>, color: NSColor, expanded: Bool, retained: Bool)] = []

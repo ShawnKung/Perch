@@ -872,6 +872,26 @@ enum SelfTests {
                      table.visibleRect.intersects(table.rect(ofRow: 29)),
                      "A scrollbar-free tab list must still reach its last row")
         print("PASS: long native tab list reaches its last row without a scrollbar")
+        scroll.fadesBottom = true
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        precondition(scroll.layer?.mask is CAGradientLayer,
+                     "An overflowing history viewport must fade at its bottom")
+        let fade = scroll.layer!.mask as! CAGradientLayer
+        precondition(abs((1 - fade.locations![1].doubleValue) * scroll.bounds.height -
+                         TabListContainer.bottomFadeHeight) < 0.01,
+                     "History and tab lists must use the same fade height")
+        let fadePoint = NSPoint(x: scroll.contentView.bounds.midX, y: scroll.contentView.bounds.maxY - 2)
+        precondition(scroll.contentView.hitTest(scroll.convert(fadePoint, from: scroll.contentView)) != nil,
+                     "The fade must leave the native viewport hit-testing intact")
+        table.scrollRowToVisible(29)
+        precondition(scroll.layer?.mask == nil,
+                     "The last history row must remain fully visible at the bottom")
+        rows.count = 1
+        table.reloadData()
+        scroll.layoutSubtreeIfNeeded()
+        precondition(scroll.layer?.mask == nil, "Short history lists must not fade")
+        print("PASS: history bottom fade matches tabs, preserves hit-testing and clears for the last row or a short list")
         let historyRow = AIHistoryRow(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
         let cell = AIHistoryCell(frame: historyRow.bounds)
         let title = NSTextField(labelWithString: "Synthetic conversation")

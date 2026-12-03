@@ -62,6 +62,21 @@ extension AISelfCheck {
             return table.rect(ofRow: row).minY < table.visibleRect.minY &&
                 abs(rect.minY - table.visibleRect.minY) < 1
         }
+        let scroll = table.enclosingScrollView!
+        try await wait { scroll.layer?.mask is CAGradientLayer }
+        let fadePoint = scroll.contentView.convert(
+            NSPoint(x: scroll.contentView.bounds.midX, y: scroll.contentView.bounds.maxY - 2), to: nil)
+        guard let parent = host.superview, let hit = host.hitTest(parent.convert(fadePoint, from: nil)),
+              hit === scroll || hit.isDescendant(of: scroll) else {
+            throw PerchError("History fade intercepted native scrolling")
+        }
+        let beforeFadeScroll = scroll.contentView.bounds.minY
+        let fadeWheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+            wheel1: -30, wheel2: 0, wheel3: 0)!
+        hit.scrollWheel(with: NSEvent(cgEvent: fadeWheel)!)
+        try await wait { scroll.contentView.bounds.minY > beforeFadeScroll }
+        wheel(10000)
+        try await wait { table.visibleRect.minY < 1 }
         wheel(-300)
         try await wait { pinned(.chat) }
         if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"],
@@ -121,7 +136,13 @@ extension AISelfCheck {
         guard abs(displayedRect(header(.chat)).minY - table.rect(ofRow: header(.chat)).minY) < 1 else {
             throw PerchError("History header did not return to its normal position")
         }
+        table.scrollRowToVisible(table.numberOfRows - 1)
+        try await wait { scroll.layer?.mask == nil }
+        guard table.visibleRect.contains(table.rect(ofRow: table.numberOfRows - 1)) else {
+            throw PerchError("The last history row was clipped at the bottom")
+        }
         print("PASS: native floating history headers, next-group replacement, hover plus, actual collapse clicks and scroll restoration")
+        print("PASS: history gradient preserves native wheel routing and disappears at the last row")
     }
 
     static func historyDisclosureUI() async throws {

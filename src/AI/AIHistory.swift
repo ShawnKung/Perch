@@ -258,6 +258,7 @@ struct AIHistoryList: NSViewRepresentable {
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         scroll.useTransientScrollers()
         scroll.fadesScrollerIn = true
+        scroll.fadesBottom = true
         context.coordinator.table = table
         context.coordinator.refresh()
         return scroll
