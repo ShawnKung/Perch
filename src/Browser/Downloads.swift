@@ -285,7 +285,7 @@ struct DownloadToolbarButton: View {
                         Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
                         DownloadRing(fraction: record.fraction)
                     } else {
-                        Image(systemName: "arrow.down.to.line").font(.system(size: 14))
+                        Image(systemName: "tray.and.arrow.down").font(.system(size: 14, weight: .medium))
                     }
                 }.frame(width: 28, height: 28).contentShape(Rectangle())
             }.buttonStyle(.plain).help("下载").accessibilityLabel("近期下载任务")

@@ -1946,10 +1946,12 @@ struct GlyphButton: View {
     var active = false
     var activeBackground = true
     var size: CGFloat = 32
+    var symbolRotation: Double = 0
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .rotationEffect(.degrees(symbolRotation))
                 .frame(width: size, height: size)
                 .foregroundStyle(active ? Style.accent : Style.muted)
                 .background(active && activeBackground ? Style.mint : Color.clear, in: RoundedRectangle(cornerRadius: 8))
@@ -2271,9 +2273,27 @@ struct WindowTools: View {
     private let canClearCookies: Bool
     private static let menuIconSize = NSSize(width: 18, height: 18)
     private static let emptyMenuIcon = NSImage(size: menuIconSize, flipped: false) { _ in true }
+    // Native Menu extracts the image and ignores SwiftUI rotationEffect.
+    private static let moreIcon: NSImage = {
+        let symbol = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))!
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { bounds in
+            NSGraphicsContext.saveGraphicsState()
+            let transform = NSAffineTransform()
+            transform.translateX(by: bounds.midX, yBy: bounds.midY)
+            transform.rotate(byDegrees: 90)
+            transform.concat()
+            symbol.draw(in: NSRect(x: -symbol.size.width / 2, y: -symbol.size.height / 2,
+                                  width: symbol.size.width, height: symbol.size.height))
+            NSGraphicsContext.restoreGraphicsState()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
     private static let menuIcons: [String: NSImage] = {
         var icons: [String: NSImage] = [:]
-        for name in ["bookmark", "clock.arrow.circlepath", "arrow.down.to.line", "key", "house", "gearshape"] {
+        for name in ["bookmark", "clock.arrow.circlepath", "tray.and.arrow.down", "key", "house", "gearshape"] {
             guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .regular)) else { continue }
             let icon = NSImage(size: menuIconSize, flipped: false) { bounds in
@@ -2312,7 +2332,8 @@ struct WindowTools: View {
                     store.aiVisible.toggle()
                 }
             }
-            GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned, size: 28) {
+            GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
+                        size: 28, symbolRotation: pinned ? 0 : 45) {
                 store.pinned.toggle(); store.changeWindow?()
             }
             DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() }
@@ -2320,7 +2341,7 @@ struct WindowTools: View {
                 menuButton("回到首页", icon: "house", action: store.goHome)
                 menuButton("书签管理", icon: "bookmark") { store.openBookmarks() }
                 menuButton("历史记录", icon: "clock.arrow.circlepath") { store.openHistory() }
-                menuButton("下载记录", icon: "arrow.down.to.line") { store.openDownloads() }
+                menuButton("下载记录", icon: "tray.and.arrow.down") { store.openDownloads() }
                 menuButton("密码管理", icon: "key") { store.openSettings(.passwords) }
                 Divider()
                 menuButton("清除当前网站的 Cookie…") {
@@ -2333,7 +2354,7 @@ struct WindowTools: View {
                 menuButton("设置", icon: "gearshape") { store.openSettings() }
                 menuButton("Perch \(UpdateCheck.currentVersion)") { store.openSettings(.about) }
                 menuButton("退出 Perch") { NSApp.terminate(nil) }.keyboardShortcut("q")
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
+            } label: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("更多").accessibilityLabel("更多")
         }
