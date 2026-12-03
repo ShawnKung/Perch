@@ -2546,8 +2546,9 @@ enum AISelfCheck {
             throw PerchError("Chat footer controls are missing")
         }
         precondition(accessibilityElement(in: historyRoot, label: "AI 功能设置") == nil, "Chat must not have a settings shortcut")
-        guard let export = accessibilityElement(in: historyRoot, label: "导出 Markdown"),
-              let newChat = accessibilityElement(in: historyRoot, label: "新对话"),
+        precondition(accessibilityElement(in: historyRoot, label: "导出 Markdown") == nil,
+                     "Chat exports belong in context menus, not the history header")
+        guard let newChat = accessibilityElement(in: historyRoot, label: "新对话"),
               let pin = accessibilityElement(in: historyRoot, label: "窗口置顶") else {
             throw PerchError("Chat toolbar controls are missing")
         }
@@ -2556,12 +2557,10 @@ enum AISelfCheck {
         precondition(!globe.intersects(modelPicker),
                      "Search menu must not overlap the model picker")
         print("PASS: labeled HTML search and model controls do not overlap")
-        let toolbarFrames = [export, newChat, pin].map(accessibilityFrame)
-        precondition(toolbarFrames[0].maxX < toolbarFrames[1].minX &&
-                     abs(toolbarFrames[0].midY - toolbarFrames[1].midY) < 1 &&
-                     toolbarFrames[2].midY > toolbarFrames[1].maxY,
+        let toolbarFrames = [newChat, pin].map(accessibilityFrame)
+        precondition(toolbarFrames[1].midY > toolbarFrames[0].maxY,
                      "Chat actions must align in the history header below the address toolbar")
-        print("PASS: Chat address row is visible and export/new conversation align in the history header")
+        print("PASS: Chat address row and new conversation align without a redundant export icon")
         let expandedFrame = accessibilityFrame(collapse)
         precondition(abs(expandedFrame.midY - accessibilityFrame(archived).midY) < 2,
                      "Collapse must align with the archive link")
@@ -2773,6 +2772,33 @@ enum AISelfCheck {
         precondition(firstHoverCell.archiveButton!.alphaValue == 0)
         nextHoverRow.mouseExited(with: hoverMove)
         print("PASS: history hover follows rows and archive fade-out immediately disables its click target")
+        let exportID = selectionIDs[0]
+        guard let exportRow = table.conversationIDs.firstIndex(of: exportID),
+              let exportedSession = store.ai.recentConversations.first(where: { $0.id == exportID }) else {
+            throw PerchError("History export fixture missing")
+        }
+        table.deselectAll(nil)
+        let exportPoint = table.convert(NSPoint(x: 20, y: table.rect(ofRow: exportRow).midY), to: nil)
+        let exportEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: exportPoint, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+        guard let exportMenu = table.menu(for: exportEvent),
+              let exportItem = exportMenu.items.first(where: { $0.title == "导出为 Markdown" }) else {
+            throw PerchError("History right click must offer Markdown export")
+        }
+        let exportOwner = store.chatOwner, exportDraft = store.ai.drafts[exportOwner]
+        precondition(NSApp.sendAction(exportItem.action!, to: exportItem.target, from: exportItem))
+        try await wait { window.attachedSheet is NSSavePanel }
+        let exportPanel = window.attachedSheet as! NSSavePanel
+        let exportName = exportedSession.title.components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r")).joined(separator: "-")
+        precondition(exportPanel.nameFieldStringValue == (exportName.isEmpty ? "Chat" : exportName) + ".md")
+        exportPanel.cancel(nil)
+        try await wait { window.attachedSheet == nil }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await wait { window.isKeyWindow }
+        precondition(store.chatOwner == exportOwner && store.ai.drafts[exportOwner] == exportDraft)
+        print("PASS: history right click exports the targeted conversation without switching owners or changing drafts")
         table.deselectAll(nil)
         // Native mouseDown handles Control before AppKit can turn it into a context click.
         for id in selectionIDs {

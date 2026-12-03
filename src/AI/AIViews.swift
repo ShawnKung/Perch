@@ -428,8 +428,6 @@ struct AIChatSidebar: View {
                     .overlay(alignment: .bottomLeading) {
                         if fullPage && !store.chatHistoryVisible {
                             VStack(spacing: 8) {
-                                GlyphButton(symbol: "square.and.arrow.up", label: "导出 Markdown", size: 24, action: exportMarkdown)
-                                    .disabled(session.messages.isEmpty)
                                 GlyphButton(symbol: "square.and.pencil", label: "新对话", size: 24, action: newChat)
                                 historyToggle
                             }.padding(.leading, 8).padding(.bottom, 14)
@@ -487,9 +485,6 @@ struct AIChatSidebar: View {
         showArchived = false
         page.newChat()
     }
-    private func exportMarkdown() {
-        page.exportMarkdown()
-    }
     private var historyToggle: some View {
         Button { ai.saveConversations(); store.chatHistoryVisible.toggle() } label: {
             Image(systemName: store.chatHistoryVisible ? "chevron.left" : "chevron.right")
@@ -505,8 +500,6 @@ struct AIChatSidebar: View {
                 Label { Text("AI 聊天") } icon: { Image(systemName: "sparkles").foregroundStyle(Style.accent) }
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
-                GlyphButton(symbol: "square.and.arrow.up", label: "导出 Markdown", size: 24, action: exportMarkdown)
-                    .disabled(session.messages.isEmpty)
                 GlyphButton(symbol: "square.and.pencil", label: "新对话", size: 24, action: newChat)
             }.padding(.bottom, 8)
             AIHistoryList(conversations: showArchived ? ai.archivedConversations : ai.activeConversations, active: ai.sessions[tab]?.id,
@@ -517,7 +510,8 @@ struct AIChatSidebar: View {
                           newChat: newChat,
                           newChatInGroup: { showArchived = false; page.newChat(group: $0) },
                           rename: { ai.renameConversation($0, title: $1) },
-                          pin: { ai.pinConversations($0, pinned: $1) }, providers: ai.providers)
+                          pin: { ai.pinConversations($0, pinned: $1) },
+                          export: { page.exportMarkdown(conversation: $0) }, providers: ai.providers)
                 .id(showArchived)
             HStack {
                 Button(showArchived ? "返回历史对话" : "已归档对话") { showArchived.toggle() }

@@ -19,6 +19,10 @@ final class AIChatWebView: WKWebView {
     weak var controller: AIChatPageController?
     private var hoverTracker: AIWebHoverTracker?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        controller?.extendContextMenu(menu)
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
@@ -44,7 +48,7 @@ struct AIChatPage: NSViewRepresentable {
 
 // The bridge owns presentation and native actions; requests and drafts remain in AIController.
 @MainActor
-final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
+final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, NSMenuItemValidation {
     weak var store: Store?
     private var controllerAI: AIController?
     private(set) var owner = AIController.homeID
@@ -242,13 +246,32 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         cancelFiles(); fileError = nil
         store.newChat(group: group)
     }
-    func exportMarkdown() {
-        guard store != nil else { return }
-        let value = session.markdown, panel = NSSavePanel()
+    func extendContextMenu(_ menu: NSMenu) {
+        let index = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        if let index { menu.removeItem(at: index) }
+        let item = NSMenuItem(title: "导出为 Markdown", action: #selector(exportFromMenu), keyEquivalent: "")
+        item.target = self; item.isEnabled = !session.messages.isEmpty
+        item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+        item.showImageIfSupported()
+        menu.insertItem(item, at: index ?? menu.items.count)
+    }
+    @objc private func exportFromMenu() { exportMarkdown() }
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(exportFromMenu) || !session.messages.isEmpty
+    }
+    func exportMarkdown(conversation id: UUID? = nil) {
+        guard store != nil, let window = web.window, window.attachedSheet == nil else { return }
+        let selected: AISession
+        if let id {
+            guard let value = ai.sessions.values.first(where: { $0.id == id }) ?? ai.conversations[id] else { return }
+            selected = value
+        } else { selected = session }
+        guard !selected.messages.isEmpty else { return }
+        let value = selected.markdown, panel = NSSavePanel()
         panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
-        let name = session.title.components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r")).joined(separator: "-")
+        let name = selected.title.components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r")).joined(separator: "-")
         panel.nameFieldStringValue = (name.isEmpty ? "Chat" : name) + ".md"
-        panel.begin { [weak self] response in
+        panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             do { try value.write(to: url, atomically: true, encoding: .utf8) }
             catch { self?.fail(error) }

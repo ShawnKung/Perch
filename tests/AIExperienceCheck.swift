@@ -589,7 +589,7 @@ extension AISelfCheck {
             guard let menu = table.menu(for: event), let index = menu.items.firstIndex(where: { $0.title == title }) else {
                 throw PerchError("Missing history menu action: \(title)")
             }
-            precondition(menu.items.map(\.title) == ["重命名…", "复制会话",
+            precondition(menu.items.map(\.title) == ["重命名…", "复制会话", "导出为 Markdown",
                 ai.conversations[id]?.isPinned == true ? "取消置顶" : "置顶会话", "归档会话"])
             precondition(menu.items.allSatisfy { $0.image != nil }, "Menu text must share the same image column")
             if #available(macOS 27.0, *) {

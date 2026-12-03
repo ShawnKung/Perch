@@ -4,6 +4,10 @@ import WebKit
 
 @MainActor
 enum AIChatPageSelfCheck {
+    @MainActor final class MenuTracking {
+        var menu: NSMenu?
+        var ended = false
+    }
     final class BridgeRecorder: NSObject, WKScriptMessageHandler {
         weak var target: AIChatPageController?
         var actions: [[String: Any]] = []
@@ -75,6 +79,72 @@ enum AIChatPageSelfCheck {
         guard let input = fixture.panel.firstResponder as? NSTextInputClient else { throw PerchError("Chat input lost native focus") }
         input.insertText(value, replacementRange: NSRange(location: NSNotFound, length: 0))
         try await waitFor(web, "document.getElementById('composer').value===value", arguments: ["value": value])
+    }
+    static func exportMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
+        let tracking = MenuTracking()
+        NSApp.activate(ignoringOtherApps: true)
+        fixture.panel.focusWindow()
+        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
+        let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                           object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                tracking.menu = menu
+                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        guard let index = menu.items.firstIndex(where: { $0.title == "导出为 Markdown" }) else {
+                            menu.cancelTrackingWithoutAnimation(); return
+                        }
+                        let steps = menu.items.prefix(index + 1).filter { !$0.isSeparatorItem && $0.isEnabled }.count
+                        for _ in 0..<steps {
+                            let down = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: fixture.panel.windowNumber, context: nil,
+                                characters: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+                                charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+                                isARepeat: false, keyCode: 125)!
+                            NSApp.postEvent(down, atStart: false)
+                        }
+                        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                            isARepeat: false, keyCode: 36)!
+                        NSApp.postEvent(enter, atStart: false)
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification,
+                                                         object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { tracking.ended = true }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(begin)
+            NotificationCenter.default.removeObserver(end)
+        }
+        let point = try await fixture.point(".message.assistant header", web: web)
+        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+        let local = web.convert(point, from: nil)
+        DispatchQueue.main.async { (web.hitTest(local) ?? web).rightMouseDown(with: event) }
+        try await AISelfCheck.wait { tracking.menu != nil && tracking.ended }
+        guard let menu = tracking.menu, menu.items.contains(where: { $0.title == "导出为 Markdown" }) else {
+            throw PerchError("Chat native export menu missing")
+        }
+        precondition(!menu.items.contains { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" || $0.title == "Reload" })
+        let owner = fixture.store.chatOwner, messages = fixture.store.ai.sessions[owner]!.messages.map(\.id)
+        try await AISelfCheck.wait { fixture.panel.attachedSheet is NSSavePanel }
+        let save = fixture.panel.attachedSheet as! NSSavePanel
+        precondition(save.nameFieldStringValue.hasSuffix(".md") && save.allowedContentTypes.first?.preferredFilenameExtension == "md")
+        save.cancel(nil)
+        try await AISelfCheck.wait { fixture.panel.attachedSheet == nil }
+        NSApp.activate(ignoringOtherApps: true)
+        fixture.panel.focusWindow()
+        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
+        precondition(fixture.store.chatOwner == owner && fixture.store.ai.sessions[owner]!.messages.map(\.id) == messages)
+        print("PASS: actual Chat right click replaces Reload with Markdown export, opens the native save sheet and cancels without changing the conversation")
     }
     static func click(_ label: String, within selector: String, fixture: HomePageFixture, web: WKWebView) async throws {
         _ = try await web.callAsyncJavaScript("""
@@ -501,6 +571,7 @@ enum AIChatPageSelfCheck {
             window.perchUpdate(saved);
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
+        try await exportMenuChecks(fixture: fixture, web: web)
         try await check(web, """
             (() => {
                 const table=document.querySelector('.markdown table'), link=document.querySelector('.source-citation');

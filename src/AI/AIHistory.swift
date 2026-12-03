@@ -238,6 +238,7 @@ struct AIHistoryList: NSViewRepresentable {
     var newChatInGroup: (AIHistoryGroup) -> Void = { _ in }
     var rename: (UUID, String) -> Void = { _, _ in }
     var pin: (Set<UUID>, Bool) -> Void = { _, _ in }
+    var export: (UUID) -> Void = { _ in }
     var providers: [AIConfiguration] = []
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -570,6 +571,11 @@ struct AIHistoryList: NSViewRepresentable {
             let copy = NSMenuItem(title: "复制会话", action: #selector(copyConversation), keyEquivalent: "")
             copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
             copy.target = self; menu.addItem(copy)
+            if menuSelection.count == 1 && !session.messages.isEmpty {
+                let export = NSMenuItem(title: "导出为 Markdown", action: #selector(exportConversation), keyEquivalent: "")
+                export.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+                export.target = self; menu.addItem(export)
+            }
             if !parent.archived {
                 pinSelection = parent.conversations.contains { menuSelection.contains($0.id) && $0.isPinned != true }
                 let pin = NSMenuItem(title: pinSelection ? "置顶会话" : "取消置顶", action: #selector(pinConversations), keyEquivalent: "")
@@ -590,6 +596,7 @@ struct AIHistoryList: NSViewRepresentable {
             return menu
         }
         @objc func copyConversation() { if let forkID { parent.fork(forkID) } }
+        @objc func exportConversation() { if let forkID { parent.export(forkID) } }
         @objc func renameConversation() {
             guard let id = forkID, let session = parent.conversations.first(where: { $0.id == id }),
                   let window = table?.window, window.attachedSheet == nil else { return }
