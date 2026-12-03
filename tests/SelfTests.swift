@@ -336,7 +336,7 @@ enum SelfTests {
         precondition(restoredSettings.searchEngine == "google" && restoredSettings.savePasswords)
         precondition(!restoredSettings.showWindowOnLaunch, "Existing settings must keep launch-window display disabled")
         precondition(restoredSettings.historyRecordingEnabled, "Existing settings must keep browser history enabled")
-        precondition(restoredSettings.theme == .green, "Legacy settings must keep the original green palette")
+        precondition(restoredSettings.theme == .blue, "Missing themes must use the default blue palette")
         var launchSettings = restoredSettings
         launchSettings.showWindowOnLaunch = true
         let savedLaunchSettings = try JSONDecoder().decode(BrowserSettings.self,
@@ -364,17 +364,29 @@ enum SelfTests {
             }
             precondition(1.05 / (luminance(color.accent) + 0.05) >= 4.5, "Theme buttons must retain readable white symbols")
             precondition(luminance(color.sidebar) > 0.85 && luminance(color.mint) > 0.72, "Theme surfaces must stay light")
-            precondition(luminance(color.sample) < luminance(color.mint),
-                         "Theme swatches may be stronger than the applied surface without changing it")
+            for surface in [color.paper, color.sidebar, color.hover, color.mint] {
+                for foreground in [color.ink, color.muted, color.accent] {
+                    precondition((luminance(surface) + 0.05) / (luminance(foreground) + 0.05) >= 4.5,
+                                 "Theme text must remain readable on every interactive surface")
+                }
+            }
         }
-        let damagedTheme = Data(#"{"theme":"invalid","customUA":"preserved"}"#.utf8)
+        precondition(ThemeColor.allCases.count == 8)
+        for raw in ["red", "orange", "yellow", "green", "cyan", "purple", "pink", "white", "invalid"] {
+            let data = Data("{\"theme\":\"\(raw)\",\"uaMode\":\"custom\",\"customUA\":\"preserved\"}".utf8)
+            defaults.set(data, forKey: "settings")
+            let fallback = Store(defaults: defaults)
+            precondition(fallback.settings.theme == .blue && fallback.settings.customUA == "preserved")
+            try fallback.saveSettings(fallback.settings)
+        }
+        let damagedTheme = Data(#"{"theme":42,"customUA":"preserved"}"#.utf8)
         defaults.set(damagedTheme, forKey: "settings")
         let protectedSettings = Store(defaults: defaults)
         expectFailure { try protectedSettings.saveSettings(BrowserSettings()) }
         precondition(defaults.data(forKey: "settings") == damagedTheme)
         defaults.set(try JSONEncoder().encode(restoredSettings), forKey: "settings")
         try store.saveSettings(restoredSettings)
-        print("PASS: nine light palettes, readable button contrast, legacy theme migration, persistence and damaged-settings preservation")
+        print("PASS: eight light palettes, readable text and buttons, unknown-theme fallback, persistence and damaged-settings preservation")
         precondition(restoredSettings.linkPreviewEnabled && restoredSettings.linkPreviewKey.code == 58 &&
                      restoredSettings.linkPreviewDelay == 1, "Old settings must gain Alt/one-second preview defaults")
         var previewSettings = restoredSettings
@@ -1215,7 +1227,7 @@ enum WebTabSelfCheck {
             let untouched = try await first.evaluateJavaScript("!document.documentElement.dataset.perchTheme")
             precondition(untouched as? Bool == true, "Application themes must not inject scripts into browsing pages")
         }
-        print("PASS: all nine themes preserve loaded webpage state without script injection or resize")
+        print("PASS: all themes preserve loaded webpage state without script injection or resize")
         let nestedScroll = try await first.evaluateJavaScript("document.getElementById('outer').scrollTop")
         precondition(nestedScroll as? Double == 4200)
         for _ in 0..<6 {

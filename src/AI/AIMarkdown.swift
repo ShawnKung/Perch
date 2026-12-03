@@ -258,7 +258,7 @@ struct AIMarkdownView: View {
                   window.perchDiagramColors = colors;
                   mermaid.initialize({startOnLoad:false,securityLevel:'strict',maxTextSize:32000,
                     theme:'base',themeVariables:{primaryColor:colors.mint,secondaryColor:colors.sidebar,
-                      tertiaryColor:colors.mint,primaryTextColor:'#28352e',primaryBorderColor:colors.line,
+                      tertiaryColor:colors.mint,primaryTextColor:colors.ink,primaryBorderColor:colors.line,
                       lineColor:colors.accent,actorBkg:colors.mint,actorBorder:colors.line,
                       fontFamily:'-apple-system,sans-serif',fontSize:'13px'},flowchart:{htmlLabels:false}});
                 }
@@ -288,11 +288,11 @@ struct AIMarkdownView: View {
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">
         <style>
-        :root {color-scheme:light;--perch-accent:#216452;--perch-mint:#e0f0e6;--perch-sidebar:#f0f5ed;--perch-line:#dbe3db} *{box-sizing:border-box}
-        html,body{margin:0;padding:0;background:transparent;color:#28352e;font:var(--perch-chat-font-size,13px)/1.65 -apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden}
+        :root {color-scheme:light;\(ThemeColor.blue.webColors.sorted { $0.key < $1.key }.map { "--perch-\($0.key):\($0.value);" }.joined())} *{box-sizing:border-box}
+        html,body{margin:0;padding:0;background:transparent;color:var(--perch-ink);font:var(--perch-chat-font-size,13px)/1.65 -apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden}
         #content{overflow-wrap:anywhere;padding-bottom:2px} #content>:first-child{margin-top:0} #content>:last-child{margin-bottom:0}
         h1,h2,h3{font-size:1.3em;line-height:1.4;margin:14px 0 8px} p,ul,ol{margin:8px 0}
-        ul,ol{padding-left:22px} a{color:var(--perch-accent)} blockquote{margin:10px 0;padding:2px 12px;border-left:3px solid var(--perch-line);color:#68776d;background:var(--perch-sidebar)}
+        ul,ol{padding-left:22px} a{color:var(--perch-accent)} blockquote{margin:10px 0;padding:2px 12px;border-left:3px solid var(--perch-line);color:var(--perch-muted);background:var(--perch-sidebar)}
         code{font:calc(var(--perch-chat-font-size,13px) * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-mint);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
         pre{position:relative;overflow-x:auto;background:var(--perch-mint);padding:calc(34px + (var(--perch-chat-font-size,13px) - 13px) * 1.2) 12px 12px;border-radius:8px;margin:10px 0}
         .code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px}
@@ -301,7 +301,7 @@ struct AIMarkdownView: View {
         .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
         th button{border:0;background:none;text-align:left;padding:0;width:100%;font:inherit;font-weight:600}
         th[aria-sort=ascending]::after{content:' ↑'} th[aria-sort=descending]::after{content:' ↓'}
-        .source-citation{font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);padding:3px 0;color:#68776d;text-decoration:underline dashed;text-underline-offset:3px}
+        .source-citation{font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);padding:3px 0;color:var(--perch-muted);text-decoration:underline dashed;text-underline-offset:3px}
         #quote-selection{position:fixed;z-index:1000;border-radius:7px;background:white;color:var(--perch-accent);padding:5px 10px;font:12px -apple-system;box-shadow:0 2px 8px #0002;cursor:pointer}
         th,td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left} th{background:var(--perch-mint)} hr{border:0;border-top:1px solid var(--perch-line)}
         input[type=checkbox]{accent-color:var(--perch-accent)} img{max-width:100%}

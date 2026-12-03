@@ -32,7 +32,7 @@ enum BackupSelfCheck {
         precondition(store.ai.providers.isEmpty && AIController(defaults: defaults).providers.isEmpty)
         print("PASS: empty AI providers survive backup, restore, add and deletion")
         var settings = store.settings
-        settings.chatFontSize = 18; settings.theme = .purple
+        settings.chatFontSize = 18; settings.theme = .iris
         settings.followMouseOnShow = true; settings.linkPreviewDelay = 0.25
         settings.showWindowOnLaunch = true; settings.aiSendWithCommand = true
         try store.saveSettings(settings)
@@ -223,7 +223,7 @@ enum BackupSelfCheck {
         rejects { try invalid.validate() }
 
         var calls: [BrowserSettings] = []
-        var changed = backup; changed.settings.theme = .red
+        var changed = backup; changed.settings.theme = .clay
         store.applyHotkeys = { calls.append($0) }
         rejects {
             try store.restoreSettingsBackup(changed, setLaunchAtLogin: { _ in throw PerchError("Synthetic login failure") })

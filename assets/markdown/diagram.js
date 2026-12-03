@@ -8,7 +8,7 @@ window.mapDiagramColors = (svg, replace) => {
 };
 window.diagramPNG = async svgText => {
   const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
-  mapDiagramColors(svg, value => value.replace(/var\(--perch-(accent|mint|sidebar|line)\)/g,
+  mapDiagramColors(svg, value => value.replace(/var\(--perch-(paper|sidebar|hover|mint|line|accent|ink|muted)\)/g,
     (_, name) => getComputedStyle(document.documentElement).getPropertyValue('--perch-' + name).trim()));
   const box = svg.viewBox.baseVal;
   const width = box.width || parseFloat(svg.getAttribute('width')) || 800;

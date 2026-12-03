@@ -14,7 +14,7 @@ struct MiddlePress {
 
 final class TabTable: NSTableView {
     var ids: [UUID] = []
-    var theme: ThemeColor = .green
+    var theme: ThemeColor = .blue
     var middle = MiddlePress()
     private var middleDownPoint = NSPoint.zero
     var closeTab: ((UUID) -> Void)?
@@ -158,7 +158,7 @@ class TabSelectionRow: NSTableRowView {
         max(0, rowHeight - 2 * verticalInset)
     }
     var dragPlaceholder = false
-    var theme: ThemeColor = .green
+    var theme: ThemeColor = .blue
     var horizontalInset = TabSelectionRow.horizontalInset
     var verticalInset = TabSelectionRow.verticalInset
     var extraLeadingInset: CGFloat = 0
@@ -177,13 +177,13 @@ class TabSelectionRow: NSTableRowView {
     }
     override func drawBackground(in dirtyRect: NSRect) {
         guard pointerHovered, !isSelected, !dragPlaceholder else { return }
-        NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        theme.hover.setFill()
         NSBezierPath(roundedRect: highlightBounds,
                      xRadius: 8, yRadius: 8).fill()
     }
     override func drawSelection(in dirtyRect: NSRect) {
         guard !dragPlaceholder, selectionHighlightStyle != .none else { return }
-        (theme.mint.blended(withFraction: 0.1, of: theme.accent) ?? theme.mint).setFill()
+        theme.mint.setFill()
         NSBezierPath(roundedRect: highlightBounds, xRadius: 8, yRadius: 8).fill()
     }
 }
@@ -1334,7 +1334,7 @@ struct NativeTabList: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let view = TabSelectionRow()
             view.horizontalInset = 2
-            view.theme = (tableView as? TabTable)?.theme ?? .green
+            view.theme = (tableView as? TabTable)?.theme ?? .blue
             view.dragPlaceholder = rows.indices.contains(row) && rows[row].id == (tableView as? TabTable)?.dragID
             decorate(view, row: row)
             view.wantsLayer = true

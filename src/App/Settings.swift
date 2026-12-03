@@ -148,7 +148,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 "chatFontSize": settings.chatFontSize, "aiSendWithCommand": settings.aiSendWithCommand,
                 "aiRevealDuration": settings.aiRevealDuration, "aiRevealWidth": settings.aiRevealWidth
             ] as [String: Any],
-            "themes": ThemeColor.allCases.map { ["id": $0.rawValue, "name": $0.name, "color": $0.webColors["line"]!] },
+            "themes": ThemeColor.allCases.map { ["id": $0.rawValue, "name": $0.name, "color": $0.webColors["accent"]!] },
             "loginNote": login == .requiresApproval ? "等待系统批准，请在登录项设置中允许 Perch。" : "",
             "userAgent": settings.userAgent ?? "使用 macOS WebKit 的默认 UA",
             "shortcuts": ["open": settings.openKey?.label ?? "", "close": settings.closeKey?.label ?? "",
@@ -241,58 +241,56 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
 }
 
 enum ThemeColor: String, Codable, CaseIterable {
-    case red, orange, yellow, green, cyan, blue, purple, pink, white
+    case blue, jade, teal, iris, rose, clay, sand, stone
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .blue
+    }
+
     var name: String {
         switch self {
-        case .red: return "红"
-        case .orange: return "橙"
-        case .yellow: return "黄"
-        case .green: return "绿"
-        case .cyan: return "青"
-        case .blue: return "蓝"
-        case .purple: return "紫"
-        case .pink: return "粉"
-        case .white: return "白"
+        case .blue: return "雾蓝"
+        case .jade: return "青玉"
+        case .teal: return "湖青"
+        case .iris: return "鸢尾"
+        case .rose: return "玫瑰"
+        case .clay: return "陶土"
+        case .sand: return "暖沙"
+        case .stone: return "石墨"
         }
     }
-    private var rgb: (Double, Double, Double) {
+
+    // Paired sRGB surfaces and foregrounds keep native and internal pages consistent.
+    private var palette: (paper: UInt32, sidebar: UInt32, hover: UInt32, mint: UInt32,
+                          line: UInt32, accent: UInt32, ink: UInt32, muted: UInt32) {
         switch self {
-        case .red: return (0.57, 0.34, 0.35)
-        case .orange: return (0.57, 0.39, 0.22)
-        case .yellow: return (0.50, 0.46, 0.12)
-        case .green: return (0.13, 0.39, 0.32)
-        case .cyan: return (0.20, 0.43, 0.47)
-        case .blue: return (0.28, 0.39, 0.60)
-        case .purple: return (0.43, 0.36, 0.55)
-        case .pink: return (0.53, 0.36, 0.47)
-        case .white: return (0.37, 0.40, 0.39)
+        case .blue: return (0xFCFCFE, 0xEEF1F8, 0xE6EDF8, 0xDEE7F7, 0xCDD7EA, 0x3C5F9F, 0x292F40, 0x5D657A)
+        case .jade: return (0xFBFDFB, 0xEDF4EE, 0xE5F1E9, 0xDCEDE2, 0xCDDED4, 0x226B53, 0x24362F, 0x586960)
+        case .teal: return (0xFAFDFD, 0xEBF4F3, 0xE4F0F0, 0xD9EBED, 0xC8DCDE, 0x216C78, 0x243638, 0x54686B)
+        case .iris: return (0xFDFBFE, 0xF2EFF7, 0xEEE7F5, 0xEAE0F3, 0xDBD0E7, 0x6D4E96, 0x342C40, 0x695F77)
+        case .rose: return (0xFEFBFC, 0xF7EFF2, 0xF7E8EE, 0xF3DFE7, 0xE4CED8, 0x984969, 0x3D2D35, 0x715E68)
+        case .clay: return (0xFFFCF8, 0xF8F1E8, 0xF8EEDD, 0xF5E4D1, 0xE0D4C4, 0x9B5420, 0x342E25, 0x6F6454)
+        case .sand: return (0xFEFDF8, 0xF7F4E5, 0xF6F0D9, 0xF1E9C8, 0xDED7BD, 0x7F6217, 0x343128, 0x6C644F)
+        case .stone: return (0xFDFCF9, 0xF2F1EC, 0xEBEEEA, 0xE3E8E7, 0xD6D9D1, 0x4C565A, 0x343532, 0x64655F)
         }
     }
-    private func tint(_ amount: Double) -> NSColor {
-        let (r, g, b) = rgb
-        return NSColor(srgbRed: 1 - (1 - r) * amount, green: 1 - (1 - g) * amount,
-                       blue: 1 - (1 - b) * amount, alpha: 1)
+    private func color(_ hex: UInt32) -> NSColor {
+        NSColor(srgbRed: Double((hex >> 16) & 255) / 255,
+                green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255, alpha: 1)
     }
-    var accent: NSColor { tint(1) }
-    var mint: NSColor {
-        self == .green ? NSColor(srgbRed: 0.88, green: 0.94, blue: 0.90, alpha: 1) : tint(0.17)
-    }
-    var sample: NSColor {
-        self == .white ? NSColor(srgbRed: 0.88, green: 0.89, blue: 0.88, alpha: 1) : tint(0.32)
-    }
-    var sidebar: NSColor {
-        self == .green ? NSColor(srgbRed: 0.94, green: 0.96, blue: 0.93, alpha: 1) :
-            self == .white ? NSColor(srgbRed: 0.975, green: 0.975, blue: 0.97, alpha: 1) : tint(0.075)
-    }
-    var line: NSColor {
-        self == .green ? NSColor(srgbRed: 0.86, green: 0.89, blue: 0.86, alpha: 1) : tint(0.23)
-    }
+    var paper: NSColor { color(palette.paper) }
+    var sidebar: NSColor { color(palette.sidebar) }
+    var hover: NSColor { color(palette.hover) }
+    var mint: NSColor { color(palette.mint) }
+    var line: NSColor { color(palette.line) }
+    var accent: NSColor { color(palette.accent) }
+    var ink: NSColor { color(palette.ink) }
+    var muted: NSColor { color(palette.muted) }
     var webColors: [String: String] {
-        func hex(_ color: NSColor) -> String {
-            String(format: "#%02x%02x%02x", Int((color.redComponent * 255).rounded()),
-                   Int((color.greenComponent * 255).rounded()), Int((color.blueComponent * 255).rounded()))
-        }
-        return ["accent": hex(accent), "mint": hex(mint), "sidebar": hex(sidebar), "line": hex(line)]
+        ["paper": palette.paper, "sidebar": palette.sidebar, "hover": palette.hover, "mint": palette.mint,
+         "line": palette.line, "accent": palette.accent, "ink": palette.ink, "muted": palette.muted]
+            .mapValues { String(format: "#%06x", $0) }
     }
 }
 
@@ -541,7 +539,7 @@ struct BrowserSettings: Codable, Equatable {
         guard Self.aiRevealWidthRange.contains(aiRevealWidth) else {
             throw DecodingError.dataCorruptedError(forKey: .aiRevealWidth, in: c, debugDescription: "Invalid AI reveal width.")
         }
-        theme = try c.decodeIfPresent(ThemeColor.self, forKey: .theme) ?? .green
+        theme = try c.decodeIfPresent(ThemeColor.self, forKey: .theme) ?? .blue
         showWindowOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showWindowOnLaunch) ?? false
         followMouseOnShow = try c.decodeIfPresent(Bool.self, forKey: .followMouseOnShow) ?? false
         historyRecordingEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyRecordingEnabled) ?? true

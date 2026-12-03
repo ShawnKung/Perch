@@ -41,7 +41,7 @@ final class AIDiagram: NSObject, WKScriptMessageHandler, WKNavigationDelegate, N
         web.loadHTMLString("""
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">
-        <style>html,body{margin:0;height:100%;overflow:hidden;color:#28352e;font:13px -apple-system; color-scheme:light}*{box-sizing:border-box}\(Self.assets.style)\(InternalPage.buttonStyle)</style>
+        <style>html,body{margin:0;height:100%;overflow:hidden;color:var(--perch-ink);font:13px -apple-system; color-scheme:light}*{box-sizing:border-box}\(Self.assets.style)\(InternalPage.buttonStyle)</style>
         </head><body><script>\(Self.assets.purify)</script><script>\(Self.assets.script)</script></body></html>
         """, baseURL: nil)
     }

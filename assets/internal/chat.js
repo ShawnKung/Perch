@@ -1039,7 +1039,7 @@
       window.perchMermaidReady=true;window.perchDiagramColors=state.colors;
       mermaid.initialize({startOnLoad:false,securityLevel:'strict',maxTextSize:32000,theme:'base',themeVariables:{
         primaryColor:state.colors.mint,secondaryColor:state.colors.sidebar,tertiaryColor:state.colors.mint,
-        primaryTextColor:'#28352e',primaryBorderColor:state.colors.line,lineColor:state.colors.accent,
+        primaryTextColor:state.colors.ink,primaryBorderColor:state.colors.line,lineColor:state.colors.accent,
         actorBkg:state.colors.mint,actorBorder:state.colors.line,fontFamily:'-apple-system,sans-serif',fontSize:'13px'
       },flowchart:{htmlLabels:false}});
     }

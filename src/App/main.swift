@@ -4,11 +4,12 @@ import WebKit
 import UniformTypeIdentifiers
 
 enum Style {
-    static let ink = Color(red: 0.12, green: 0.20, blue: 0.19)
-    static let muted = Color(red: 0.39, green: 0.46, blue: 0.44)
+    static var ink: Color { Color(PerchTheme.shared.selection.ink) }
+    static var muted: Color { Color(PerchTheme.shared.selection.muted) }
     static var accent: Color { Color(PerchTheme.shared.selection.accent) }
     static var mint: Color { Color(PerchTheme.shared.selection.mint) }
-    static let paper = Color(red: 0.98, green: 0.98, blue: 0.96)
+    static var paper: Color { Color(PerchTheme.shared.selection.paper) }
+    static var hover: Color { Color(PerchTheme.shared.selection.hover) }
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
     static let chromeRadius: CGFloat = 10

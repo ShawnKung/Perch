@@ -112,6 +112,29 @@ enum SettingsPageSelfCheck {
             precondition(store.selected == id && panel.attachedSheet == nil)
         }
         try await route(.appearance, "Boolean(document.querySelector('#chatFontSize'))")
+        let originalTheme = store.settings.theme
+        for color in ThemeColor.allCases {
+            try await fixture.click(".swatch[data-theme='\(color.rawValue)']", web: web)
+            try await AISelfCheck.wait { store.settings.theme == color && PerchTheme.shared.selection == color }
+            try await AIChatPageSelfCheck.waitFor(web,
+                "document.querySelector('.swatch[aria-pressed=true]')?.dataset.theme===name && " +
+                "getComputedStyle(document.documentElement).getPropertyValue('--perch-ink').trim()===ink",
+                arguments: ["name": color.rawValue, "ink": color.webColors["ink"]!])
+            precondition(Store(defaults: defaults).settings.theme == color)
+            if let output = ProcessInfo.processInfo.environment["PERCH_PALETTE_SCREENSHOTS"] {
+                let directory = URL(fileURLWithPath: output, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try await Task.sleep(nanoseconds: 250_000_000)
+                if let root = panel.contentView, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                    root.cacheDisplay(in: root.bounds, to: bitmap)
+                    try bitmap.representation(using: .png, properties: [:])?.write(
+                        to: directory.appendingPathComponent("settings-\(color.rawValue).png"))
+                }
+            }
+        }
+        try await fixture.click(".swatch[data-theme='\(originalTheme.rawValue)']", web: web)
+        try await AISelfCheck.wait { store.settings.theme == originalTheme }
+        print("PASS: all eight theme swatches route native clicks, update shared text colors and persist")
         try await script("const x=document.querySelector('#chatFontSize'); x.value=18; x.dispatchEvent(new Event('change'));")
         try await AISelfCheck.wait { store.settings.chatFontSize == 18 }
         try await fixture.click("#reset-chat-font", web: web)
@@ -130,7 +153,7 @@ enum SettingsPageSelfCheck {
                 getComputedStyle(document.querySelector('.swatch[aria-pressed=true]'),'::after').content.includes('✓')
             """, "设置按钮键盘聚焦仍有边框，或主题选中标记丢失")
         print("PASS: native Tab focuses borderless settings button; theme selection uses a checkmark")
-        let preview = store.settings.theme == .pink ? ThemeColor.blue : .pink
+        let preview = store.settings.theme == .rose ? ThemeColor.blue : .rose
         _ = try await web.callAsyncJavaScript("""
             webkit.messageHandlers.perchSettings.postMessage({action:'previewTheme',theme});
             """, arguments: ["theme": preview.rawValue], in: nil, contentWorld: .defaultClient)

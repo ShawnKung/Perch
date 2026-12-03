@@ -972,7 +972,8 @@
       }
       for (const t of state.themes) {
         const color = make('button','','swatch');
-        color.style.background = t.color; color.title = t.name + '色主题';
+        color.style.background = t.color; color.title = t.name + '主题';
+        color.dataset.theme = t.id;
         color.setAttribute('aria-label',color.title);
         color.addEventListener('pointerenter',()=>previewTheme(t.id));
         color.addEventListener('pointerleave',()=>previewTheme(''));

@@ -137,7 +137,7 @@ final class AIHistoryRow: TabSelectionRow {
             NSRect(x: 8, y: isFlipped ? bounds.minY : bounds.maxY - 1, width: max(0, bounds.width - 16), height: 1).fill()
         }
         if conversation && hovered && !isSelected {
-            theme.mint.withAlphaComponent(0.45).setFill()
+            theme.hover.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
         }
     }
@@ -279,7 +279,7 @@ struct AIHistoryList: NSViewRepresentable {
     }
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var parent: AIHistoryList
-        var theme: ThemeColor = .green
+        var theme: ThemeColor = .blue
         weak var table: AIHistoryTable?
         var rows: [(origin: AIHistoryGroup, session: AISession?)] = []
         var collapsed: Set<AIHistoryGroup> = []

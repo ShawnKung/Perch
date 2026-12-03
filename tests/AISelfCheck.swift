@@ -1648,16 +1648,33 @@ enum AISelfCheck {
               themeNode.querySelector('svg') === themeSVG && themeSVG.style.transform === themeTransform &&
               document.getElementById('content').getBoundingClientRect().height === themeHeight &&
               getComputedStyle(document.documentElement).getPropertyValue('--perch-mint').trim() === mint &&
+              getComputedStyle(document.documentElement).getPropertyValue('--perch-ink').trim() === ink &&
+              getComputedStyle(document.documentElement).getPropertyValue('--perch-muted').trim() === muted &&
               getComputedStyle(themeNode.querySelector('.diagram-toolbar')).backgroundColor ===
                 (() => {const e=document.createElement('span');e.style.color=sidebar;document.body.append(e);
                   const c=getComputedStyle(e).color;e.remove();return c;})() &&
               typeof window.themeIdentity === 'number';
-            """, arguments: ["name": color.rawValue, "mint": color.webColors["mint"]!, "sidebar": color.webColors["sidebar"]!], in: nil, contentWorld: .page)
+            """, arguments: ["name": color.rawValue, "mint": color.webColors["mint"]!, "sidebar": color.webColors["sidebar"]!,
+                            "ink": color.webColors["ink"]!, "muted": color.webColors["muted"]!], in: nil, contentWorld: .page)
             precondition(preserved as? Bool == true, "Theme updates must recolor Markdown without replacing SVG, viewport or message height")
+            let exported = try await web.callAsyncJavaScript("""
+            const roles=Object.keys(colors);
+            const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 10">'+
+              roles.map((role,i)=>'<rect x="'+i*10+'" width="10" height="10" fill="var(--perch-'+role+')"/>').join('')+'</svg>';
+            const image=new Image();image.src=await diagramPNG(svg);await image.decode();
+            const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+            const context=canvas.getContext('2d');context.drawImage(image,0,0);
+            return roles.every((role,i)=>{
+              const pixel=context.getImageData((i+.5)*image.width/8,image.height/2,1,1).data;
+              const hex=colors[role].slice(1);
+              return [0,1,2].every(c=>Math.abs(pixel[c]-parseInt(hex.slice(c*2,c*2+2),16))<=1);
+            });
+            """, arguments: ["colors": color.webColors], in: nil, contentWorld: .page)
+            precondition(exported as? Bool == true, "PNG export must resolve all current theme roles")
         }
         PerchTheme.shared.selection = initialTheme
         PerchTheme.shared.update(web)
-        print("PASS: all nine Markdown/diagram palettes change in place, preserving DOM identity, geometry and pan/zoom")
+        print("PASS: all Markdown/diagram palettes change in place, preserving DOM identity, geometry and pan/zoom")
         let interaction = try await web.callAsyncJavaScript("""
         const card = document.querySelector('.mermaid-diagram'), source = card.querySelector('.diagram-source');
         const image = card.querySelector('.diagram-image');
@@ -2589,10 +2606,11 @@ enum AISelfCheck {
             x: Int(gutterInRoot.x * CGFloat(gutterBitmap.pixelsWide) / historyRoot.bounds.width),
             y: Int((historyRoot.isFlipped ? gutterInRoot.y : historyRoot.bounds.height - gutterInRoot.y) * CGFloat(gutterBitmap.pixelsHigh) / historyRoot.bounds.height))!
             .usingColorSpace(.deviceRGB)!
-        precondition(abs(gutterColor.redComponent - 0.98) < 0.015 &&
-                     abs(gutterColor.greenComponent - 0.98) < 0.015 &&
-                     abs(gutterColor.blueComponent - 0.96) < 0.015,
-                     "Collapsed history gutter must match the warm paper background")
+        let paper = NSColor(Style.paper).usingColorSpace(.deviceRGB)!
+        precondition(abs(gutterColor.redComponent - paper.redComponent) < 0.015 &&
+                     abs(gutterColor.greenComponent - paper.greenComponent) < 0.015 &&
+                     abs(gutterColor.blueComponent - paper.blueComponent) < 0.015,
+                     "Collapsed history gutter must match the current theme paper background")
         click(expand)
         do {
             try await wait {
