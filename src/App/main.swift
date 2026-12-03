@@ -83,8 +83,9 @@ final class WebSelectionTracker: NSObject, WKScriptMessageHandler {
       const selection = getSelection();
       const element = selection?.anchorNode?.nodeType === Node.ELEMENT_NODE
         ? selection.anchorNode : selection?.anchorNode?.parentElement;
-      const editable = 'input,textarea,select,[contenteditable]';
-      const text = document.activeElement?.matches(editable) || element?.closest(editable)
+      const editable = 'input,textarea,select';
+      const text = document.activeElement?.matches(editable) || document.activeElement?.isContentEditable
+        || element?.closest(editable) || element?.isContentEditable
         ? '' : (selection?.toString() || '').trim().slice(0, 12000);
       window.webkit.messageHandlers.perchSelection.postMessage({text, url: location.href});
     }, true);
@@ -195,6 +196,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     var onAskAI: ((WebSelection) -> Void)?
     var isBookmarked: (() -> Bool)?
     let selectionTracker = WebSelectionTracker()
+    let aiFrames = AIPageFrames()
     var clipboard = NSPasteboard.general
     let favicon = FaviconLoader()
     private var observations: [NSKeyValueObservation] = []
@@ -224,6 +226,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         InternalPage.install("settings", handler: settingsPage, in: configuration, bridge: "perchSettings")
         if startsAtHome { configuration.setURLSchemeHandler(HomeHistoryPage(), forURLScheme: "perch-home") }
         configuration.websiteDataStore = dataStore ?? .default()
+        aiFrames.install(in: configuration)
         configuration.userContentController.add(selectionTracker, contentWorld: .defaultClient, name: "perchSelection")
         configuration.userContentController.addUserScript(WKUserScript(source: WebSelectionTracker.script,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))

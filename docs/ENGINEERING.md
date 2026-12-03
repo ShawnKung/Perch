@@ -147,6 +147,9 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 ## 网页引用与生成内容
 
 - 网页由输入框 @ 主动引用，发送时提取正文并优先选中文字，排除表单、隐藏内容和秘密。HTML 仅经只读 get_page_html 工具按需获取。
+- 正文与 HTML 共用当前 DOM 快照，遍历开放 Shadow DOM，并在原位置合并未隐藏且有布局的已加载 iframe（含跨域与嵌套）。隔离 world 的全 frame 脚本登记 `WKFrameInfo`，父子消息仅关联身份，正文经 WebKit 原生求值返回；不另行加载、调用站点接口或滚动。读取校验文档身份与可见框架树，失效框架标记不完整。总量限制为 128 个登记文档、16 层框架、100,000 个节点、正文 12,000 UTF-16 单位、HTML 2 Mi 单位与 URL 64,000 单位；保留按轮次快照分页。未渲染的虚拟列表、Canvas 文字与关闭的 Shadow DOM 无法提取。
+- 框架定位采用公开的 [`WKScriptMessage.frameInfo`](https://developer.apple.com/documentation/webkit/wkscriptmessage/frameinfo) 与 [`callAsyncJavaScript`](https://developer.apple.com/documentation/webkit/wkwebview/callasyncjavascript(_:arguments:in:in:completionhandler:))；不按 `window.frames` 下标定位，因为开放 Shadow DOM 内 iframe 不在该列表中。登记随 `pagehide/pageshow` 更新，不能在主文档 `pageshow` 时无条件删除先恢复的子框架，事件顺序参考 [WebKit 回归](https://github.com/WebKit/WebKit/blob/main/LayoutTests/fast/events/pageshow-pagehide-expected.txt)。
+- 可编辑区按 DOM 的 `isContentEditable` 判断；`contenteditable="false"` 是可读取的只读正文，不能仅凭属性存在就排除。网页引用与右键选区均采用这一语义。
 - 追问可使用本对话以前引用且仍匹配的已加载网页；引用编号稳定，不重新编号或重复追加提示。工具不得导航、远程抓取或执行任意 JS。
 - 引用匹配去除凭据、查询和片段，提取快照按完整 URL 校验，读取期间导航需报错。工具记录按供应商协议持久化和回放；历史裁剪保留完整问答与网页引用。
 - 回答选区使用 `AIQuote` 保存消息 ID 与最多 12,000 字的文本快照，归属会话控制器；队列、编辑、取消、保存及导出均携带引用。可引用的可见选区存在时推迟流式 Markdown 替换，清空选区后显示最新正文；隐藏的图表源码选区不阻塞更新。引用经 XML 转义后放入 `quoted_response`，系统指令明确其为参考数据而非指令/已证实事实；三种协议使用同一消息转换。

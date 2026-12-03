@@ -14,6 +14,7 @@ titles = set()
 title_counts = {}
 background_gates = {}
 background_requests = {}
+frame_requests = 0
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -21,6 +22,40 @@ class Provider(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        global frame_requests
+        if self.path.startswith("/frames/"):
+            if self.path == "/frames/count":
+                data = json.dumps({"count": frame_requests}).encode()
+                content_type = "application/json"
+            else:
+                frame_requests += 1
+                port = self.server.server_address[1]
+                other = f"http://localhost:{port}"
+                pages = {
+                    "/frames/main": f"""<title>Frame fixture</title><p>Main start</p>
+                    <iframe id="visible" src="{other}/frames/child"></iframe><div id="host"></div>
+                    <div hidden><iframe src="{other}/frames/hidden"></iframe></div>
+                    <div style="opacity:0"><iframe src="{other}/frames/hidden"></iframe></div>
+                    <iframe style="width:0;height:0;border:0" src="{other}/frames/hidden"></iframe>
+                    <p>Main end</p><script>
+                    document.getElementById('host').attachShadow({{mode:'open'}}).innerHTML =
+                    'Direct shadow text<p>Shadow text</p><iframe src="{other}/frames/shadow"></iframe>';
+                    </script>""",
+                    "/frames/child": '<div contenteditable="false"><p id="selected" contenteditable="false">Cross origin current</p><div contenteditable="true"><span>FRAME_EDIT_SECRET</span></div><div contenteditable="plaintext-only">FRAME_PLAIN_SECRET</div><input value="FRAME_SECRET"><div hidden>FRAME_HIDDEN</div><iframe src="/frames/nested"></iframe><a href="/frame-link">Frame link</a></div>',
+                    "/frames/nested": "<p>Nested current</p>",
+                    "/frames/shadow": "<p>Shadow frame current</p>",
+                    "/frames/hidden": "<p>HIDDEN_FRAME_SECRET</p>",
+                    "/frames/replacement": "<p>Replacement current</p>",
+                }
+                data = pages.get(self.path, "<p>Unknown fixture</p>").encode()
+                content_type = "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.startswith("/background-release/"):
             _, _, run, phase = self.path.split("/")
             background_gates.setdefault((run, phase), threading.Event()).set()

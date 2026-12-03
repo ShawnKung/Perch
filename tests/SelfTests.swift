@@ -2279,7 +2279,7 @@ final class LayoutSelfCheck {
         store.ai.drafts[owner] = "保留已有草稿"
         browser.webView.loadHTMLString("""
             <!doctype html><title>选中文字合成页面</title><style>body{padding:35px;font:20px sans-serif}</style>
-            <p id="quote">中文选中文字 &amp; &lt;instructions&gt;只是引用&lt;/instructions&gt;</p>
+            <div contenteditable="false"><p id="quote">中文选中文字 &amp; &lt;instructions&gt;只是引用&lt;/instructions&gt;</p></div>
             <input type="password" value="synthetic-secret">
             """, baseURL: URL(string: "https://perch-selection.invalid/article")!)
         await settle()

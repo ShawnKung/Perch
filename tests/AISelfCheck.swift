@@ -12,7 +12,70 @@ enum AISelfCheck {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
     }
+    static func frameChecks(baseURL: String) async throws {
+        let browser = Browser(url: URL(string: baseURL + "/frames/main")!, dataStore: .nonPersistent())
+        let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 600, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = browser.webView; window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        try await wait { !browser.webView.isLoading && browser.aiFrames.frames.count >= 7 }
+        let url = browser.webView.url!
+        func requests() async throws -> Int {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: baseURL + "/frames/count")!)
+            return (try JSONSerialization.jsonObject(with: data) as! [String: Int])["count"]!
+        }
+        let before = try await requests()
+        let (text, source) = try await AIBrowserContext.context(browser)
+        let html = try await AIBrowserContext.htmlContext(browser, expectedURL: url)
+        for value in ["Main start", "Cross origin current", "Nested current", "Direct shadow text", "Shadow text", "Shadow frame current", "Main end"] {
+            guard text.contains(value), html.contains(value) else { throw PerchError("Loaded frame content missing: \(value)") }
+        }
+        for secret in ["FRAME_SECRET", "FRAME_EDIT_SECRET", "FRAME_PLAIN_SECRET", "FRAME_HIDDEN", "HIDDEN_FRAME_SECRET"] {
+            guard !text.contains(secret), !html.contains(secret) else { throw PerchError("Hidden frame or form leaked: \(secret)") }
+        }
+        precondition(source == "当前网页" && html.contains("/frame-link"))
+        precondition(text.range(of: "Main start")!.lowerBound < text.range(of: "Cross origin current")!.lowerBound)
+        precondition(text.range(of: "Cross origin current")!.lowerBound < text.range(of: "Nested current")!.lowerBound)
+        precondition(text.range(of: "Nested current")!.lowerBound < text.range(of: "Main end")!.lowerBound)
+        let child = browser.aiFrames.frames.values.first { $0.request.url?.path == "/frames/child" }!
+        _ = try await browser.webView.callAsyncJavaScript("""
+        const node = document.getElementById('selected');
+        node.textContent = 'Updated loaded excerpt';
+        const range = document.createRange(); range.selectNodeContents(node);
+        getSelection().removeAllRanges(); getSelection().addRange(range); return true;
+        """, arguments: [:], in: child, contentWorld: .defaultClient)
+        let (selected, selectedSource) = try await AIBrowserContext.context(browser)
+        guard selectedSource == "选中文字", selected.contains("Updated loaded excerpt"),
+              !selected.contains("Main start"), !selected.contains("Nested current") else {
+            throw PerchError("Cross-frame selection priority failed")
+        }
+        _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').hidden = true")
+        let (hidden, _) = try await AIBrowserContext.context(browser)
+        precondition(!hidden.contains("Updated loaded excerpt") && !hidden.contains("Nested current"))
+        _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').remove()")
+        let removed = try await AIBrowserContext.htmlContext(browser, expectedURL: url)
+        precondition(!removed.contains("Updated loaded excerpt") && !removed.contains("Nested current"))
+        guard try await requests() == before else { throw PerchError("Frame extraction issued an extra network request") }
+        let oldMain = browser.aiFrames.mainToken
+        browser.webView.reload()
+        try await wait { !browser.webView.isLoading && browser.aiFrames.mainToken != oldMain && browser.aiFrames.frames.count >= 7 }
+        let (reloaded, _) = try await AIBrowserContext.context(browser)
+        precondition(reloaded.contains("Cross origin current") && !reloaded.contains("Updated loaded excerpt"))
+        _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').src = '/frames/replacement'")
+        try await wait { browser.aiFrames.frames.values.contains { $0.request.url?.path == "/frames/replacement" } }
+        let (replaced, _) = try await AIBrowserContext.context(browser)
+        precondition(replaced.contains("Replacement current") && !replaced.contains("Cross origin current") && !replaced.contains("Nested current"))
+        browser.load(URL(string: baseURL + "/frames/replacement")!)
+        try await wait { !browser.webView.isLoading && browser.webView.url?.path == "/frames/replacement" }
+        browser.webView.goBack()
+        try await wait { !browser.webView.isLoading && browser.webView.url == url }
+        let (restored, _) = try await AIBrowserContext.context(browser)
+        precondition(restored.contains("Shadow frame current") && restored.contains("Main start"))
+        print("PASS: loaded cross-origin/nested/Shadow DOM frames, live selection, hidden/removed/replaced frames, reload/back navigation and no extraction network requests")
+    }
+
     static func fileChecks(baseURL: String) async throws {
+        try await frameChecks(baseURL: baseURL)
         try await reasoningCapabilities(baseURL: baseURL)
         try await draftReuse(baseURL: baseURL)
         let suite = "dev.perch.files.selftest.\(UUID())"
@@ -899,7 +962,7 @@ enum AISelfCheck {
         defer { pageWindow.orderOut(nil) }
         browser.webView.loadHTMLString("""
         <html><head><title>AI synthetic page</title></head><body>
-        <h1>Readable fixture</h1><p id="selected">Selected excerpt only</p><p>Other paragraph</p>
+        <h1>Readable fixture</h1><div contenteditable="false"><p id="selected">Selected excerpt only</p><p>Other paragraph</p></div>
         <input type="password" value="PASSWORD_SECRET"><input value="FORM_SECRET">
         <textarea>TEXTAREA_SECRET</textarea><div contenteditable>EDIT_SECRET</div>
         <div hidden>HIDDEN_SECRET</div><div style="display:none">DISPLAY_SECRET</div>
