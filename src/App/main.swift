@@ -196,7 +196,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     var onAskAI: ((WebSelection) -> Void)?
     var isBookmarked: (() -> Bool)?
     let selectionTracker = WebSelectionTracker()
-    let aiFrames = AIPageFrames()
+    let pageFrames = PageFrames()
     var clipboard = NSPasteboard.general
     let favicon = FaviconLoader()
     private var observations: [NSKeyValueObservation] = []
@@ -226,7 +226,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         InternalPage.install("settings", handler: settingsPage, in: configuration, bridge: "perchSettings")
         if startsAtHome { configuration.setURLSchemeHandler(HomeHistoryPage(), forURLScheme: "perch-home") }
         configuration.websiteDataStore = dataStore ?? .default()
-        aiFrames.install(in: configuration)
+        pageFrames.install(in: configuration)
         configuration.userContentController.add(selectionTracker, contentWorld: .defaultClient, name: "perchSelection")
         configuration.userContentController.addUserScript(WKUserScript(source: WebSelectionTracker.script,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
@@ -327,8 +327,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        func add(_ title: String, _ action: String) {
-            let item = menu.addItem(withTitle: title, action: #selector(performContextMenu(_:)), keyEquivalent: "")
+        func add(_ title: String, _ action: String, to destination: NSMenu? = nil) {
+            let item = (destination ?? menu).addItem(withTitle: title, action: #selector(performContextMenu(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = [action, address]
             item.isEnabled = validateMenuItem(item)
@@ -338,7 +338,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         add(loading ? "停止加载" : "重新加载", loading ? "stop" : "reload")
         menu.addItem(.separator())
         add("复制当前网址", "copy")
-        add("存储为…", "save")
+        let formats = NSMenu(title: "另存为")
+        add("HTML…", "save", to: formats)
+        add("Markdown…", "saveMarkdown", to: formats)
+        let save = menu.addItem(withTitle: "另存为", action: nil, keyEquivalent: "")
+        save.submenu = formats
         if onBookmark != nil { add(isBookmarked?() == true ? "编辑书签…" : "加入书签", "bookmark") }
         add("在页面中查找…", "find")
     }
@@ -354,7 +358,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "stop": return webView.isLoading
         case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil
         case "bookmark": return URLInput.parse(values[1], search: false) != nil
-        case "save": return webView.url != nil && !isHome
+        case "save", "saveMarkdown": return webView.url != nil && !isHome
         case "find": return true
         default: return false
         }
@@ -372,70 +376,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "reload": webView.reload()
         case "stop": webView.stopLoading()
         case "copy": clipboard.clearContents(); clipboard.setString(values[1], forType: .string)
-        case "save": saveHTML()
+        case "save": savePage(markdown: false)
+        case "saveMarkdown": savePage(markdown: true)
         case "bookmark": onBookmark?()
         case "find": finding = true
         default: break
-        }
-    }
-
-    func htmlSnapshot() async throws -> (title: String, html: String) {
-        let url = webView.url
-        let navigation = activeNavigation
-        let result = try await webView.callAsyncJavaScript("""
-        if (!document.documentElement || document.contentType !== 'text/html')
-          throw new Error('当前页面不是 HTML 网页。');
-        const root = document.documentElement.cloneNode(true);
-        let head = root.querySelector('head');
-        if (!head) { head = document.createElement('head'); root.prepend(head); }
-        head.querySelectorAll('meta[charset], meta[http-equiv]').forEach(meta => {
-          if (meta.hasAttribute('charset') || meta.httpEquiv.toLowerCase() === 'content-type') meta.remove();
-        });
-        const charset = document.createElement('meta');
-        charset.setAttribute('charset', 'utf-8');
-        head.prepend(charset);
-        let base = head.querySelector('base[href]');
-        if (!base) { base = document.createElement('base'); charset.after(base); }
-        base.setAttribute('href', document.baseURI);
-        const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) + '\\n' : '';
-        return {title: document.title, html: doctype + root.outerHTML};
-        """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        guard webView.url == url, activeNavigation === navigation,
-              let snapshot = result as? [String: String],
-              let html = snapshot["html"], let title = snapshot["title"] else {
-            throw PerchError("页面已切换或无法读取 HTML，请重试。")
-        }
-        return (title, html)
-    }
-
-    private func saveHTML() {
-        let window = webView.window
-        Task { @MainActor in
-            do {
-                let snapshot = try await htmlSnapshot()
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.html]
-                let name = snapshot.title.components(separatedBy: CharacterSet(charactersIn: "/:\n\r")).joined(separator: "-")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                panel.nameFieldStringValue = "\(name.isEmpty ? "网页" : String(name.prefix(120))).html"
-                let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
-                    if let window { panel.beginSheetModal(for: window) { continuation.resume(returning: $0) } }
-                    else { panel.begin { continuation.resume(returning: $0) } }
-                }
-                panel.orderOut(nil)
-                guard response == .OK, let url = panel.url else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                try await Task.detached(priority: .userInitiated) {
-                    try snapshot.html.write(to: url, atomically: true, encoding: .utf8)
-                }.value
-            } catch {
-                let alert = NSAlert()
-                alert.messageText = "存储网页失败"
-                alert.informativeText = error.localizedDescription
-                if let window { alert.beginSheetModal(for: window, completionHandler: nil) }
-                else { alert.runModal() }
-            }
         }
     }
 

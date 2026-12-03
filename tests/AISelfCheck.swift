@@ -13,12 +13,19 @@ enum AISelfCheck {
         }
     }
     static func frameChecks(baseURL: String) async throws {
+        func check(_ condition: Bool, _ message: String = "", line: Int = #line) throws {
+            guard condition else { throw PerchError("Frame/export fixture line \(line): \(message)") }
+        }
         let browser = Browser(url: URL(string: baseURL + "/frames/main")!, dataStore: .nonPersistent())
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 600, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = browser.webView; window.orderFront(nil)
         defer { window.orderOut(nil) }
-        try await wait { !browser.webView.isLoading && browser.aiFrames.frames.count >= 7 }
+        try await wait { !browser.webView.isLoading && browser.pageFrames.frames.count >= 7 }
+        let cookie = HTTPCookie(properties: [.domain: "localhost", .path: "/", .name: "fixture_icon", .value: "allowed"])!
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            browser.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { continuation.resume() }
+        }
         let url = browser.webView.url!
         func requests() async throws -> Int {
             let (data, _) = try await URLSession.shared.data(from: URL(string: baseURL + "/frames/count")!)
@@ -27,17 +34,121 @@ enum AISelfCheck {
         let before = try await requests()
         let (text, source) = try await AIBrowserContext.context(browser)
         let html = try await AIBrowserContext.htmlContext(browser, expectedURL: url)
-        for value in ["Main start", "Cross origin current", "Nested current", "Direct shadow text", "Shadow text", "Shadow frame current", "Main end"] {
+        for value in ["Main start", "Cross origin current", "Nested current", "Direct shadow text", "Shadow text", "Shadow frame current", "Main end", "Visible aria text", "θ="] {
             guard text.contains(value), html.contains(value) else { throw PerchError("Loaded frame content missing: \(value)") }
         }
-        for secret in ["FRAME_SECRET", "FRAME_EDIT_SECRET", "FRAME_PLAIN_SECRET", "FRAME_HIDDEN", "HIDDEN_FRAME_SECRET"] {
+        for secret in ["FRAME_SECRET", "FRAME_EDIT_SECRET", "FRAME_PLAIN_SECRET", "FRAME_HIDDEN", "HIDDEN_FRAME_SECRET", "ARIA_DISPLAY_SECRET", "ARIA_VISIBILITY_SECRET", "ARIA_OPACITY_SECRET"] {
             guard !text.contains(secret), !html.contains(secret) else { throw PerchError("Hidden frame or form leaked: \(secret)") }
         }
-        precondition(source == "当前网页" && html.contains("/frame-link"))
-        precondition(text.range(of: "Main start")!.lowerBound < text.range(of: "Cross origin current")!.lowerBound)
-        precondition(text.range(of: "Cross origin current")!.lowerBound < text.range(of: "Nested current")!.lowerBound)
-        precondition(text.range(of: "Nested current")!.lowerBound < text.range(of: "Main end")!.lowerBound)
-        let child = browser.aiFrames.frames.values.first { $0.request.url?.path == "/frames/child" }!
+        try check(source == "当前网页" && html.contains("/frame-link"))
+        try check(text.range(of: "Main start")!.lowerBound < text.range(of: "Cross origin current")!.lowerBound)
+        try check(text.range(of: "Cross origin current")!.lowerBound < text.range(of: "Nested current")!.lowerBound)
+        try check(text.range(of: "Nested current")!.lowerBound < text.range(of: "Main end")!.lowerBound)
+        let exported = try await browser.htmlSnapshot()
+        let markdown = try await PageMarkdown.convert(exported.html, in: browser.webView)
+        for value in ["Main start", "Cross origin current", "Nested current", "Direct shadow text", "Shadow text", "Shadow frame current", "Main end", "Visible aria text", "θ="] {
+            try check(exported.html.contains(value) && markdown.contains(value), "Both exports must contain visible frame content: \(value)")
+        }
+        for secret in ["FRAME_SECRET", "FRAME_EDIT_SECRET", "FRAME_PLAIN_SECRET", "FRAME_HIDDEN", "HIDDEN_FRAME_SECRET", "ARIA_DISPLAY_SECRET", "ARIA_VISIBILITY_SECRET", "ARIA_OPACITY_SECRET"] {
+            try check(!exported.html.contains(secret) && !markdown.contains(secret), "Exports must exclude form and hidden content")
+        }
+        try check(exported.html.contains("srcdoc=") && exported.html.contains("sandbox=\"\"") &&
+                     !exported.html.contains("<script") && !exported.html.contains("src=\"http://localhost"))
+        let referenced = try JSONSerialization.jsonObject(with: Data(html.utf8)) as! [String: Any]
+        let referencedHTML = referenced["html"] as! String
+        try check(referencedHTML.contains("class=\"mfrac\"") &&
+                     referencedHTML.contains("style=\"position:absolute;top:20px\">y</span>") &&
+                     referencedHTML.contains("style=\"position:absolute;top:0px\">x</span>"),
+                     "AI HTML must preserve visible math glyphs, fraction hierarchy and inline positioning")
+        try check(markdown.contains("# Export heading") && markdown.contains("-   List item") &&
+                     markdown.contains("> Quoted text") && markdown.contains("```swift") &&
+                     markdown.contains("| Name | Value |") && markdown.contains("[Frame link](http://localhost") &&
+                     markdown.contains("![Fixture image](\(baseURL)/nav/auth-icon.png)") &&
+                     markdown.contains("![Responsive image](\(baseURL)/nav/auth-icon.png)") &&
+                     markdown.contains("![Picture image](\(baseURL)/nav/auth-icon.png)"),
+                     "Markdown structure: \(markdown)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-frame-export-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markdownFile = directory.appendingPathComponent("另存 名称.md")
+        try await PageMarkdown.save(exported.html, to: markdownFile, in: browser.webView, pageURL: url)
+        let localMarkdown = try String(contentsOf: markdownFile, encoding: .utf8)
+        let imagesFolder = markdownFile.deletingPathExtension()
+        let images = try FileManager.default.contentsOfDirectory(at: imagesFolder, includingPropertiesForKeys: nil)
+        try check(images.count == 3 && images.allSatisfy { $0.pathExtension == "png" },
+                     "Authenticated main/frame images, data and blob images must be saved with duplicates reused")
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=")!
+        for image in images {
+            let data = try Data(contentsOf: image)
+            try check(data == png)
+        }
+        try check(!localMarkdown.contains("![Fixture image](http") && !localMarkdown.contains("](data:") &&
+                     !localMarkdown.contains("](blob:") && localMarkdown.contains("%E5%8F%A6%E5%AD%98%20%E5%90%8D%E7%A7%B0/"),
+                     "Markdown image references must use the final same-name folder and relative escaped paths")
+        let retainedFile = imagesFolder.appendingPathComponent("keep.txt")
+        try "Unrelated user file".write(to: retainedFile, atomically: true, encoding: .utf8)
+        try await PageMarkdown.save(exported.html, to: markdownFile, in: browser.webView, pageURL: url)
+        let retainedText = try String(contentsOf: retainedFile)
+        try check(retainedText == "Unrelated user file")
+        let priorMarkdown = try String(contentsOf: markdownFile, encoding: .utf8)
+        let priorFiles = try FileManager.default.contentsOfDirectory(atPath: imagesFolder.path).sorted()
+        var failed = false
+        do {
+            try await PageMarkdown.save("<img src=\"\(baseURL)/favicon.ico\">",
+                to: markdownFile, in: browser.webView, pageURL: url)
+        } catch { failed = true }
+        let markdownAfterFailure = try String(contentsOf: markdownFile, encoding: .utf8)
+        let filesAfterFailure = try FileManager.default.contentsOfDirectory(atPath: imagesFolder.path).sorted()
+        try check(failed && markdownAfterFailure == priorMarkdown && filesAfterFailure == priorFiles,
+                     "Failed image download must preserve existing Markdown and image folders")
+        let directoryContents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try check(directoryContents.allSatisfy { !$0.hasPrefix(".perch-export-") })
+        let referencePattern = try NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)]*)\)"#)
+        let references = referencePattern.matches(in: priorMarkdown, range: NSRange(priorMarkdown.startIndex..., in: priorMarkdown))
+        for reference in references {
+            let relative = (priorMarkdown as NSString).substring(with: reference.range(at: 1))
+            let image = URL(string: relative, relativeTo: markdownFile)!.absoluteURL
+            let data = try Data(contentsOf: image)
+            try check(data == png, "Every relative Markdown image must resolve to the saved PNG")
+        }
+        let file = directory.appendingPathComponent("frames.html")
+        try exported.html.write(to: file, atomically: true, encoding: .utf8)
+        let savedBrowser = Browser(url: file, dataStore: .nonPersistent())
+        savedBrowser.webView.stopLoading()
+        // Saved sandbox frames intentionally do not run user scripts; use WebKit's native navigation handles.
+        final class SavedFrames: NSObject, WKNavigationDelegate {
+            var frames: [WKFrameInfo] = []
+            func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                if let frame = action.targetFrame, !frame.isMainFrame { frames.append(frame) }
+                decisionHandler(.allow)
+            }
+        }
+        let savedFrames = SavedFrames()
+        savedBrowser.webView.navigationDelegate = savedFrames
+        let savedWindow = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 600, height: 500),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        savedWindow.contentView = savedBrowser.webView; savedWindow.orderFront(nil)
+        defer { savedWindow.orderOut(nil); savedBrowser.webView.stopLoading() }
+        savedBrowser.webView.loadFileURL(file, allowingReadAccessTo: directory)
+        try await wait { !savedBrowser.webView.isLoading && savedBrowser.webView.url == file && savedFrames.frames.count >= 3 }
+        let restoredFrames = try await savedBrowser.webView.evaluateJavaScript("""
+        Array.from(document.querySelectorAll('iframe')).every(frame =>
+          !frame.hasAttribute('src') && frame.hasAttribute('srcdoc') && frame.getAttribute('sandbox') === '') &&
+          document.getElementById('visible').srcdoc.includes('Nested current')
+        """) as? Bool
+        try check(restoredFrames == true, "Reopened HTML must use captured sandboxed documents")
+        var savedText = ""
+        for frame in savedFrames.frames {
+            savedText += try await savedBrowser.webView.callAsyncJavaScript("return document.body.innerText",
+                arguments: [:], in: frame, contentWorld: .defaultClient) as? String ?? ""
+        }
+        try check(savedText.contains("Cross origin current") && savedText.contains("Nested current") &&
+                     savedText.contains("Shadow frame current"), "Reopened HTML must render captured iframe bodies")
+        let restoredStyle = try await savedBrowser.webView.evaluateJavaScript("getComputedStyle(document.querySelector('h1')).color") as? String
+        try check(restoredStyle == "rgb(12, 34, 56)", "Reopened HTML must preserve page styles")
+        savedWindow.orderOut(nil)
+        let child = browser.pageFrames.frames.values.first { $0.request.url?.path == "/frames/child" }!
         _ = try await browser.webView.callAsyncJavaScript("""
         const node = document.getElementById('selected');
         node.textContent = 'Updated loaded excerpt';
@@ -49,29 +160,36 @@ enum AISelfCheck {
               !selected.contains("Main start"), !selected.contains("Nested current") else {
             throw PerchError("Cross-frame selection priority failed")
         }
+        let updatedExport = try await browser.htmlSnapshot()
+        let updatedMarkdown = try await PageMarkdown.convert(updatedExport.html, in: browser.webView)
+        try check(updatedMarkdown.contains("Updated loaded excerpt") && updatedMarkdown.contains("Main start") &&
+                     updatedMarkdown.contains("Nested current"), "Export must read current DOM and ignore selection narrowing")
+        let selectionAfterExport = try await browser.webView.callAsyncJavaScript("return getSelection().toString()",
+            arguments: [:], in: child, contentWorld: .defaultClient) as? String
+        try check(selectionAfterExport == "Updated loaded excerpt", "Export must preserve the live selection")
         _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').hidden = true")
         let (hidden, _) = try await AIBrowserContext.context(browser)
-        precondition(!hidden.contains("Updated loaded excerpt") && !hidden.contains("Nested current"))
+        try check(!hidden.contains("Updated loaded excerpt") && !hidden.contains("Nested current"))
         _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').remove()")
         let removed = try await AIBrowserContext.htmlContext(browser, expectedURL: url)
-        precondition(!removed.contains("Updated loaded excerpt") && !removed.contains("Nested current"))
+        try check(!removed.contains("Updated loaded excerpt") && !removed.contains("Nested current"))
         guard try await requests() == before else { throw PerchError("Frame extraction issued an extra network request") }
-        let oldMain = browser.aiFrames.mainToken
+        let oldMain = browser.pageFrames.mainToken
         browser.webView.reload()
-        try await wait { !browser.webView.isLoading && browser.aiFrames.mainToken != oldMain && browser.aiFrames.frames.count >= 7 }
+        try await wait { !browser.webView.isLoading && browser.pageFrames.mainToken != oldMain && browser.pageFrames.frames.count >= 7 }
         let (reloaded, _) = try await AIBrowserContext.context(browser)
-        precondition(reloaded.contains("Cross origin current") && !reloaded.contains("Updated loaded excerpt"))
+        try check(reloaded.contains("Cross origin current") && !reloaded.contains("Updated loaded excerpt"))
         _ = try await browser.webView.evaluateJavaScript("document.getElementById('visible').src = '/frames/replacement'")
-        try await wait { browser.aiFrames.frames.values.contains { $0.request.url?.path == "/frames/replacement" } }
+        try await wait { browser.pageFrames.frames.values.contains { $0.request.url?.path == "/frames/replacement" } }
         let (replaced, _) = try await AIBrowserContext.context(browser)
-        precondition(replaced.contains("Replacement current") && !replaced.contains("Cross origin current") && !replaced.contains("Nested current"))
+        try check(replaced.contains("Replacement current") && !replaced.contains("Cross origin current") && !replaced.contains("Nested current"))
         browser.load(URL(string: baseURL + "/frames/replacement")!)
         try await wait { !browser.webView.isLoading && browser.webView.url?.path == "/frames/replacement" }
         browser.webView.goBack()
         try await wait { !browser.webView.isLoading && browser.webView.url == url }
         let (restored, _) = try await AIBrowserContext.context(browser)
-        precondition(restored.contains("Shadow frame current") && restored.contains("Main start"))
-        print("PASS: loaded cross-origin/nested/Shadow DOM frames, live selection, hidden/removed/replaced frames, reload/back navigation and no extraction network requests")
+        try check(restored.contains("Shadow frame current") && restored.contains("Main start"))
+        print("PASS: loaded cross-origin/nested/Shadow DOM frames, sandboxed HTML, GFM Markdown with authenticated/data/blob images in relative same-name folders, duplicate reuse/failure rollback, live selection, frame navigation and no extra frame requests")
     }
 
     static func fileChecks(baseURL: String) async throws {

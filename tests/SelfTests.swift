@@ -2462,10 +2462,15 @@ final class LayoutSelfCheck {
         guard let menu = trackedWebMenu else { preconditionFailure("A real WebKit right click must open a native menu") }
         precondition(menu.items.contains { $0.title == "复制当前网址" },
                      "WebKit's native context menu must include Perch actions")
-        for title in ["后退", "前进", "重新加载", "存储为…"] {
+        for title in ["后退", "前进", "重新加载", "另存为"] {
             precondition(menu.items.filter { $0.title == title }.count == 1,
                          "Each page action must appear once: \(title), actual \(menu.items.map(\.title))")
         }
+        let formatMenu = menu.items.first { $0.title == "另存为" }?.submenu
+        precondition(formatMenu?.items.map(\.title) == ["HTML…", "Markdown…"],
+                     "The real WebKit menu must offer both formats inside one native submenu")
+        precondition(!menu.items.contains { $0.title == "HTML…" || $0.title == "Markdown…" },
+                     "Save formats must not remain in the top-level menu")
         precondition(!menu.items.contains { $0.title == "在 Perch 中打开" ||
             ["WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward", "WKMenuItemIdentifierReload"]
                 .contains($0.identifier?.rawValue ?? "") }, "Native navigation must be replaced with Chinese actions")
@@ -2521,7 +2526,8 @@ final class LayoutSelfCheck {
                          snapshot.html.contains("中文"), "Export must include UTF-8 and an absolute resource base")
             let liveHTML = try await browser.webView.evaluateJavaScript("document.documentElement.outerHTML") as? String
             precondition(originalHTML != nil && liveHTML == originalHTML, "Export must not mutate the live page")
-            let save = retained.items.first { $0.title == "存储为…" }!
+            let formats = retained.items.first { $0.title == "另存为" }!.submenu!
+            let save = formats.items.first { $0.title == "HTML…" }!
             precondition(NSApp.sendAction(save.action!, to: save.target, from: save), "Save must dispatch through AppKit")
             await settle()
             for _ in 0..<20 where window.attachedSheet == nil { await settle() }
@@ -2534,6 +2540,19 @@ final class LayoutSelfCheck {
             await settle()
             for _ in 0..<20 where window.attachedSheet != nil { await settle() }
             precondition(window.attachedSheet == nil, "Cancel must dismiss the save panel without an error")
+            let saveMarkdown = formats.items.first { $0.title == "Markdown…" }!
+            precondition(NSApp.sendAction(saveMarkdown.action!, to: saveMarkdown.target, from: saveMarkdown))
+            for _ in 0..<30 where window.attachedSheet == nil { await settle() }
+            guard let markdownPanel = window.attachedSheet as? NSSavePanel else {
+                preconditionFailure("Markdown save must open a native save panel")
+            }
+            precondition(markdownPanel.allowedContentTypes.first?.preferredFilenameExtension == "md" &&
+                         markdownPanel.nameFieldStringValue == "中文网页.md")
+            markdownPanel.cancel(nil)
+            for _ in 0..<20 where window.attachedSheet != nil { await settle() }
+            precondition(window.attachedSheet == nil, "Markdown cancel must dismiss without an error")
+            let markdown = try await PageMarkdown.convert(snapshot.html, in: browser.webView)
+            precondition(markdown.contains("中文") && markdown.contains("[Link](https://perch-context.invalid/relative)"))
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-html-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -2554,7 +2573,7 @@ final class LayoutSelfCheck {
                 """) as? Bool
             precondition(restored == true, "Saved HTML must reopen with its encoding, doctype and relative links")
         } catch { precondition(false, "HTML export fixture failed: \(error)") }
-        print("PASS: actual WebKit right-click menu, Chinese navigation deduplication, native item preservation, isolated clipboard, find, native HTML save panel/cancel and HTML snapshot/file round trip")
+        print("PASS: actual WebKit right-click menu, Chinese navigation deduplication, native item preservation, isolated clipboard, find, native HTML/Markdown save panels/cancel and snapshot/file round trip")
     }
     func verifyLinkPreview() async {
         func check(_ condition: @autoclosure () -> Bool, _ message: String) {

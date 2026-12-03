@@ -32,25 +32,46 @@ class Provider(BaseHTTPRequestHandler):
                 port = self.server.server_address[1]
                 other = f"http://localhost:{port}"
                 pages = {
-                    "/frames/main": f"""<title>Frame fixture</title><p>Main start</p>
-                    <iframe id="visible" src="{other}/frames/child"></iframe><div id="host"></div>
+                    "/frames/main": f"""<!doctype html><title>Frame fixture</title><style>h1{{color:rgb(12,34,56)}}</style><p>Main start</p>
+                    <h1>Export heading</h1><ul><li>List item</li></ul><blockquote>Quoted text</blockquote>
+                    <pre><code class="language-swift">let answer = 42</code></pre>
+                    <table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>Alpha</td><td>42</td></tr></tbody></table>
+                    <table style="width:20px;height:20px"></table>
+                    <img alt="Fixture image" width="24" height="24" src="/nav/auth-icon.png">
+                    <img alt="Repeated image" width="24" height="24" src="/nav/auth-icon.png">
+                    <img alt="Responsive image" width="24" height="24" srcset="/nav/auth-icon.png 1x">
+                    <picture><source srcset="/nav/auth-icon.png"><img alt="Picture image" width="24" height="24"></picture>
+                    <p aria-hidden="true">Visible aria text</p>
+                    <div aria-hidden="true" style="display:none">ARIA_DISPLAY_SECRET</div>
+                    <div aria-hidden="true" style="visibility:hidden">ARIA_VISIBILITY_SECRET</div>
+                    <div aria-hidden="true" style="opacity:0">ARIA_OPACITY_SECRET</div>
+                    <iframe id="visible" aria-hidden="true" src="{other}/frames/child"></iframe><div id="host"></div>
                     <div hidden><iframe src="{other}/frames/hidden"></iframe></div>
                     <div style="opacity:0"><iframe src="{other}/frames/hidden"></iframe></div>
                     <iframe style="width:0;height:0;border:0" src="{other}/frames/hidden"></iframe>
                     <p>Main end</p><script>
                     document.getElementById('host').attachShadow({{mode:'open'}}).innerHTML =
-                    'Direct shadow text<p>Shadow text</p><iframe src="{other}/frames/shadow"></iframe>';
+                    'Direct shadow text<p aria-hidden="true">Shadow text</p><iframe src="{other}/frames/shadow"></iframe>';
                     </script>""",
-                    "/frames/child": '<div contenteditable="false"><p id="selected" contenteditable="false">Cross origin current</p><div contenteditable="true"><span>FRAME_EDIT_SECRET</span></div><div contenteditable="plaintext-only">FRAME_PLAIN_SECRET</div><input value="FRAME_SECRET"><div hidden>FRAME_HIDDEN</div><iframe src="/frames/nested"></iframe><a href="/frame-link">Frame link</a></div>',
+                    "/frames/child": '''<div contenteditable="false"><p id="selected" contenteditable="false">Cross origin current</p><div contenteditable="true"><span>FRAME_EDIT_SECRET</span></div><div contenteditable="plaintext-only">FRAME_PLAIN_SECRET</div><input value="FRAME_SECRET"><div hidden>FRAME_HIDDEN</div><iframe src="/frames/nested"></iframe><a href="/frame-link">Frame link</a>
+                    <span id="math-fixture" class="katex"><span class="katex-html" aria-hidden="true"><span>θ=</span><span class="mfrac" style="display:inline-block;position:relative;width:20px;height:40px"><span style="position:absolute;top:20px">y</span><span style="position:absolute;top:0px">x</span></span></span></span>
+                    <img width="24" height="24" alt="Child image" src="/nav/auth-icon.png">
+                    <img width="24" height="24" alt="Inline image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=">
+                    <img id="blob" width="24" height="24" alt="Blob image"><script>
+                    const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=');
+                    document.getElementById('blob').src=URL.createObjectURL(new Blob([Uint8Array.from(png,c=>c.charCodeAt(0))],{type:'image/png'}));
+                    </script></div>''',
                     "/frames/nested": "<p>Nested current</p>",
                     "/frames/shadow": "<p>Shadow frame current</p>",
                     "/frames/hidden": "<p>HIDDEN_FRAME_SECRET</p>",
                     "/frames/replacement": "<p>Replacement current</p>",
                 }
                 data = pages.get(self.path, "<p>Unknown fixture</p>").encode()
-                content_type = "text/html"
+                content_type = "text/html; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", content_type)
+            if self.path in ["/frames/main", "/frames/child"]:
+                self.send_header("Set-Cookie", "fixture_icon=allowed; Path=/; HttpOnly; SameSite=Lax")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

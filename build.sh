@@ -41,6 +41,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   "$ROOT/src/Browser/URLInput.swift" "$ROOT/src/Browser/InternalPage.swift" "$ROOT/src/Browser/Downloads.swift" "$ROOT/src/Browser/HistoryPage.swift" "$ROOT/src/App/Settings.swift" "$ROOT/src/App/SettingsActions.swift" "$ROOT/src/App/Backup.swift" "$ROOT/src/Browser/BrowserImport.swift" \
   "$ROOT/src/AI/AIChat.swift" "$ROOT/src/AI/AIConfiguration.swift" "$ROOT/src/AI/AIConversation.swift" "$ROOT/src/AI/AILocalFileLink.swift" \
   "$ROOT/src/AI/AIModelProtocol.swift" "$ROOT/src/AI/AIModelRuntime.swift" "$ROOT/src/AI/AIBrowserContext.swift" \
+  "$ROOT/src/Browser/PageSnapshot.swift" "$ROOT/src/Browser/PageExport.swift" \
   "$ROOT/src/AI/ACPTypes.swift" "$ROOT/src/AI/ACPConnection.swift" "$ROOT/src/AI/ACPRuntime.swift" "$ROOT/src/AI/ACPBrowserServer.swift" \
   "$ROOT/src/AI/AISearch.swift" "$ROOT/src/AI/AICapability.swift" "$ROOT/src/AI/AIGeneratedFile.swift" \
   "$ROOT/src/AI/AIFilePreview.swift" "$ROOT/src/AI/AIInteraction.swift" "$ROOT/src/AI/AITable.swift" \
