@@ -3244,6 +3244,7 @@ final class LayoutSelfCheck {
         }
         let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
         let savedClosed = store.recentlyClosed
+        let savedIcons = store.icons
         func plusY() -> CGFloat {
             var visited = Set<ObjectIdentifier>()
             func find(_ node: NSObject) -> CGFloat? {
@@ -3265,6 +3266,10 @@ final class LayoutSelfCheck {
             store.tabs = (0..<4).map { Tab(title: "关闭动画 \($0)", address: "") }
             store.tabGroups = []
             let ids = store.tabs.map(\.id)
+            store.tabs[1].address = "http://127.0.0.1:9/closing-icon-fixture"
+            let favicon = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+                NSColor.systemPurple.setFill(); rect.fill(); return true
+            }
             if grouped {
                 let group = store.createTabGroup(ids[0])!
                 for id in ids.dropFirst() { store.moveTab(id, to: store.tabs.count, groupID: group) }
@@ -3287,6 +3292,8 @@ final class LayoutSelfCheck {
             }
             store.activate(ids[3]); store.activate(ids[1])
             await settle()
+            store.icons[ids[1]] = favicon
+            await settle()
             let index = list.ids.firstIndex(of: ids[1])!
             let cell = list.view(atColumn: 0, row: index, makeIfNecessary: true) as! TabCell
             cell.mouseEntered(with: NSEvent.enterExitEvent(with: .mouseEntered,
@@ -3295,6 +3302,7 @@ final class LayoutSelfCheck {
                 windowNumber: panel.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil)!)
             await settle()
             check(cell.closeButton.isEnabled && !cell.closeButton.isHidden, "Hover must expose the close button")
+            check(cell.icon.image === favicon, "The synthetic site icon must be visible before closing")
             let followingID = list.ids[index + 1]
             let startY = list.rect(ofRow: index + 1).minY
             let button = cell.closeButton
@@ -3305,8 +3313,20 @@ final class LayoutSelfCheck {
             var retainedFrames = 0, movingFrames = 0, plusClosingFrames = 0
             var minY = startY, maxY = startY
             var positions: [String] = []
-            for _ in 0..<24 {
+            for frame in 0..<24 {
                 try? await Task.sleep(nanoseconds: 16_000_000)
+                if list.ids.contains(ids[1]) {
+                    check(store.icons[ids[1]] == nil, "Closing must release the Store icon immediately")
+                    if frame == 0 {
+                        // Reconfigure retained rows after unrelated metadata and theme changes.
+                        store.tabs[0].title += " refreshed"
+                        (list.delegate as! NativeTabList.Coordinator).update(list, compact: false,
+                            theme: list.theme == .blue ? .jade : .blue)
+                    }
+                    let closingRow = list.ids.firstIndex(of: ids[1])!
+                    let closingCell = list.view(atColumn: 0, row: closingRow, makeIfNecessary: true) as! TabCell
+                    check(closingCell.icon.image === favicon, "The closing wipe must keep the site icon after refresh, grouped=\(grouped)")
+                }
                 if cell.window === panel && !cell.visibleRect.isEmpty { retainedFrames += 1 }
                 let followingIndex = list.ids.firstIndex(of: followingID)!
                 let y = list.rect(ofRow: followingIndex).minY
@@ -3360,8 +3380,9 @@ final class LayoutSelfCheck {
         }
         store.tabs = savedTabs; store.tabGroups = savedGroups; store.selected = savedSelection
         store.recentlyClosed = savedClosed
+        store.icons = savedIcons
         await settle()
-        print("PASS: native close-button wipes, continuous insertion/removal of the new-tab button, stable moving-row hover and activation history")
+        print("PASS: native close-button wipes preserve site icons through refreshes, continuous insertion/removal of the new-tab button, stable moving-row hover and activation history")
         fflush(stdout)
     }
     private func verifyTabInsertion() async {
