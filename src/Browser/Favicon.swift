@@ -44,6 +44,7 @@ final class FaviconLoader {
     var changed: ((NSImage?) -> Void)?
     private var task: Task<Void, Never>?
     private var generation = UUID()
+    private var origin: String?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -56,6 +57,11 @@ final class FaviconLoader {
         generation = UUID()
         task?.cancel()
         task = nil
+    }
+    func commit(_ url: URL?) {
+        let destination = url.flatMap { FaviconCache.key($0.absoluteString) }
+        guard destination != origin else { return }
+        origin = destination
         changed?(nil)
     }
     func load(from webView: WKWebView) {

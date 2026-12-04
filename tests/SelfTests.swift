@@ -209,6 +209,25 @@ enum SelfTests {
         iconDefaults.set([FaviconCache.key(iconTabs[0].address)!: Data("broken".utf8)], forKey: "favicons")
         precondition(FaviconCache.image(for: iconTabs[0].address, defaults: iconDefaults) == nil)
         print("PASS: persistent favicon thumbnails, unopened-tab restoration, origin isolation and corrupt cache fallback")
+        let faviconLifecycle = FaviconLoader()
+        var iconResets = 0
+        faviconLifecycle.changed = { image in
+            precondition(image == nil)
+            iconResets += 1
+        }
+        faviconLifecycle.reset()
+        faviconLifecycle.commit(HomeHistoryPage.url)
+        precondition(iconResets == 0, "Initial home and request cancellation must retain a prepared destination icon")
+        faviconLifecycle.commit(URL(string: iconTabs[0].address))
+        precondition(iconResets == 1, "A committed origin must select its cached icon")
+        faviconLifecycle.reset()
+        faviconLifecycle.commit(URL(string: iconTabs[1].address))
+        precondition(iconResets == 1, "Reloads and same-origin navigation must retain the displayed icon")
+        faviconLifecycle.commit(URL(string: "https://other-favicon-fixture.invalid/"))
+        precondition(iconResets == 2, "Cross-origin commits must release the previous site's icon")
+        faviconLifecycle.commit(HomeHistoryPage.url)
+        precondition(iconResets == 3, "Returning home must release the website icon")
+        print("PASS: favicon cancellation and same-origin refresh retain icons; committed origin changes select cached replacements")
         let suite = "dev.perch.extended-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

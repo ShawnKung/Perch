@@ -481,6 +481,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         settingsPage.stop()
         if SettingsRoute(webView.url) != nil { settingsPage.start() }
         address = displayAddress(webView.url)
+        favicon.commit(webView.url)
         if nextAfterInitialLoad == nil { onHomeChanged?(isHome) }
         syncNavigationState()
     }
