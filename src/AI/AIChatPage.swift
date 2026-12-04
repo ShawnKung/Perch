@@ -408,7 +408,16 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             catch { fail(error) }
         case "removeFile": if canEdit { ai.draftFiles[owner]?.removeAll { $0.id == id } }
         case "previewAttachment":
-            guard let id, let file = ai.draftFiles[owner]?.first(where: { $0.id == id && $0.isImage }) else { return }
+            guard let id else { return }
+            let file: AIAttachment?
+            if let messageValue = body["messageID"] {
+                guard let value = messageValue as? String, let messageID = UUID(uuidString: value) else { return }
+                file = session.messages.first(where: { $0.id == messageID })?
+                    .attachments.first(where: { $0.id == id && $0.isImage })
+            } else {
+                file = ai.draftFiles[owner]?.first(where: { $0.id == id && $0.isImage })
+            }
+            guard let file else { return }
             if AIImageViewer.open(file, from: web.window) == nil { fail(PerchError("图片无法读取。")) }
         case "removeReference": if canEdit { ai.draftReferences[owner]?.removeAll { $0 == id }; ai.draftClosedReferences[owner]?.removeAll { $0.id == id } }
         case "removeQuote":

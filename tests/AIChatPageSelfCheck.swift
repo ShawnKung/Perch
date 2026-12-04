@@ -1045,8 +1045,34 @@ enum AIChatPageSelfCheck {
             """, "图片附件应使用 144 像素高清缩略图、统一的 72 点方形布局及图片预览入口")
         try await fixture.click("#draft-items [aria-label='移除图片']", web: web)
         try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 4 }
+        let storedImage = store.ai.draftFiles[owner]!.first!
         store.ai.draftFiles[owner] = []
         print("PASS: native PNG/TIFF/JPEG paste, thumbnails, file limit and remove attachment")
+
+        let imageMessage = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(
+            AIMessage(role: "user", text: "历史图片预览", attachments: [storedImage])))
+        store.ai.sessions[owner]!.messages.append(imageMessage)
+        let draftBeforePreview = store.ai.drafts[owner]
+        let existingWindows = Set(NSApp.windows.map(\.windowNumber))
+        let imageSelector = ".message[data-id='\(imageMessage.id.uuidString)'] button.message-attachment"
+        try await waitFor(web, "document.querySelector(\"\(imageSelector)\")!==null")
+        try await fixture.click(imageSelector, web: web)
+        try await AISelfCheck.wait {
+            NSApp.windows.contains { $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber) }
+        }
+        let imageWindow = NSApp.windows.first {
+            $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber)
+        }!
+        guard (imageWindow.contentView as? NSImageView)?.image != nil,
+              store.ai.drafts[owner] == draftBeforePreview,
+              store.ai.draftFiles[owner]?.isEmpty == true,
+              store.ai.sessions[owner]!.messages.last?.attachments.first?.data == storedImage.data else {
+            throw PerchError("历史图片预览未读取保存的附件，或修改了草稿/会话")
+        }
+        imageWindow.close()
+        fixture.panel.makeKeyAndOrderFront(nil)
+        store.ai.sessions[owner]!.messages = originalMessages
+        print("PASS: native history attachment click opens a persisted image without a draft attachment or conversation changes")
 
         try await type(String(repeating: "字", count: 8001), fixture: fixture, web: web)
         try await fixture.key(36, "\r")

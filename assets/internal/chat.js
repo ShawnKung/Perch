@@ -476,7 +476,10 @@
         a.append(icon(value.references?.length ? 'globe' : 'quoteBubble'),node('span','truncate',ref.title));card.refs.append(a);
       }
       for (const file of value.attachments || []) {
-        const label=node('span','message-attachment');
+        const label=file.image ?
+          button('',()=>send('previewAttachment',{id:file.id,messageID:value.id}),'message-attachment') :
+          node('span','message-attachment');
+        if (file.image) label.setAttribute('aria-label','查看图片：'+file.name);
         label.append(icon(file.image ? 'photo' : 'document'),node('span','truncate',file.name));card.refs.append(label);
       }
     });
