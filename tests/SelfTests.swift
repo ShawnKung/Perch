@@ -363,7 +363,10 @@ enum SelfTests {
                 return linear(color.redComponent) * 0.2126 + linear(color.greenComponent) * 0.7152 + linear(color.blueComponent) * 0.0722
             }
             precondition(1.05 / (luminance(color.accent) + 0.05) >= 4.5, "Theme buttons must retain readable white symbols")
-            precondition(luminance(color.sidebar) > 0.85 && luminance(color.mint) > 0.72, "Theme surfaces must stay light")
+            precondition(luminance(color.sidebar) > 0.92 && luminance(color.mint) > 0.72, "Theme surfaces must stay light")
+            precondition(luminance(color.sidebar) - luminance(color.hover) > 0.06 &&
+                         luminance(color.hover) - luminance(color.mint) > 0.055,
+                         "Sidebar, hover and selection must retain distinct brightness levels")
             for surface in [color.paper, color.sidebar, color.hover, color.mint] {
                 for foreground in [color.ink, color.muted, color.accent] {
                     precondition((luminance(surface) + 0.05) / (luminance(foreground) + 0.05) >= 4.5,
