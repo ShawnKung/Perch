@@ -1049,30 +1049,47 @@ enum AIChatPageSelfCheck {
         store.ai.draftFiles[owner] = []
         print("PASS: native PNG/TIFF/JPEG paste, thumbnails, file limit and remove attachment")
 
-        let imageMessage = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(
-            AIMessage(role: "user", text: "历史图片预览", attachments: [storedImage])))
-        store.ai.sessions[owner]!.messages.append(imageMessage)
-        let draftBeforePreview = store.ai.drafts[owner]
-        let existingWindows = Set(NSApp.windows.map(\.windowNumber))
-        let imageSelector = ".message[data-id='\(imageMessage.id.uuidString)'] button.message-attachment"
-        try await waitFor(web, "document.querySelector(\"\(imageSelector)\")!==null")
-        try await fixture.click(imageSelector, web: web)
-        try await AISelfCheck.wait {
-            NSApp.windows.contains { $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber) }
+        do {
+            let imageMessage = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(
+                AIMessage(role: "user", text: "历史图片预览", attachments: [storedImage])))
+            let imageDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-image-preview-\(UUID())")
+            try FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: imageDirectory) }
+            let imageSession = AISession(messages: [imageMessage], origin: .chat)
+            try JSONEncoder().encode(AIConversationArchive(conversations: [imageSession.id: imageSession], tabs: [owner: imageSession.id]))
+                .write(to: imageDirectory.appendingPathComponent("conversations.json"))
+            let imageAI = AIController(defaults: defaults, conversationDirectory: imageDirectory)
+            let draftBeforePreview = store.ai.drafts[owner]
+            imageAI.drafts[owner] = draftBeforePreview
+            let chatController = web.controller!
+            let fullPage = chatController.fullPage
+            chatController.bind(store: store, ai: imageAI, owner: owner, fullPage: fullPage)
+            chatController.update()
+            defer {
+                imageAI.shutdown()
+                chatController.bind(store: store, ai: store.ai, owner: owner, fullPage: fullPage)
+                chatController.update()
+            }
+            let existingWindows = Set(NSApp.windows.map(\.windowNumber))
+            let imageSelector = ".message[data-id='\(imageMessage.id.uuidString)'] button.message-attachment"
+            try await waitFor(web, "document.querySelector(\"\(imageSelector)\")!==null")
+            try await fixture.click(imageSelector, web: web)
+            try await AISelfCheck.wait {
+                NSApp.windows.contains { $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber) }
+            }
+            let imageWindow = NSApp.windows.first {
+                $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber)
+            }!
+            guard (imageWindow.contentView as? NSImageView)?.image != nil,
+                  imageAI.drafts[owner] == draftBeforePreview,
+                  imageAI.draftFiles[owner]?.isEmpty != false,
+                  imageAI.sessions[owner]!.messages.last?.attachments.first?.data == storedImage.data else {
+                throw PerchError("历史图片预览未读取保存的附件，或修改了草稿/会话")
+            }
+            imageWindow.close()
+            fixture.panel.makeKeyAndOrderFront(nil)
+            print("PASS: native history attachment click opens a persisted image without a draft attachment or conversation changes")
         }
-        let imageWindow = NSApp.windows.first {
-            $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber)
-        }!
-        guard (imageWindow.contentView as? NSImageView)?.image != nil,
-              store.ai.drafts[owner] == draftBeforePreview,
-              store.ai.draftFiles[owner]?.isEmpty == true,
-              store.ai.sessions[owner]!.messages.last?.attachments.first?.data == storedImage.data else {
-            throw PerchError("历史图片预览未读取保存的附件，或修改了草稿/会话")
-        }
-        imageWindow.close()
-        fixture.panel.makeKeyAndOrderFront(nil)
-        store.ai.sessions[owner]!.messages = originalMessages
-        print("PASS: native history attachment click opens a persisted image without a draft attachment or conversation changes")
 
         try await type(String(repeating: "字", count: 8001), fixture: fixture, web: web)
         try await fixture.key(36, "\r")
