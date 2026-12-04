@@ -114,6 +114,7 @@ private struct SidebarChromeShape: Shape {
 
 struct TabSidebar: View, Animatable {
     @ObservedObject private var theme = PerchTheme.shared
+    @State private var newTabHovered = false
     @ObservedObject var store: Store
     var compact = false
     var expansion: CGFloat = 1
@@ -138,12 +139,21 @@ struct TabSidebar: View, Animatable {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium))
                         .frame(maxWidth: .infinity).frame(height: TabSelectionRow.rowHeight)
                         .background {
-                            RoundedRectangle(cornerRadius: 8).fill(Style.paper)
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(newTabHovered ? Style.hover : Color.clear)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(Style.line.opacity(0.65), lineWidth: 1)
+                                }
                                 .frame(height: TabSelectionRow.highlightHeight(width: geometry.size.width,
                                     rowHeight: TabSelectionRow.rowHeight, compact: compact))
+                                .allowsHitTesting(false)
                         }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help("新建标签页 ⌘T").accessibilityLabel("新建标签页")
+                .onHover { newTabHovered = $0 }
+                .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.1),
+                           value: newTabHovered)
                 Spacer(minLength: 0)
                 if let release = store.availableUpdate {
                     UpdateIndicator(release: release, compact: compact)
