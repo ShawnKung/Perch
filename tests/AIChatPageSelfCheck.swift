@@ -1038,10 +1038,11 @@ enum AIChatPageSelfCheck {
             [...document.querySelectorAll('#draft-items .image-preview')].every(button=>{
                 const rect=button.getBoundingClientRect(), image=button.querySelector('img');
                 return rect.width===72 && rect.height===72 && image &&
+                    image.naturalWidth===144 && image.naturalHeight===144 &&
                     getComputedStyle(image).objectFit==='cover' &&
                     button.getAttribute('aria-label').startsWith('查看图片：');
             })
-            """, "图片附件应使用统一的 72 点方形缩略图及图片预览入口")
+            """, "图片附件应使用 144 像素高清缩略图、统一的 72 点方形布局及图片预览入口")
         try await fixture.click("#draft-items [aria-label='移除图片']", web: web)
         try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 4 }
         store.ai.draftFiles[owner] = []

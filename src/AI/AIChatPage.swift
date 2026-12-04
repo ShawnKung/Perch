@@ -151,13 +151,24 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         let files: [[String: Any]] = (ai.draftFiles[owner] ?? []).map {
             var item: [String: Any] = ["id": $0.id.uuidString, "name": $0.name]
             if $0.isImage {
-                if thumbnails[$0.id] == nil, let image = NSImage(data: $0.data), image.size.width > 0, image.size.height > 0 {
-                    let scale = min(1, 144 / max(image.size.width, image.size.height))
+                if thumbnails[$0.id] == nil, let image = NSImage(data: $0.data), image.size.width > 0, image.size.height > 0,
+                   let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144,
+                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                   let context = NSGraphicsContext(bitmapImageRep: bitmap) {
+                    // Match the 72-point cover tile at Retina resolution without enlarging a short side in WebKit.
+                    let scale = 144 / min(image.size.width, image.size.height)
                     let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-                    let thumbnail = NSImage(size: size, flipped: false) { rect in
-                        image.draw(in: rect); return true
+                    let rect = NSRect(x: (144 - size.width) / 2, y: (144 - size.height) / 2,
+                                      width: size.width, height: size.height)
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = context
+                    context.imageInterpolation = .high
+                    image.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
+                    NSGraphicsContext.restoreGraphicsState()
+                    if let png = bitmap.representation(using: .png, properties: [:]) {
+                        thumbnails[$0.id] = "data:image/png;base64," + png.base64EncodedString()
                     }
-                    thumbnails[$0.id] = InternalPage.icon(thumbnail)
                 }
                 item["image"] = thumbnails[$0.id]
             }
