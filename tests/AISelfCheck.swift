@@ -2744,22 +2744,25 @@ enum AISelfCheck {
                 Set(store.ai.activeConversations.map(\.id))
         }
         let table = historyTables(in: historyRoot).first!
-        table.scrollRowToVisible(0)
+        func chatHeader() -> Int {
+            table.rowIdentities.firstIndex(of: "chat:header")!
+        }
+        table.scrollRowToVisible(chatHeader())
         let originalHistoryIDs = table.conversationIDs
-        let chatGroupCell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! AIHistoryCell
+        let chatGroupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as! AIHistoryCell
         guard chatGroupCell.disclosure?.shape.path != nil else { throw PerchError("History group chevron missing") }
-        table.choose(0, modifiers: [])
+        table.choose(chatHeader(), modifiers: [])
         guard table.conversationIDs == originalHistoryIDs,
               table.numberOfRows == table.conversationIDs.count else {
             throw PerchError("History collapse must retain its rows until the height transition finishes")
         }
-        guard table.view(atColumn: 0, row: 0, makeIfNecessary: true) === chatGroupCell else {
+        guard table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) === chatGroupCell else {
             throw PerchError("History collapse replaced its header")
         }
         // Reverse while the native row transition is still running.
-        table.choose(0, modifiers: [])
-        table.choose(0, modifiers: [])
-        table.choose(0, modifiers: [])
+        table.choose(chatHeader(), modifiers: [])
+        table.choose(chatHeader(), modifiers: [])
+        table.choose(chatHeader(), modifiers: [])
         try await Task.sleep(nanoseconds: 300_000_000)
         guard table.conversationIDs == originalHistoryIDs, table.numberOfRows == originalHistoryIDs.count else {
             throw PerchError("History reversal rows: \(table.conversationIDs), count=\(table.numberOfRows)")
@@ -2871,9 +2874,9 @@ enum AISelfCheck {
         precondition(store.ai.archivedConversations.isEmpty)
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
-        table.scrollRowToVisible(0)
-        (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
-        let groupCell = table.view(atColumn: 0, row: 0, makeIfNecessary: true)!
+        table.scrollRowToVisible(chatHeader())
+        (table.rowView(atRow: chatHeader(), makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
+        let groupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true)!
         let plus = groupCell.subviews.compactMap { $0 as? NSButton }.first!
         historyRoot.layoutSubtreeIfNeeded()
         groupCell.layoutSubtreeIfNeeded()
@@ -2889,21 +2892,18 @@ enum AISelfCheck {
                      "Chat group plus must receive the click")
         let tabCountBeforeNew = store.tabs.count
         let tabBeforeNew = store.selected
-        func mouseClick(_ view: NSView) {
-            let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-            SelfTests.click(point, in: window)
-        }
         func currentPlus() -> NSButton? {
-            (table.rowView(atRow: 0, makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
-            return table.view(atColumn: 0, row: 0, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSButton }.first
+            (table.rowView(atRow: chatHeader(), makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
+            return (table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as? AIHistoryCell)?.archiveButton
         }
         func clickPlus() async throws {
             try await fixture.focus()
-            table.scrollRowToVisible(0)
+            table.scrollRowToVisible(chatHeader())
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
                 guard let button = currentPlus() else { return false }
-                return button.window === window && table.visibleRect.contains(button.convert(button.bounds, to: table))
+                return button.window === window && !button.isHidden && button.isEnabled &&
+                    table.visibleRect.contains(button.convert(button.bounds, to: table))
             }
             let location = currentPlus()!.convert(NSPoint(x: 11, y: 11), to: nil)
             fixture.mouse(.mouseMoved, at: location)
@@ -2916,7 +2916,16 @@ enum AISelfCheck {
                   root.hitTest(rootPoint) === button else {
                 throw PerchError("Chat plus missed its hit region: enabled=\(button.isEnabled), hidden=\(button.isHidden), hit=\(String(describing: root.hitTest(rootPoint))), point=\(rootPoint), frame=\(button.convert(button.bounds, to: nil))")
             }
-            mouseClick(button)
+            // Queue both events in order so AppKit's event loop also owns native button tracking.
+            let clickPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: clickPoint, modifierFlags: [],
+                    timestamp: timestamp + (type == .leftMouseUp ? 0.04 : 0),
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                    pressure: type == .leftMouseDown ? 1 : 0)!
+                NSApp.postEvent(event, atStart: false)
+            }
             try await Task.sleep(nanoseconds: 120_000_000)
         }
         try await clickPlus()
