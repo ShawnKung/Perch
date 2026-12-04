@@ -1947,11 +1947,12 @@ struct GlyphButton: View {
     var active = false
     var activeBackground = true
     var size: CGFloat = 32
+    var symbolSize: CGFloat = 14
     var symbolRotation: Double = 0
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+            Image(systemName: symbol).font(.system(size: symbolSize, weight: .medium))
                 .rotationEffect(.degrees(symbolRotation))
                 .frame(width: size, height: size)
                 .foregroundStyle(active ? Style.accent : Style.muted)
@@ -2025,7 +2026,7 @@ struct BrowserAddressBar: View {
                     PasswordFillButton(store: store, browser: browser)
                     let saved = store.bookmark(for: browser.address) != nil
                     GlyphButton(symbol: saved ? "star.fill" : "star",
-                                label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26) {
+                                label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
                         store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
                     }
                     .disabled(URLInput.parse(browser.address, search: false) == nil)
@@ -2277,7 +2278,7 @@ struct WindowTools: View {
     // Native Menu extracts the image and ignores SwiftUI rotationEffect.
     private static let moreIcon: NSImage = {
         let symbol = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)!
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))!
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))!
         let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { bounds in
             NSGraphicsContext.saveGraphicsState()
             let transform = NSAffineTransform()
@@ -2329,12 +2330,12 @@ struct WindowTools: View {
     var body: some View {
         HStack(spacing: 3) {
             if !chatPage {
-                GlyphButton(symbol: "sparkles", label: "AI 聊天", active: aiVisible, size: 28) {
+                GlyphButton(symbol: "sparkles", label: "AI 聊天", active: aiVisible, size: 28, symbolSize: 12) {
                     store.aiVisible.toggle()
                 }
             }
             GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
-                        size: 28, symbolRotation: pinned ? 0 : 45) {
+                        size: 28, symbolSize: 12, symbolRotation: pinned ? 0 : 45) {
                 store.pinned.toggle(); store.changeWindow?()
             }
             DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() }

@@ -282,10 +282,10 @@ struct DownloadToolbarButton: View {
             Button { presented.toggle() } label: {
                 ZStack {
                     if let record = downloads.progressRecord {
-                        Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
                         DownloadRing(fraction: record.fraction)
                     } else {
-                        Image(systemName: "tray.and.arrow.down").font(.system(size: 14, weight: .medium))
+                        Image(systemName: "tray.and.arrow.down").font(.system(size: 12, weight: .medium))
                     }
                 }.frame(width: 28, height: 28).contentShape(Rectangle())
             }.buttonStyle(.plain).help("下载").accessibilityLabel("近期下载任务")
@@ -316,7 +316,7 @@ struct DownloadRing: View {
                         .rotationEffect(.degrees(reduceMotion ? -90 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
                 }
             }
-        }.frame(width: 24, height: 24).accessibilityHidden(true)
+        }.frame(width: 20, height: 20).accessibilityHidden(true)
     }
 }
 
