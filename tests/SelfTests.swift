@@ -881,6 +881,14 @@ enum SelfTests {
                      TabSelectionRow.highlightHeight(width: 180, rowHeight: 36, compact: false),
                      "Leaving a tab must restore its title space and shorter selection highlight")
         print("PASS: tab titles fade before a round custom close mark, inactive rows hover darker and selected rows stay shorter")
+        hoverCell.configure(Tab(title: "Compact title", address: "https://compact.invalid"), image: nil, compact: true)
+        precondition(hoverCell.toolTip == nil, "Compact tabs must not also show a system tooltip")
+        hoverCell.configure(Tab(title: "Expanded title", address: "https://expanded.invalid"), image: nil, compact: false)
+        precondition(hoverCell.toolTip == nil, "Expanded tabs must use the same hover card without a duplicate tooltip")
+        precondition(TabTitleHint.Content(title: "", address: "http://192.0.2.15:3000/dashboards?view=1").site == "192.0.2.15:3000")
+        precondition(TabTitleHint.Content(title: "", address: "https://example.invalid/a/long/path#section").site == "example.invalid")
+        precondition(TabTitleHint.Content(title: "", address: "http://[2001:db8::1]:3000/path").site == "[2001:db8::1]:3000")
+        precondition(TabTitleHint.Content(title: "", address: "perch://chat").site == "perch://chat")
         let scroll = TabScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 88))
         scroll.documentView = table; scroll.hasVerticalScroller = false
         rows.count = 30

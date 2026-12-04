@@ -12,7 +12,169 @@ struct MiddlePress {
     }
 }
 
+// NSView.toolTip has no public per-view delay; tab cards use a nonactivating native hint.
+final class TabTitleHint {
+    struct Content: Equatable {
+        let title: String
+        let address: String
+        var site: String {
+            guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let host = url.host, !host.isEmpty else { return address }
+            let domain = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+            return domain + (url.port.map { ":\($0)" } ?? "")
+        }
+    }
+    private final class HintPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+    private let panel = HintPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+    private weak var anchor: NSView?
+    private weak var parent: NSWindow?
+    private var showTask: Task<Void, Never>?
+    private var monitor: Any?
+    private var observations: [NSObjectProtocol] = []
+    private var browsing = false
+    private var animationRevision = 0
+
+    init() {
+        panel.isReleasedWhenClosed = false
+        panel.ignoresMouseEvents = true; panel.hasShadow = false
+        panel.backgroundColor = .clear; panel.isOpaque = false
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.collectionBehavior = [.fullScreenAuxiliary]
+    }
+    func enter(_ content: Content, from view: NSView) {
+        showTask?.cancel(); showTask = nil
+        stopObserving()
+        guard let window = view.window, window.isKeyWindow,
+              !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { close(); return }
+        anchor = view
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
+            self?.close(); return event
+        }
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+            observations.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                self?.close()
+            })
+        }
+        if browsing { show(content, view: view, window: window); return }
+        showTask = Task { @MainActor [weak self, weak view, weak window] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let self, let view, let window,
+                  self.anchor === view, view.window === window, window.isKeyWindow,
+                  !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return }
+            self.show(content, view: view, window: window)
+        }
+    }
+    func leave(_ view: NSView) {
+        if anchor === view { hide() }
+    }
+    static func card(_ content: Content, width: CGFloat) -> NSView {
+        let background = NSView()
+        background.wantsLayer = true
+        background.layer?.backgroundColor = NSColor.white.cgColor
+        background.layer?.cornerRadius = 12; background.layer?.masksToBounds = true
+        background.layer?.borderColor = NSColor.black.withAlphaComponent(0.1).cgColor
+        background.layer?.borderWidth = 1
+        let title = NSTextField(wrappingLabelWithString: content.title)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.maximumNumberOfLines = 3; title.lineBreakMode = .byWordWrapping
+        title.cell?.truncatesLastVisibleLine = true
+        title.preferredMaxLayoutWidth = width - 28
+        title.translatesAutoresizingMaskIntoConstraints = false; background.addSubview(title)
+        var constraints = [
+            background.widthAnchor.constraint(equalToConstant: width),
+            title.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
+            title.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            title.topAnchor.constraint(equalTo: background.topAnchor, constant: 14)
+        ]
+        if !content.site.isEmpty {
+            let site = NSTextField(labelWithString: content.site)
+            site.font = .systemFont(ofSize: 12); site.textColor = .secondaryLabelColor
+            site.lineBreakMode = .byTruncatingMiddle
+            site.translatesAutoresizingMaskIntoConstraints = false; background.addSubview(site)
+            constraints += [
+                site.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                site.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+                site.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 7),
+                site.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -14)
+            ]
+        } else {
+            constraints.append(title.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -14))
+        }
+        NSLayoutConstraint.activate(constraints)
+        return background
+    }
+    private func show(_ content: Content, view: NSView, window: NSWindow) {
+        let screen = window.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let width = min(280, screen.width - 32)
+        let background = Self.card(content, width: width)
+        let cardSize = NSSize(width: width, height: ceil(background.fittingSize.height))
+        // Keep the lighter layer shadow inside the transparent window, without clipping it.
+        let inset: CGFloat = 12
+        let size = NSSize(width: width + inset * 2, height: cardSize.height + inset * 2)
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        container.wantsLayer = true
+        background.frame = NSRect(origin: NSPoint(x: inset, y: inset), size: cardSize)
+        container.addSubview(background)
+        background.layoutSubtreeIfNeeded()
+        // AppKit clips the rounded card's backing layer; its parent owns the shadow.
+        container.layer?.shadowColor = NSColor.black.cgColor
+        container.layer?.shadowOpacity = 0.14
+        container.layer?.shadowRadius = 6
+        container.layer?.shadowOffset = NSSize(width: 0, height: -2)
+        container.layer?.shadowPath = CGPath(roundedRect: background.frame, cornerWidth: 12, cornerHeight: 12, transform: nil)
+        let rect = window.convertToScreen(view.convert(view.bounds.intersection(view.visibleRect), to: nil))
+        let origin = NSPoint(x: min(max(rect.maxX + 8 - inset, screen.minX), screen.maxX - size.width),
+                             y: min(max(rect.maxY - cardSize.height - inset, screen.minY), screen.maxY - size.height))
+        animationRevision += 1
+        let wasVisible = panel.isVisible
+        panel.setFrame(NSRect(origin: origin, size: size), display: false)
+        panel.contentView = container
+        panel.level = NSWindow.Level(rawValue: window.level.rawValue + 1)
+        if parent !== window { parent?.removeChildWindow(panel) }
+        panel.alphaValue = wasVisible ? panel.alphaValue : 0
+        parent = window; window.addChildWindow(panel, ordered: .above); panel.orderFront(nil)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || wasVisible ? 0 : 0.16
+            panel.animator().alphaValue = 1
+        }
+        browsing = true
+    }
+    func close() {
+        browsing = false
+        hide(); stopObserving()
+    }
+    private func hide() {
+        showTask?.cancel(); showTask = nil; anchor = nil
+        guard panel.isVisible else { return }
+        animationRevision += 1
+        let revision = animationRevision
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            panel.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            guard let self, self.animationRevision == revision else { return }
+            self.parent?.removeChildWindow(self.panel); self.parent = nil
+            self.panel.orderOut(nil)
+        }
+    }
+    private func stopObserving() {
+        if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
+        observations.forEach(NotificationCenter.default.removeObserver); observations = []
+    }
+    deinit {
+        showTask?.cancel()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        observations.forEach(NotificationCenter.default.removeObserver)
+        parent?.removeChildWindow(panel); panel.orderOut(nil)
+    }
+}
+
 final class TabTable: NSTableView {
+    let titleHint = TabTitleHint()
     var ids: [UUID] = []
     var theme: ThemeColor = .blue
     var middle = MiddlePress()
@@ -41,7 +203,12 @@ final class TabTable: NSTableView {
         addTrackingArea(hoverTracking!)
     }
     override func mouseExited(with event: NSEvent) { clearHover(); super.mouseExited(with: event) }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { titleHint.close() }
+    }
     func clearHover(except retained: TabCell? = nil) {
+        if retained == nil { titleHint.close() }
         let visible = rows(in: visibleRect)
         guard visible.location != NSNotFound else { return }
         for index in visible.location..<min(NSMaxRange(visible), numberOfRows) {
@@ -75,6 +242,7 @@ final class TabTable: NSTableView {
     }
     func beginDrag(at row: Int) {
         guard !animatingGroups, ids.indices.contains(row) else { return }
+        titleHint.close()
         middle.cancel()
         dragSource = row; dragInsertion = row
         dragID = ids[row]; dragOriginalIDs = ids
@@ -545,6 +713,8 @@ final class TabCell: NSTableCellView {
     private var hoverRevision = 0
     private(set) var hovered = false
     private var tracking: NSTrackingArea?
+    private weak var titleHint: TabTitleHint?
+    private var hintContent = TabTitleHint.Content(title: "", address: "")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -617,6 +787,10 @@ final class TabCell: NSTableCellView {
               !table.animatingRows, !table.animatingGroups else { return }
         setHovered(false)
     }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { titleHint?.leave(self) }
+    }
     func setHovered(_ value: Bool, animated: Bool = true, force: Bool = false) {
         (superview as? TabSelectionRow)?.setPointerHovered(value)
         guard hovered != value || force else { return }
@@ -627,6 +801,11 @@ final class TabCell: NSTableCellView {
         (superview as? TabSelectionRow)?.setPointerHovered(value)
         hoverRevision += 1
         let revision = hoverRevision
+        titleHint?.leave(self)
+        if value, !content.isHidden, let table = enclosingScrollView?.documentView as? TabTable {
+            titleHint = table.titleHint
+            table.titleHint.enter(hintContent, from: self)
+        }
         let showClose = value && compact == false
         layoutSubtreeIfNeeded()
         if compact == false {
@@ -662,6 +841,9 @@ final class TabCell: NSTableCellView {
     func configure(_ tab: Tab, image: NSImage?, compact: Bool, expansion: CGFloat? = nil, dragPlaceholder: Bool = false) {
         let compactChanged = self.compact != compact
         let identityChanged = closeButton.identifier?.rawValue != tab.id.uuidString
+        let hint = TabTitleHint.Content(title: tab.displayTitle, address: tab.address)
+        let hintChanged = hintContent != hint || content.isHidden != dragPlaceholder
+        hintContent = hint
         content.isHidden = dragPlaceholder
         setGroupExpansion(tab.groupID == nil ? 0 : (expansion ?? (compact ? 0 : 1)))
         if self.compact != compact {
@@ -696,7 +878,7 @@ final class TabCell: NSTableCellView {
             historyPage ? "clock.arrow.circlepath" : downloadsPage ? "arrow.down.to.line" :
             SettingsRoute(URL(string: tab.address)) != nil ? "gearshape" :
             tab.isHome ? "house" : nil
-        label.font = .systemFont(ofSize: 12, weight: symbol != nil ? .semibold : .regular)
+        label.font = .systemFont(ofSize: 12)
         icon.imageScaling = .scaleProportionallyUpOrDown
         if let symbol {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
@@ -710,8 +892,8 @@ final class TabCell: NSTableCellView {
         pinWidth.constant = tab.pinned ? 9 : 0
         closeButton.identifier = NSUserInterfaceItemIdentifier(tab.id.uuidString)
         closeButton.toolTip = "关闭 \(title)"
-        setHovered(identityChanged ? false : hovered, animated: false, force: compactChanged)
-        toolTip = title + "\n" + tab.address
+        setHovered(identityChanged ? false : hovered, animated: false, force: compactChanged || hintChanged)
+        toolTip = nil
     }
     func setGroupExpansion(_ expansion: CGFloat) {
         let inset = 9 + 10 * expansion
