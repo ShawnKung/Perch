@@ -302,6 +302,10 @@ enum SelfTests {
         store.notice = nil
         print("PASS: star editor URL matching, default home exclusion, metadata persistence, duplicate/invalid-folder/corrupt-data rejection and imported isolation")
         var settings = BrowserSettings()
+        precondition(KeyRecorder.accepts([.command, .option]) && KeyRecorder.accepts([.command, .shift, .capsLock]))
+        precondition(!KeyRecorder.accepts([.command, .control, .option]) &&
+                     !KeyRecorder.accepts([.command, .control, .option, .shift]) &&
+                     !KeyRecorder.accepts([.shift]), "Record at most two modifiers plus one key, with a global-hotkey modifier")
         precondition(settings.historyRecordingEnabled && settings.toggleKey?.code == 7 &&
                      settings.toggleKey?.modifiers == UInt32(cmdKey | controlKey), "New settings must enable history and default to Control-Command-X")
         precondition(settings.theme == .blue, "New settings must default to the blue theme")

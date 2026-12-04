@@ -692,6 +692,10 @@ final class KeyRecorder: ObservableObject {
     @Published var target: String?
     var recordingChanged: ((Bool) -> Void)?
     private var monitor: Any?
+    static func accepts(_ flags: NSEvent.ModifierFlags) -> Bool {
+        let modifiers = flags.intersection([.command, .control, .option, .shift])
+        return !modifiers.intersection([.command, .control, .option]).isEmpty && modifiers.rawValue.nonzeroBitCount <= 2
+    }
     func start(_ target: String, receive: @escaping (Shortcut) -> Void) {
         stop()
         self.target = target
@@ -700,7 +704,7 @@ final class KeyRecorder: ObservableObject {
                     guard let self else { return event }
                     if event.keyCode == 53 { self.stop(); return nil }
                     let flags = event.modifierFlags
-                    guard !flags.intersection([.command, .control, .option]).isEmpty else { return nil }
+                    guard Self.accepts(flags) else { return nil }
                     var mods: UInt32 = 0
                     var label = ""
                     for (flag, mask, symbol) in [(NSEvent.ModifierFlags.control, controlKey, "⌃"),

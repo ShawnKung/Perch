@@ -93,9 +93,8 @@
     });
     return wrapper;
   }
-  function button(title, action) {
-    const node = make('button', title, 'action');
-    node.addEventListener('click', () => send(action)); return node;
+  function button(title, action, kind) {
+    return act(title, () => send(action), kind);
   }
   const select = (key, options) => input(key, 'select', options);
   const option = (value, title) => {
@@ -117,8 +116,8 @@
   function group(...children) {
     const node = make('div', '', 'controls'); node.append(...children); return node;
   }
-  function act(title, action) {
-    const node = make('button', title, 'action'); node.type = 'button'; node.addEventListener('click', action);
+  function act(title, action, kind) {
+    const node = make('button', title, kind ? `action action-${kind}` : 'action'); node.type = 'button'; node.addEventListener('click', action);
     return node;
   }
   function backButton(title,action) {
@@ -250,12 +249,12 @@
     add.addEventListener('keydown',e=>{
       if(e.key==='Escape'&&add.open){add.open=false;add.firstChild.focus();}
     });
-    const reset=act('重置 AI 配置',()=>{if(confirm('重置无法读取的 AI 配置？'))send('reset');});
+    const reset=act('重置 AI 配置',()=>{if(confirm('重置无法读取的 AI 配置？'))send('reset');},'danger');
     providers.append(reset);
     bind(()=>{reset.hidden=!state.ai.needsReset; add.hidden=state.ai.needsReset;});
     replaceIfChanged(cards,()=>state.ai.providers.filter(p=>!p.agent),items=>items.map(p=>{
       const card=panel(p.name,`${p.automaticProtocol?'自动适配':p.protocol} · ${p.models.length} 个模型`,
-        act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});}));
+        act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});},'danger'));
       card.dataset.provider=p.id;
       return card;
     }));
@@ -267,7 +266,7 @@
     agents.append(agentCards,addAgent);
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
       panel(p.name,p.agent.executable||'尚未配置程序',
-        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});}))));
+        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});},'danger'))));
     const searchBlock=block('联网搜索供应商'), searchCards=make('div','','ai-providers');
     const addSearch=act('＋ 添加联网搜索供应商',()=>{
       command('addSearch',{},()=>{const p=state.ai.draftSearch;if(p)openEditor(p,true);});
@@ -280,14 +279,18 @@
         ...(p.current?[currentSearchIcon()]:[]),
         ...(!p.current?[act('使用',()=>send('selectSearch',{id:p.id}))]:[]),
         act('编辑',()=>openEditor(p,true)),
-        act('删除',()=>{if(confirm('删除此搜索供应商？'))send('deleteSearch',{id:p.id});}));
+        act('删除',()=>{if(confirm('删除此搜索供应商？'))send('deleteSearch',{id:p.id});},'danger'));
       card.dataset.searchProvider=p.id;return card;
     }));
     if(state.ai.directory) block('对话存储').append(panel('存储位置',state.ai.directory,button('在 Finder 中打开','directory')));
-    const sender=select('aiSendWithCommand',[['false','回车'],['true','Command + 回车']]);
+    const sender=select('aiSendWithCommand',[['false','⏎'],['true','⌘⏎']]);
+    for(const option of sender.options)option.setAttribute('aria-label',option.value==='true'?'Command + 回车':'回车');
     sender.setAttribute('aria-label','发送消息按键');
+    const senderLabel=make('span'),senderPicker=make('div','','shortcut-key shortcut-picker');
+    senderLabel.setAttribute('aria-hidden','true');senderPicker.append(senderLabel,sender);
+    bind(()=>{senderLabel.textContent=state.values.aiSendWithCommand?'⌘⏎':'⏎';});
     const general=make('div','','ai-panel');
-    general.append(make('strong','发送消息按键'),sender); block('常规').append(general);
+    general.append(make('strong','发送消息按键'),senderPicker); block('常规').append(general);
     block('流式动画').append(
       panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
       panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
@@ -313,7 +316,7 @@
       const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
         labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
-      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
+      const confirm=act('确定',()=>save(close),'primary');confirm.dataset.action='confirm-settings';
       const footer=group(confirm,
         ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);
       footer.classList.add('ai-save-actions');note.setAttribute('role','status');
@@ -371,7 +374,7 @@
         removeKey=true;key.value='';key.placeholder='点确定后移除已保存密钥';
         note.textContent='密钥将在确定后移除';remove.hidden=true;
         invalidateCapability();
-      });
+      },'danger');
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
       let requestID='', checking=false, results={...(p.capabilities??{})}, completedRequest='';
@@ -468,8 +471,7 @@
         editor.append(catalog,probe,advanced); renderModels();
       }
       const footer=make('div','','ai-editor-heading');
-      const confirm=act('确定',()=>save(close));confirm.dataset.action='confirm-settings';
-      confirm.classList.add('ai-confirm');
+      const confirm=act('确定',()=>save(close),'primary');confirm.dataset.action='confirm-settings';
       footer.append(note,group(remove,confirm,
         ...(!searching&&!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[])));
       editor.append(footer);
@@ -528,7 +530,7 @@
           if (!secret.value) return;
           send('save',{id:item?.id??'',origin:origin.value,username:user.value,secret:secret.value});
           secret.value='';
-        }),act('取消',()=>editor.replaceChildren())));
+        },'primary'),act('取消',()=>editor.replaceChildren())));
       filter(); (item?secret:origin).focus();
     }
     settings('访问密码库',group(button('授权读取','unlock'),act('启用新密码库',()=>{
@@ -546,7 +548,7 @@
         const name=make('span',label);name.title=label;
         row.append(name,menu('⋯',`${label}的操作`,act('查看',()=>send('reveal',{id:p.id})),
           act('复制',()=>send('copy',{id:p.id})), act('修改',()=>edit(p)),
-          act('删除',()=>{if(confirm('删除这个保存的密码？'))send('delete',{id:p.id});})));
+          act('删除',()=>{if(confirm('删除这个保存的密码？'))send('delete',{id:p.id});},'danger')));
         return row;
       }));
       if (!items.length) list.append(make('p','没有匹配的账号'));
@@ -583,7 +585,7 @@
     browser('Cookie 文件',group(button('选择文件…','cookieFile'),button('使用浏览器数据','clearCookies')),s=>s.imports.cookieFile,()=>checks.cookies.checked);
     browser('读取权限',group(button('完全磁盘访问权限…','diskAccess'),button('在 Finder 显示 Perch','finder')),
       '若系统拒绝读取，请重新选择资料目录，或按需在系统设置中授权。',s=>s.imports.needsAccess);
-    const start=act('开始导入',()=>send('start',Object.fromEntries(Object.entries(checks).map(([key,b])=>[key,b.checked]))));
+    const start=act('开始导入',()=>send('start',Object.fromEntries(Object.entries(checks).map(([key,b])=>[key,b.checked]))),'primary');
     browser('导入操作',start,s=>s.imports.status);
     function updateControls() {
       const selected=scopeChecks.some(([,b])=>b.checked);
@@ -626,7 +628,7 @@
         const data={id:item?.id??'',title:title.value,folder:parent.value,address:address.value,home:home.checked,color:color.value};
         savedEditor={title,request:++request};
         send(groupMode?'editGroup':folderMode?'folder':'save',{...data,request});
-      }),act('取消',()=>editor.replaceChildren()));
+      },'primary'),act('取消',()=>editor.replaceChildren()));
       editor.replaceChildren(make('strong',groupMode?'编辑分组':folderMode?(item?'重命名目录':'新建目录'):(item?'编辑书签':'添加书签')),
         labeled('名称',title),
         ...(groupMode?[labeled('颜色',color)]:[labeled('目录',parent)]),
@@ -643,7 +645,7 @@
     const editableIDs=()=>currentIDs().filter(id=>personalIDs.has(id));
     let personalIDs=new Set(), currentRows=[], selectionAnchor;
     const open=act('打开所选',()=>send('open',{ids:currentIDs()})),
-      remove=act('删除所选…',()=>deleteItems(editableIDs())),
+      remove=act('删除所选…',()=>deleteItems(editableIDs()),'danger'),
       copy=act('复制',()=>send('copy',{ids:currentIDs()})),
       cut=act('剪切',()=>send('cut',{ids:editableIDs()})),
       paste=act('粘贴',()=>send('paste',{folder:currentFolder()}));
@@ -699,7 +701,7 @@
       const hide=act('隐藏分组',()=>send('hideGroup',{id:g.id}));hide.disabled=g.hidden;
       return [act('打开分组',()=>send('openGroup',{id:g.id})),hide,
         act('解散分组',()=>{if(confirm('解散分组并保留标签？'))send('dissolveGroup',{id:g.id});}),
-        act('删除分组',()=>{if(confirm('删除此标签分组？'))send('deleteGroup',{id:g.id});}),
+        act('删除分组',()=>{if(confirm('删除此标签分组？'))send('deleteGroup',{id:g.id});},'danger'),
         act('编辑分组',()=>edit(g,false,true))];
     }
     let sidebarStamp;
@@ -816,7 +818,7 @@
           const home=iconAction(`${homeTitle} ${s.title}`,houseIcon,toggleHome);
           home.classList.toggle('bookmark-on-home',s.home!=='false');
           inline.push(iconAction(`编辑 ${s.title}`,pencilIcon,()=>edit(s)),home);
-          actions.push(act('编辑',()=>edit(s)),act(homeTitle,toggleHome),act('删除…',()=>deleteItems([s.id])));
+          actions.push(act('编辑',()=>edit(s)),act(homeTitle,toggleHome),act('删除…',()=>deleteItems([s.id]),'danger'));
           if(!query)for(const [delta,label] of [[-1,'上移'],[1,'下移']]){
             const target=siblings[siblings.indexOf(s)+delta]; if(!target)continue;
             actions.push(act(label,()=>{
@@ -843,7 +845,7 @@
           const node=row(f,folderIcon,()=>changeScope('folder:'+f.id),[
             act('新建子目录',()=>{changeScope('folder:'+f.id);edit(null,true);}),
             act('重命名目录',()=>edit(f,true)),act('粘贴到此目录',()=>send('paste',{folder:f.id})),
-            act('复制目录',()=>send('copy',{ids:[f.id]})),act('删除目录…',()=>deleteItems([f.id]))
+            act('复制目录',()=>send('copy',{ids:[f.id]})),act('删除目录…',()=>deleteItems([f.id]),'danger')
           ]);
           drag(node,f.id,ids=>send('move',{ids,folder:f.id}));
           result.push(branch(f.id,node,children));
@@ -958,8 +960,15 @@
       const shortcuts=section('快捷键');
       for(const [target,label] of [['open','打开窗口'],['close','收起窗口'],['toggle','隐藏 / 展示窗口'],['preview','链接预览触发键']]){
         const record=act('录制',()=>send('record',{target}));
-        bind(()=>{record.textContent=state.recording===(target==='preview'?'linkPreview':target)?'按键…（Esc 取消）':state.shortcuts[target]||'录制';});
-        shortcuts(label,group(record,...(target==='preview'?[]:[act('清除',()=>send('clearShortcut',{target}))])));
+        record.classList.add('shortcut-key');
+        const note=make('span',target==='preview'?'按一个键 · Esc 取消':'最多 3 个按键 · Esc 取消','shortcut-note');
+        bind(()=>{
+          const recording=state.recording===(target==='preview'?'linkPreview':target);
+          record.textContent=recording?'按键…':state.shortcuts[target]||'录制';
+          note.hidden=!recording;
+          record.title=recording?note.textContent:'点击录制快捷键';
+        });
+        shortcuts(label,group(note,record,...(target==='preview'?[]:[act('清除',()=>send('clearShortcut',{target}))])));
       }
       break;
     }
@@ -996,7 +1005,7 @@
     case 'importer': buildImports(); break;
     case 'about': {
       const check = button('检查更新','check');
-      const release = button('下载更新','release');
+      const release = button('下载更新','release','primary');
       const version = make('span', '', 'about-value'), status = make('span', '', 'about-value');
       const controls = group(status, check, release);
       controls.classList.add('about-controls');
