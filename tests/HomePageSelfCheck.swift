@@ -142,6 +142,38 @@ enum HomePageSelfCheck {
         panel.orderFront(nil)
         let fixture = HomePageFixture(store: store, panel: panel)
         let empty = try await fixture.home()
+        for theme in ThemeColor.allCases {
+            var settings = store.settings
+            settings.theme = theme
+            try store.saveSettings(settings)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            let readable = try await empty.callAsyncJavaScript("""
+                const ctx=document.createElement('canvas').getContext('2d');
+                ctx.canvas.width=ctx.canvas.height=1;
+                function rgb(color){
+                    ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);
+                    return [...ctx.getImageData(0,0,1,1).data].slice(0,3);
+                }
+                function luminance(color){
+                    return rgb(color).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4})
+                        .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+                }
+                const input=document.getElementById('search');
+                const placeholder=getComputedStyle(input,'::placeholder');
+                const surface=getComputedStyle(document.querySelector('.search-box')).backgroundColor;
+                const paper=getComputedStyle(document.body).backgroundColor;
+                const root=getComputedStyle(document.documentElement);
+                const hover=root.getPropertyValue('--perch-hover').trim();
+                const a=luminance(placeholder.color),b=luminance(surface);
+                return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && Number(placeholder.opacity)===1 &&
+                    JSON.stringify(rgb(surface))!==JSON.stringify(rgb(paper)) &&
+                    JSON.stringify(rgb(surface))!==JSON.stringify(rgb(hover)) &&
+                    ['.chat','.shortcut'].every(selector=>
+                        JSON.stringify(rgb(getComputedStyle(document.querySelector(selector)).backgroundColor))===JSON.stringify(rgb(surface)));
+                """, arguments: [:], in: nil, contentWorld: .page) as? Bool
+            guard readable == true else { throw PerchError("Homepage placeholder contrast or surface separation failed for \(theme.rawValue)") }
+        }
+        print("PASS: all eight homepage themes retain readable search placeholders and distinct card surfaces")
         store.newTab()
         let reused = try await fixture.home()
         guard reused === empty else { throw PerchError("Pristine homepage did not reuse its WebView") }

@@ -560,6 +560,7 @@ final class TabGroupRailView: NSView {
 
 final class TabRowWipe: NSView {
     let tab: Tab
+    let image: NSImage?
     let position: Int
     let following: UUID?
     var closing: Bool
@@ -568,8 +569,8 @@ final class TabRowWipe: NSView {
     var progress: CGFloat { didSet { if progress != oldValue { changed?() } } }
     var changed: (() -> Void)?
     private var wipeAnimation: TabWipeAnimation?
-    init(tab: Tab, position: Int, following: UUID? = nil, closing: Bool, height: CGFloat) {
-        self.tab = tab; self.position = position; self.following = following; self.closing = closing
+    init(tab: Tab, image: NSImage? = nil, position: Int, following: UUID? = nil, closing: Bool, height: CGFloat) {
+        self.tab = tab; self.image = image; self.position = position; self.following = following; self.closing = closing
         progress = closing ? height / TabSelectionRow.rowHeight : 0
         super.init(frame: .zero)
     }
@@ -1217,7 +1218,7 @@ struct NativeTabList: NSViewRepresentable {
                     let height = table.rect(ofRow: position).height
                     rowWipes.removeValue(forKey: tab.id)?.removeFromSuperview()
                     let following = rows.indices.contains(position + 1) ? rows[position + 1].id : nil
-                    let wipe = TabRowWipe(tab: tab, position: position, following: following, closing: true, height: height)
+                    let wipe = TabRowWipe(tab: tab, image: lastIcons[tab.id], position: position, following: following, closing: true, height: height)
                     rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
                 }
                 for tab in store.tabs where !previous.contains(tab.id) {
@@ -1564,7 +1565,9 @@ struct NativeTabList: NSViewRepresentable {
             switch rows[row] {
             case .tab(let id):
                 guard let tab = displayedTab(id) else { return }
-                (view as? TabCell)?.configure(tab, image: store.icons[id], compact: compact, expansion: groupExpansion(id),
+                // Closed rows retain their displayed content until the wipe releases them.
+                let image = rowWipes[id]?.closing == true ? rowWipes[id]?.image : store.icons[id]
+                (view as? TabCell)?.configure(tab, image: image, compact: compact, expansion: groupExpansion(id),
                                              dragPlaceholder: id == table.dragID)
             case .group(let id):
                 guard var group = store.tabGroups.first(where: { $0.id == id }) else { return }
