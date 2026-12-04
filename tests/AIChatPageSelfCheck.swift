@@ -1033,7 +1033,16 @@ enum AIChatPageSelfCheck {
         }
         guard store.ai.draftFiles[owner]?.count == 5 else { throw PerchError("Image paste must enforce five-file limit") }
         try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")
-        try await fixture.click("#draft-items [aria-label='移除附件']", web: web)
+        try await check(web, """
+            [...document.querySelectorAll('#draft-items .image-attachment')].length===5 &&
+            [...document.querySelectorAll('#draft-items .image-preview')].every(button=>{
+                const rect=button.getBoundingClientRect(), image=button.querySelector('img');
+                return rect.width===72 && rect.height===72 && image &&
+                    getComputedStyle(image).objectFit==='cover' &&
+                    button.getAttribute('aria-label').startsWith('查看图片：');
+            })
+            """, "图片附件应使用统一的 72 点方形缩略图及图片预览入口")
+        try await fixture.click("#draft-items [aria-label='移除图片']", web: web)
         try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 4 }
         store.ai.draftFiles[owner] = []
         print("PASS: native PNG/TIFF/JPEG paste, thumbnails, file limit and remove attachment")

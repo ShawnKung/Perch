@@ -2,6 +2,45 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
+final class AIImageViewer: NSObject, NSWindowDelegate {
+    private static var viewers: [AIImageViewer] = []
+    let window: NSWindow
+
+    private final class ImageWindow: NSWindow {
+        override func cancelOperation(_ sender: Any?) { close() }
+    }
+
+    static func open(_ file: AIAttachment, from parent: NSWindow?) -> AIImageViewer? {
+        guard file.isImage, let image = NSImage(data: file.data), image.size.width > 0, image.size.height > 0 else { return nil }
+        let viewer = AIImageViewer(image: image, parent: parent)
+        viewers.append(viewer)
+        viewer.window.level = parent?.level ?? .normal
+        viewer.window.center(); viewer.window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return viewer
+    }
+
+    private init(image: NSImage, parent: NSWindow?) {
+        let screen = parent?.screen?.visibleFrame.size ?? NSSize(width: 1200, height: 800)
+        let scale = min(1, min(screen.width * 0.7 / image.size.width, screen.height * 0.7 / image.size.height))
+        let size = NSSize(width: max(320, image.size.width * scale), height: max(240, image.size.height * scale))
+        window = ImageWindow(contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "图片"; window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 240, height: 180)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        let view = NSImageView()
+        view.image = image; view.imageScaling = .scaleProportionallyUpOrDown
+        view.setAccessibilityLabel("附件图片")
+        window.contentView = view; window.delegate = self
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        Self.viewers.removeAll { $0 === self }
+    }
+}
+
 struct AIAttachment: Identifiable, Codable {
     var id = UUID()
     let name: String

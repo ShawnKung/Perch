@@ -105,6 +105,13 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #draft-items .closed-reference{display:flex;width:100%}
 #draft-items .closed-reference .muted{white-space:nowrap}
 #draft-items .attachment{gap:8px;border-radius:6px}
+#draft-items .attachments{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px}
+#draft-items .image-attachment{position:relative;flex:none;width:72px;height:72px}
+#draft-items .image-preview{display:block;width:72px;height:72px;padding:0;border-radius:8px;overflow:hidden;background:transparent}
+#draft-items .image-preview img{display:block;width:72px;height:72px;object-fit:cover;object-position:center}
+#draft-items .image-remove{position:absolute;right:-5px;top:-5px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:white;color:#555}
+#draft-items .image-remove:hover{color:var(--ink)}
+#draft-items .image-remove svg.icon{width:16px;height:16px}
 #references{position:fixed;z-index:50;bottom:80px;right:12px;width:min(280px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;line-height:normal}
 #toolbar{height:34px;display:flex;gap:8px;align-items:center}#toolbar #attach{margin-right:auto}
 #model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}

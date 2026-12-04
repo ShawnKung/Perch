@@ -631,7 +631,7 @@
     $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing;
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     const label = state.busy && !state.edit ? '加入发送队列' : '发送';
-    $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘↩ 发送' : '↩ 发送 · ⇧↩ 换行' : label;
+    $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
     text($('length-error'),characterCount(composer.value) > 8000 ? '问题最多 8,000 字。' : '');
   }
   function candidates() {
@@ -996,12 +996,22 @@
           for (const ref of pages) popup.append(referenceChip(ref));
         } else popup.hidden=true;
       } else popup.hidden=true;
+      const attachments=node('div','attachments');
       for (const file of state.files) {
+        if (file.image) {
+          const tile=node('div','image-attachment');
+          const preview=button('',() => send('previewAttachment',{id:file.id}),'image-preview');
+          preview.setAttribute('aria-label','查看图片：'+file.name);
+          const image=node('img');image.src=file.image;image.alt=file.name;preview.append(image);
+          const remove=iconButton('removeFile','移除图片',() => send('removeFile',{id:file.id}));
+          remove.classList.add('image-remove');tile.append(preview,remove);attachments.append(tile);
+          continue;
+        }
         const row=node('div','chip attachment');
-        if (file.image) {const image=node('img');image.src=file.image;image.alt=file.name;row.append(image);}
-        row.append(icon(file.image ? 'photo' : 'document'),node('span','grow truncate',file.name),
-          iconButton('removeFile','移除附件',() => send('removeFile',{id:file.id})));root.append(row);
+        row.append(icon('document'),node('span','grow truncate',file.name),
+          iconButton('removeFile','移除附件',() => send('removeFile',{id:file.id})));attachments.append(row);
       }
+      if (attachments.childElementCount) root.append(attachments);
     });
   }
   function saveSelection() {

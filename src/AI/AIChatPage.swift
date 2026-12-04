@@ -152,7 +152,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             var item: [String: Any] = ["id": $0.id.uuidString, "name": $0.name]
             if $0.isImage {
                 if thumbnails[$0.id] == nil, let image = NSImage(data: $0.data), image.size.width > 0, image.size.height > 0 {
-                    let scale = min(1, 76 / max(image.size.width, image.size.height))
+                    let scale = min(1, 144 / max(image.size.width, image.size.height))
                     let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
                     let thumbnail = NSImage(size: size, flipped: false) { rect in
                         image.draw(in: rect); return true
@@ -396,6 +396,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             do { if let file = try AIAttachment.pasteImage(.general) { try addFiles([file], owner: owner) } }
             catch { fail(error) }
         case "removeFile": if canEdit { ai.draftFiles[owner]?.removeAll { $0.id == id } }
+        case "previewAttachment":
+            guard let id, let file = ai.draftFiles[owner]?.first(where: { $0.id == id && $0.isImage }) else { return }
+            if AIImageViewer.open(file, from: web.window) == nil { fail(PerchError("图片无法读取。")) }
         case "removeReference": if canEdit { ai.draftReferences[owner]?.removeAll { $0 == id }; ai.draftClosedReferences[owner]?.removeAll { $0.id == id } }
         case "removeQuote":
             guard canEdit else { return }
