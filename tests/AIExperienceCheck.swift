@@ -446,7 +446,73 @@ extension AISelfCheck {
         print("PASS: history gradient preserves native wheel routing and disappears at the last row")
     }
 
+    static func historySelectionScrollUI() async throws {
+        var provider = AIConfiguration(provider: .custom)
+        provider.name = "Fixture Agent"
+        provider.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/project")
+        let sessions = (0..<18).map { index -> AISession in
+            var session = AISession()
+            session.summaryTitle = "Scroll fixture \(index)"
+            session.userActivity = Date(timeIntervalSince1970: Double(100 - index))
+            session.origin = index % 3 == 1 ? .web : .chat
+            if index % 3 == 2 { session.providerID = provider.id }
+            return session
+        }
+        var opened: UUID?
+        func list(_ active: UUID) -> AIHistoryList {
+            AIHistoryList(conversations: sessions, active: active, open: { opened = $0 },
+                          delete: { _ in }, fork: { _ in }, providers: [provider])
+        }
+        let host = NSHostingView(rootView: list(sessions[3].id))
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func find(_ view: NSView) -> AIHistoryTable? {
+            (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+        }
+        try await wait { window.isKeyWindow && (find(host)?.numberOfRows ?? 0) > 0 }
+        let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+        let scroll = table.enclosingScrollView!
+        table.scrollRowToVisible(table.numberOfRows - 1); table.layoutSubtreeIfNeeded()
+        for session in sessions.prefix(3) {
+            let row = coordinator.rows.firstIndex { $0.origin == .recent && $0.session?.id == session.id }!
+            guard table.visibleRect.contains(table.rect(ofRow: row)),
+                  !table.visibleRect.intersects(table.rect(ofRow: table.conversationIDs.firstIndex(of: session.id)!)) else {
+                throw PerchError("Recent scroll fixture does not separate the two occurrences")
+            }
+            let before = scroll.contentView.bounds.origin
+            opened = nil
+            let rect = table.rect(ofRow: row)
+            let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            guard hitCell(at: point, window: window)?.textField?.stringValue == session.title else {
+                throw PerchError("Recent conversation fixture missed its visible native cell")
+            }
+            SelfTests.click(point, in: window)
+            while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                NSApp.sendEvent(release)
+            }
+            try await wait { opened == session.id }
+            let afterClick = scroll.contentView.bounds.origin
+            host.rootView = list(session.id)
+            try await wait { coordinator.parent.active == session.id }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            guard abs(scroll.contentView.bounds.minY - before.y) < 0.5,
+                  table.selectedRowIndexes.contains(row) else {
+                throw PerchError("Recent conversation click moved the viewport: before=\(before), afterClick=\(afterClick), afterRefresh=\(scroll.contentView.bounds.origin), clickedRow=\(row), selection=\(table.selectedRowIndexes), sameTable=\(find(host) === table)")
+            }
+        }
+        host.rootView = list(sessions[4].id)
+        try await wait {
+            coordinator.parent.active == sessions[4].id &&
+                table.visibleRect.intersects(table.rect(ofRow: table.conversationIDs.firstIndex(of: sessions[4].id)!))
+        }
+        print("PASS: native recent Chat/web/Agent clicks preserve scroll; external activation reveals its conversation")
+    }
+
     static func historyDisclosureUI() async throws {
+        try await historySelectionScrollUI()
         try await historyDirectoryPaginationUI()
         try await historyFloatingHeadersUI()
         for webCount in [1, 3, 20] {

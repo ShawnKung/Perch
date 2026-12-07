@@ -536,6 +536,7 @@ struct AIHistoryList: NSViewRepresentable {
             let activeChanged = renderedActive != parent.active
             renderedRows = signature; renderedActive = parent.active; renderedFontSize = fontSize
             let selected = Set(table.selectedRowIndexes.compactMap { table.conversationIDs.indices.contains($0) ? table.conversationIDs[$0] : nil })
+            let activeAlreadySelected = parent.active.map { selected.contains($0) } ?? false
             let oldRows = rows
             let agentGroups = Set(renderedConversations.map {
                 AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers)
@@ -647,7 +648,7 @@ struct AIHistoryList: NSViewRepresentable {
             if fontChanged {
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
             }
-            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, !activeChanged, let topIdentity,
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, (!activeChanged || activeAlreadySelected), let topIdentity,
                let row = rows.firstIndex(where: { $0.identity == topIdentity }), let scroll = table.enclosingScrollView {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
                 scroll.reflectScrolledClipView(scroll.contentView)
@@ -655,7 +656,8 @@ struct AIHistoryList: NSViewRepresentable {
             let followActive = activeChanged || selected.isEmpty
             let ids = followActive ? Set(parent.active.map { [$0] } ?? []) : selected
             table.selectRowIndexes(IndexSet(rows.indices.filter { rows[$0].session.map { ids.contains($0.id) } == true }), byExtendingSelection: false)
-            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, followActive, let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, followActive, !activeAlreadySelected,
+               let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
                 table.scrollRowToVisible(row)
             }
         }
