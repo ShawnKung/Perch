@@ -490,7 +490,13 @@ struct AIHistoryList: NSViewRepresentable {
             guard case .agent(let id) = group else { return group.title }
             return parent.providers.first(where: { $0.id == id })?.name ?? group.title
         }
-        func sourceTitle(_ session: AISession) -> String? {
+        func sourceTitle(_ session: AISession, in origin: AIHistoryGroup) -> String? {
+            if origin == .recent,
+               case .agent(let id) = AIHistoryGroup.group(for: session, archived: true, providers: parent.providers) {
+                let provider = parent.providers.first { $0.id == id }
+                let directory = AIHistoryGroup.directory(for: session, provider: provider)
+                return "\(title(for: .agent(id))) - \(title(for: .directory(id, directory)))"
+            }
             let references = (session.pageReferences ?? []) + session.messages.flatMap(\.references)
             var seen = Set<String>()
             let titles = references.compactMap { reference -> String? in
@@ -511,7 +517,7 @@ struct AIHistoryList: NSViewRepresentable {
                 directoryDropCommitted = false
             }
             let signature = parent.conversations.map {
-                "\($0.id)|\($0.title)|\(sourceTitle($0) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\(AIHistoryGroup.directory(for: $0, provider: nil) ?? "")|\($0.isPinned == true)|\($0.requestID != nil)"
+                "\($0.id)|\($0.title)|\(sourceTitle($0, in: .recent) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\(AIHistoryGroup.directory(for: $0, provider: nil) ?? "")|\($0.isPinned == true)|\($0.requestID != nil)"
             } +
                 collapsed.map(\.rawValue).sorted() + expandedLists.map { "all:\($0.rawValue)" }.sorted() +
                 parent.providers.map { "\($0.id)|\($0.name)|\($0.agent?.directory ?? "")|\($0.agent?.enabled == true)" } +
@@ -721,7 +727,7 @@ struct AIHistoryList: NSViewRepresentable {
             label.translatesAutoresizingMaskIntoConstraints = false
             textContainer.addSubview(label)
             cell.textField = label
-            let source = entry.session.flatMap(sourceTitle)
+            let source = entry.session.flatMap { sourceTitle($0, in: entry.origin) }
             if source != nil { label.maximumNumberOfLines = 1 }
             let sourceLabel = source.map { text -> NSTextField in
                 let view = NSTextField(labelWithString: text)

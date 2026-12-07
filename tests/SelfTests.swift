@@ -965,6 +965,36 @@ enum SelfTests {
         button.performClick(nil)
         precondition(archives == 1, "An invisible archive action must not receive clicks")
         print("PASS: native history hover reveals only archive, keeps title layout and disables the hidden action")
+        var agent = AIConfiguration(provider: .custom)
+        agent.name = "Fixture Agent"
+        agent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default")
+        var conversation = AISession(providerID: agent.id)
+        conversation.agentDirectory = "/synthetic/Downloads"
+        conversation.isPinned = true
+        let history = AIHistoryList(conversations: [conversation], active: nil, open: { _ in },
+                                    delete: { _ in }, fork: { _ in }, providers: [agent])
+        let coordinator = history.makeCoordinator()
+        precondition(coordinator.sourceTitle(conversation, in: .recent) == "Fixture Agent - Downloads")
+        for group in [AIHistoryGroup.pinned, .agent(agent.id), .directory(agent.id, conversation.agentDirectory)] {
+            precondition(coordinator.sourceTitle(conversation, in: group) == nil,
+                         "Agent context belongs only in recent conversations")
+        }
+        conversation.agentDirectory = nil
+        precondition(coordinator.sourceTitle(conversation, in: .recent) == "Fixture Agent - default")
+        coordinator.parent.providers[0].name = "Renamed Agent"
+        precondition(coordinator.sourceTitle(conversation, in: .recent) == "Renamed Agent - default")
+        var bound = agent.agent!
+        bound.directory = "/synthetic/bound"
+        conversation.agentBinding = ACPSessionBinding(providerID: agent.id, configuration: bound, sessionID: "fixture")
+        conversation.agentDirectory = "/synthetic/override"
+        precondition(coordinator.sourceTitle(conversation, in: .recent) == "Renamed Agent - bound")
+        conversation.pageReferences = [AIPageReference(title: "Fixture page", url: URL(string: "https://fixture.invalid"))]
+        precondition(coordinator.sourceTitle(conversation, in: .pinned) == "@ Fixture page")
+        conversation.agentBinding = nil
+        conversation.providerID = nil
+        precondition(coordinator.sourceTitle(conversation, in: .web) == "@ Fixture page",
+                     "Webpage subtitles must retain their source titles")
+        print("PASS: recent Agent subtitles use name and effective directory; other groups and webpage sources retain their display")
     }
 
     @MainActor static func bookmarkOrdering() throws {
