@@ -87,6 +87,7 @@ def agent():
         elif method in ("session/new", "session/load", "session/resume"):
             server = next((s for s in params["mcpServers"] if s.get("type") == "http"), None)
             assert pathlib.Path(params["cwd"]).is_absolute()
+            assert pathlib.Path(params["cwd"]).resolve() == pathlib.Path.cwd().resolve()
             if method == "session/new":
                 current, turns = str(uuid.uuid4()), 0
             else:

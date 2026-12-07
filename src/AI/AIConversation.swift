@@ -150,11 +150,12 @@ struct AISession: Codable, Identifiable {
     var model: String?
     var reasoningEffort: String?
     var agentBinding: ACPSessionBinding?
+    var agentDirectory: String?
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, messages[index].agentStopReason == nil,

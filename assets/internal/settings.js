@@ -315,7 +315,7 @@
         directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
       const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
-        labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
+        labeled('参数（JSON 数组）',args),labeled('默认工作目录',directory),labeled('启用',enabled));
       const confirm=act('确定',()=>save(close),'primary');confirm.dataset.action='confirm-settings';
       const footer=group(confirm,
         ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);

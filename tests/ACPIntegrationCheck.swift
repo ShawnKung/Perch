@@ -5,6 +5,100 @@ import WebKit
 /// Exercises actual subprocess/JSON-RPC, loopback MCP and isolated WebKit events.
 @MainActor
 enum ACPIntegrationCheck {
+    static func directoryLifecycle(python: String, script: String, base: URL) async throws {
+        func check(_ condition: Bool, _ message: String) throws {
+            if !condition { throw PerchError("Directory fixture: " + message) }
+        }
+        let suite = "dev.perch.acp.directory.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = base.appendingPathComponent("directory-fixture")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("Synthetic document".utf8).write(to: root.appendingPathComponent("说明 file.md"))
+        let workspace = root.appendingPathComponent("alternate 工作区")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let archive = root.appendingPathComponent("directory-history")
+        let ai = AIController(defaults: defaults, conversationDirectory: archive)
+        defer { ai.shutdown() }
+        ai.addAgent()
+        var provider = ai.configuration
+        provider.agent = ACPConfiguration(executable: python, arguments: [script, "--agent", "normal"],
+            directory: root.path, enabled: true)
+        try check(ai.saveAgent(provider), "save provider")
+        let owner = UUID()
+        try await AISelfCheck.wait { ai.agentState(for: owner) == .ready }
+        let chosen = try ai.setAgentDirectory(workspace.path, for: owner)
+        try check(chosen == owner, "blank owner identity")
+        try check(ai.agentState(for: owner) == .idle && ai.agentOptions(for: owner).isEmpty, "exclude default discovery")
+        ai.configureAgent(tab: owner)
+        try await AISelfCheck.wait { !ai.isConfiguringAgent(for: owner) && ai.agentState(for: owner) == .ready }
+        try check(ai.sessions[owner]?.agentBinding?.configuration.directory == workspace.path, "selected cwd binding")
+        try check(ai.send("directory fixture", tab: owner, browser: nil, usePage: false), "first send")
+        try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil }
+        let firstReply = ai.sessions[owner]!.messages.last!.id
+        try check(ai.send("quoted directory fixture", tab: owner, browser: nil, usePage: false,
+            quote: AIQuote(messageID: firstReply, text: "Agent turn 1 verified")), "quoted send")
+        try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil }
+        let original = ai.sessions[owner]!
+        try check(original.error == nil, original.error ?? "original send")
+        try check(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("agent-sessions/" + original.agentBinding!.sessionID).path), "process cwd")
+        ai.drafts[owner] = "保留目录草稿"
+        let attachment = try AIAttachment.read(root.appendingPathComponent("说明 file.md"))
+        ai.draftFiles[owner] = [attachment]
+        let reference = AIPageReference(title: "Synthetic", url: URL(string: "https://example.com/reference"))
+        ai.draftReferences[owner] = [reference.id]; ai.draftClosedReferences[owner] = [reference]
+        ai.draftQuotes[owner] = AIQuote(messageID: original.messages.last!.id, text: "Agent turn 1 verified")
+        ai.composerSelections[owner] = (2, 4, 7, true)
+        let fork = try ai.setAgentDirectory(root.path, for: owner)
+        let copy = ai.sessions[fork]!
+        try check(fork != owner && copy.id != original.id && copy.agentBinding == nil, "fork identity")
+        try check(copy.messages.count == original.messages.count && ai.drafts[fork] == ai.drafts[owner], "fork history/draft")
+        try check(copy.messages[2].quote?.messageID == copy.messages[1].id, "historical quote mapping")
+        try check(ai.draftFiles[fork]?.first?.id == attachment.id && ai.draftReferences[fork] == [reference.id], "files/references")
+        try check(ai.draftClosedReferences[fork] == [reference] &&
+            ai.draftQuotes[fork]?.messageID == copy.messages.last!.id && ai.composerSelections[fork]?.end == 4, "quote/selection")
+        try check(ai.sessions[owner]?.agentBinding == original.agentBinding && ai.drafts[owner] == "保留目录草稿", "original preservation")
+        try check(ai.send("fork directory fixture", tab: fork, browser: nil, usePage: false), "fork send")
+        try await AISelfCheck.wait { ai.sessions[fork]?.requestID == nil }
+        try check(ai.sessions[fork]?.error == nil && ai.sessions[fork]?.agentBinding?.configuration.directory == root.path, ai.sessions[fork]?.error ?? "fork cwd")
+        try check(ai.editMessage(original.messages.first!.id, tab: owner) != nil, "enter edit")
+        try check(!ai.canChangeAgentDirectory(for: owner), "edit guard")
+        ai.cancelEditing(owner)
+        try check(ai.send("permission fixture", tab: owner, browser: nil, usePage: false), "permission send")
+        try await AISelfCheck.wait { ai.permissions[owner] != nil }
+        try check(!ai.canChangeAgentDirectory(for: owner), "busy guard")
+        let rejected = try ai.setAgentDirectory(root.path, for: owner)
+        try check(rejected == owner, "busy owner identity")
+        try check(ai.sessions[owner]?.agentBinding == original.agentBinding, "busy binding preservation")
+        try check(ai.send("queued directory fixture", tab: owner, browser: nil, usePage: false), "enqueue")
+        ai.stop(owner)
+        try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil }
+        try check(!ai.canChangeAgentDirectory(for: owner) && ai.queuedMessages[owner]?.count == 1, "paused queue guard")
+        // Request cancellation completes asynchronously; observe its closed context before resuming.
+        try await AISelfCheck.wait { ai.agentState(for: owner) == .idle }
+        provider.agent?.directory = root.path
+        // Changing the default must not relocate a bound session.
+        let third = root.appendingPathComponent("new-default")
+        try FileManager.default.createDirectory(at: third, withIntermediateDirectories: true)
+        provider.agent?.directory = third.path
+        try check(ai.saveAgent(provider), "change default")
+        try check(ai.provider(for: owner).agent?.directory == workspace.path, "bound cwd after default change")
+        ai.resumeQueue(owner)
+        try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil && ai.queuedMessages[owner]?.isEmpty != false }
+        try check(ai.sessions[owner]?.error == nil && ai.sessions[owner]?.agentBinding?.configuration.directory == workspace.path, ai.sessions[owner]?.error ?? "queued cwd")
+        let fresh = ai.newChatOwner(context: UUID(), previous: owner)
+        try check(ai.provider(for: fresh).agent?.directory == third.path && ai.sessions[fresh]?.agentDirectory == nil, "fresh default")
+        defaults.set(owner.uuidString, forKey: "fullChatOwner")
+        ai.shutdown()
+        let restored = AIController(defaults: defaults, conversationDirectory: archive)
+        defer { restored.shutdown() }
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: owner) }
+        try check(restored.agentState(for: owner) == .ready && restored.provider(for: owner).agent?.directory == workspace.path, restored.sessions[owner]?.error ?? "restart binding")
+        try check(restored.sessions[owner]?.agentDirectory == workspace.path, "persisted override")
+        let legacyData = try JSONEncoder().encode(AISession())
+        let legacy = try JSONDecoder().decode(AISession.self, from: legacyData)
+        try check(legacy.agentDirectory == nil, "legacy decode")
+        print("PASS: per-conversation process/RPC cwd, config discovery, history fork and composer preservation, busy rejection, default isolation and restart compatibility")
+    }
     static func localFileResolution(directory: URL) throws {
         let file = directory.appendingPathComponent("说明 file.md")
         try Data("Synthetic document".utf8).write(to: file)
@@ -50,6 +144,8 @@ enum ACPIntegrationCheck {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         try localFileResolution(directory: directory)
+        try await directoryLifecycle(python: python, script: script, base: directory)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("alternate 工作区"), withIntermediateDirectories: true)
         let ai = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { ai.shutdown() }
         func configure(_ controller: AIController, mode: String = "normal") -> AIConfiguration {
@@ -272,6 +368,30 @@ enum ACPIntegrationCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
+        let chatBridge = web.controller!
+        let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
+        var presentedDirectory = false
+        chatBridge.presentDirectoryPanel = { picker, window, done in
+            precondition(picker.canChooseDirectories && !picker.canChooseFiles && !picker.allowsMultipleSelection && window === panel)
+            presentedDirectory = true; done(nil)
+        }
+        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('agent-directory').hidden")
+        try await fixture.click("#agent-directory", web: web)
+        try await AISelfCheck.wait { presentedDirectory }
+        precondition(store.ai.sessions[uiOwner]?.agentDirectory == nil)
+        chatBridge.presentDirectoryPanel = { _, _, done in done(directory.appendingPathComponent("alternate 工作区")) }
+        try await fixture.click("#agent-directory", web: web)
+        try await AISelfCheck.wait { store.ai.sessions[uiOwner]?.agentDirectory == directory.appendingPathComponent("alternate 工作区").path }
+        try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: uiOwner) }
+        try await AIChatPageSelfCheck.check(web, """
+            document.getElementById('agent-directory-name').textContent==='alternate 工作区' &&
+                document.getElementById('agent-directory').title.startsWith('当前对话工作目录')
+            """, "工作目录按钮未显示会话覆盖目录")
+        chatBridge.presentDirectoryPanel = { _, _, done in done(directory) }
+        try await fixture.click("#agent-directory", web: web)
+        try await AISelfCheck.wait { store.ai.sessions[uiOwner]?.agentDirectory == directory.path }
+        try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: uiOwner) }
+        print("PASS: real native WebKit directory-button click, directory-only panel contract, cancellation and selected path projection")
         otherAgent.agent?.arguments = [script, "--agent", "handshake-hang"]
         precondition(store.ai.saveAgent(otherAgent))
         store.ai.selectModel("", provider: otherAgent.id, tab: uiOwner)
@@ -393,6 +513,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.type("permission fixture", fixture: fixture, web: web)
         try await fixture.click("#send", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('[data-permission-option=\"allow\"]')")
+        try await AIChatPageSelfCheck.check(web, "document.getElementById('agent-directory').disabled", "请求期间仍可切换工作目录")
         let pending = store.ai.permissions[uiOwner]!
         store.ai.answerPermission("allow", permissionID: UUID(), tab: uiOwner)
         precondition(store.ai.permissions[uiOwner]?.id == pending.id)
@@ -647,7 +768,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
-            const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'参数（JSON 数组）':args,'工作目录':directory};
+            const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'参数（JSON 数组）':args,'默认工作目录':directory};
             for(const label of document.querySelectorAll('.ai-editor label')) {
                 const title=label.firstChild.textContent, input=label.querySelector('input');
                 if(title in values) input.value=values[title];
@@ -755,5 +876,64 @@ enum ACPIntegrationCheck {
             "Object.defineProperty(MediaQueryList.prototype,'matches',window.effortMotionDescriptor)",
             arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: direct reasoning menu native choice, animated pane height, draft/selection retention and reduced motion")
+        try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('agent-directory').hidden", "直连模型仍显示 Agent 目录")
+
+        store.openChat(owner: uiOwner)
+        let directoryWeb = try await AIChatPageSelfCheck.ready(panel)
+        try await AIChatPageSelfCheck.type("换目录保留草稿", fixture: fixture, web: directoryWeb)
+        _ = try await directoryWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
+        let beforeDirectory = store.ai.sessions[uiOwner]!
+        store.ai.draftQuotes[uiOwner] = AIQuote(messageID: beforeDirectory.messages.last!.id, text: "Synthetic quoted answer")
+        directoryWeb.controller!.presentDirectoryPanel = { picker, _, done in
+            precondition(picker.message.contains("副本"))
+            done(directory.appendingPathComponent("alternate 工作区"))
+        }
+        try await AIChatPageSelfCheck.waitFor(directoryWeb, "!document.getElementById('agent-directory').disabled")
+        try await fixture.click("#agent-directory", web: directoryWeb)
+        try await AISelfCheck.wait { store.chatOwner != uiOwner }
+        let directoryForkOwner = store.chatOwner
+        try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: directoryForkOwner) }
+        let directoryFork = store.ai.sessions[directoryForkOwner]!
+        precondition(store.ai.sessions[uiOwner]?.id == beforeDirectory.id && directoryFork.id != beforeDirectory.id)
+        precondition(store.ai.draftQuotes[directoryForkOwner]?.messageID == directoryFork.messages.last!.id)
+        try await AIChatPageSelfCheck.waitFor(directoryWeb, """
+            document.getElementById('composer').value==='换目录保留草稿' &&
+                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
+            """)
+        panel.setContentSize(NSSize(width: 1440, height: 760))
+        store.newTab(address: pageURL)
+        store.aiVisible = true; store.openSidebarConversation(directoryFork.id)
+        let sidebarWeb = try await AIChatPageSelfCheck.ready(panel)
+        try await AISelfCheck.wait {
+            sidebarWeb.convert(sidebarWeb.bounds, to: panel.contentView).maxX <= panel.contentView!.bounds.maxX
+        }
+        sidebarWeb.controller!.presentDirectoryPanel = { _, _, done in done(directory) }
+        try await AIChatPageSelfCheck.waitFor(sidebarWeb, "!document.getElementById('agent-directory').disabled")
+        try await fixture.click("#agent-directory", web: sidebarWeb)
+        try await AISelfCheck.wait { store.chatOwner != directoryForkOwner }
+        let sidebarOwner = store.chatOwner
+        try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: sidebarOwner) }
+        precondition(!store.isChatPage && store.aiVisible && store.ai.drafts[sidebarOwner] == "换目录保留草稿")
+        precondition(store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
+        precondition(store.ai.sessions[directoryForkOwner]?.id == directoryFork.id)
+        print("PASS: full Chat and sidebar real directory clicks fork history, remap answer quote and retain draft/selection without replacing originals")
+        let currentSidebarWeb = try await AIChatPageSelfCheck.ready(panel)
+        currentSidebarWeb.controller!.presentDirectoryPanel = nativeDirectoryPanel
+        try await AIChatPageSelfCheck.waitFor(currentSidebarWeb, "!document.getElementById('agent-directory').disabled")
+        try await fixture.click("#agent-directory", web: currentSidebarWeb)
+        try await AISelfCheck.wait { panel.attachedSheet is NSOpenPanel }
+        let nativePicker = panel.attachedSheet as! NSOpenPanel
+        precondition(nativePicker.isVisible && nativePicker.canChooseDirectories && !nativePicker.canChooseFiles)
+        nativePicker.cancel(nil)
+        try await AISelfCheck.wait { panel.attachedSheet == nil && !nativePicker.isVisible }
+        precondition(store.chatOwner == sidebarOwner && store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
+        var delayedDirectory: ((URL?) -> Void)?
+        currentSidebarWeb.controller!.presentDirectoryPanel = { _, _, done in delayedDirectory = done }
+        try await fixture.click("#agent-directory", web: currentSidebarWeb)
+        try await AISelfCheck.wait { delayedDirectory != nil }
+        store.openChat(owner: directOwner)
+        delayedDirectory?(directory.appendingPathComponent("alternate 工作区"))
+        precondition(store.chatOwner == directOwner && store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
+        print("PASS: actual native directory sheet opens and cancels, stale callback after page switch cannot modify conversation")
     }
 }
