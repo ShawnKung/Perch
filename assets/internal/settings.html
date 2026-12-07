@@ -176,12 +176,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-children[inert]{visibility:hidden;transition:visibility 0s .20s,grid-template-rows .20s ease}
 .bookmark-children>div{min-height:0;overflow:clip}
 .bookmark-list>p{padding:8px 12px}
-.bookmark-disclosure{position:absolute;left:0;top:0;bottom:0;width:21px;justify-content:center;padding:0}
-.bookmark-disclosure:not(:disabled) svg{width:10px;height:10px;color:inherit;transition:transform .20s ease}
-.bookmark-disclosure[aria-expanded=true] svg{transform:rotate(90deg)}
+.bookmark-disclosure{position:absolute;left:0;top:0;bottom:0;width:42px;justify-content:center;padding:0}
 .bookmark-disclosure:disabled{visibility:hidden}
-.bookmark-item .folder-glyph{color:var(--ink,#202124)}
-.bookmark-item:has(.bookmark-disclosure[aria-expanded=true]) .folder-glyph{fill:currentColor}
+.bookmark-item .folder-glyph{color:var(--ink,#202124);stroke-width:1.1;stroke-linecap:round}
 .settings-menu summary{padding:4px 8px;border-radius:5px;list-style:none;min-height:24px;background:var(--settings-control)}
 .settings-menu-items{position:fixed;z-index:2;display:grid;gap:2px;min-width:max-content;max-height:calc(100dvh - 16px);overflow:auto;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:#fff;box-shadow:0 3px 12px #0002}
 .settings-menu-items:not([style]){visibility:hidden}

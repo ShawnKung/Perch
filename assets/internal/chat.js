@@ -29,6 +29,7 @@
     const element = node('button', className, label); element.type = 'button'; element.onclick = run; return element;
   };
   const paths = {
+    folder:'M3 6h7l2 2h9v12H3Z',
     plus:'M12 4v16M4 12h16', send:'M12 20V4m-6 6 6-6 6 6', stop:'M7 7h10v10H7z',
     globe:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
     close:'m6 6 12 12M6 18 18 6', copy:'M8 8h12v13H8zM16 8V3H3v13h5',
@@ -62,6 +63,7 @@
     const b = button('',run,'icon-button'); b.append(icon(name)); b.title = label; b.setAttribute('aria-label',label); return b;
   }
   for (const [id,name] of [['attach','plus'],['send','send'],['stop','stop'],['search-enabled','globe']]) $(id).append(icon(name));
+  $('agent-directory').prepend(icon('folder'));
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
   // NSDictionary bridge keys have no stable order; DOM identity must depend on values.
   const signature = value => JSON.stringify(value,(_,item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -633,6 +635,7 @@
     $('send').hidden = state.archived || (state.busy && !hasContent);
     $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing;
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
+    $('agent-directory').disabled = !state.canChangeAgentDirectory || state.loadingFiles || droppingFiles || composing;
     const label = state.busy && !state.edit ? '加入发送队列' : '发送';
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
     text($('length-error'),characterCount(composer.value) > 8000 ? '问题最多 8,000 字。' : '');
@@ -725,6 +728,7 @@
     finally {droppingFiles=false;updateSend();}
   });
   $('send').onclick = () => {if (!$('send').disabled) {publish('send');composer.focus();}};
+  $('agent-directory').onclick = () => { if (!$('agent-directory').disabled) { publish('draft'); send('agentDirectory'); } };
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['cancel-edit','cancelEdit'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
   $('search-source').onclick = () => {
     const rect=$('search-source').getBoundingClientRect();
@@ -1088,6 +1092,11 @@
     $('archive').hidden=!state.archived;$('editing').hidden=!state.edit;
     text($('edit-label'),state.fork ? 'Fork · 发送后创建新对话' : '重新编辑 · 发送后替换后续对话');
     $('stop').hidden=!state.busy;$('attach').disabled=state.archived || state.loadingFiles;
+    $('agent-directory').hidden=!state.agent;
+    $('agent-directory').disabled=!state.canChangeAgentDirectory || state.loadingFiles;
+    text($('agent-directory-name'),(state.agentDirectory||'').split('/').filter(Boolean).pop()||'/');
+    $('agent-directory').title=`${state.agentDirectoryDefault?'默认工作目录':'当前对话工作目录'}：${state.agentDirectory||''}`;
+    $('agent-directory').setAttribute('aria-label',$('agent-directory').title+'，点击选择目录');
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
     $('search-enabled').hidden=state.agent;$('search-source-control').hidden=state.agent;
     $('search-source').title=state.searchSource==='automatic'?`自动 · ${state.automaticSearchTitle}`:

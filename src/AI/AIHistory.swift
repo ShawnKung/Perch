@@ -1,26 +1,86 @@
 import AppKit
 import SwiftUI
 import QuartzCore
+import CoreText
 
 final class AIHistoryChevron: NSView {
     let shape = CAShapeLayer()
+    weak var title: NSTextField?
+    var titleGlyphMidY: CGFloat = 0
+    private var measuredTitle: NSAttributedString?
+    private var measuredSize = NSSize.zero
+    private var measuredScale: CGFloat = 0
+    private var inkCenter: CGFloat?
+    private func titleInkCenter(_ title: NSTextField) -> CGFloat? {
+        let scale = window?.backingScaleFactor ?? 2
+        let size = title.bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        if measuredTitle?.isEqual(to: title.attributedStringValue) == true,
+           measuredSize == size, measuredScale == scale { return inkCenter }
+        measuredTitle = title.attributedStringValue.copy() as? NSAttributedString
+        measuredSize = size; measuredScale = scale
+        inkCenter = nil
+        let width = Int(ceil(size.width * scale)), height = Int(ceil(size.height * scale))
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        bitmap.size = size
+        // Measure AppKit's actual fallback-font rendering once per title/layout, not the line box.
+        title.cacheDisplay(in: title.bounds, to: bitmap)
+        var weight = 0.0, moment = 0.0
+        var pixel = [Int](repeating: 0, count: 4)
+        for y in 0..<height {
+            var rowWeight = 0.0
+            for x in 0..<width {
+                bitmap.getPixel(&pixel, atX: x, y: y)
+                rowWeight += Double(pixel[3])
+            }
+            weight += rowWeight; moment += rowWeight * (Double(y) + 0.5)
+        }
+        if weight > 0 {
+            let center = CGFloat(moment / weight) / scale
+            inkCenter = title.isFlipped ? title.bounds.minY + center : title.bounds.maxY - center
+        }
+        return inkCenter
+    }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: 4, y: 2))
-        path.addLine(to: CGPoint(x: 8, y: 6))
-        path.addLine(to: CGPoint(x: 4, y: 10))
+        path.move(to: CGPoint(x: 4.25, y: 2.5))
+        path.addLine(to: CGPoint(x: 7.75, y: 6))
+        path.addLine(to: CGPoint(x: 4.25, y: 9.5))
         shape.path = path; shape.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
-        shape.fillColor = nil; shape.strokeColor = NSColor(Style.muted).cgColor
-        shape.lineWidth = 1.5; shape.lineCap = .round; shape.lineJoin = .round
+        let color = NSColor(Style.muted)
+        shape.fillColor = nil
+        shape.strokeColor = (color.blended(withFraction: 0.40, of: .secondaryLabelColor) ?? color).cgColor
+        shape.lineWidth = 1.4; shape.lineCap = .round; shape.lineJoin = .round
         layer?.addSublayer(shape)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true; needsDisplay = true
+    }
     override func layout() {
         super.layout()
+        updateLayer()
+    }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        var position = CGPoint(x: bounds.midX, y: bounds.midY)
+        if let title {
+            let baseline = title.isFlipped ? title.bounds.minY + title.firstBaselineOffsetFromTop :
+                title.bounds.maxY - title.firstBaselineOffsetFromTop
+            let glyphCenter = titleInkCenter(title) ?? baseline + (title.isFlipped ? -titleGlyphMidY : titleGlyphMidY)
+            position.y = convert(NSPoint(x: title.bounds.midX, y: glyphCenter), from: title).y
+            // AppKit can flip a backing layer independently of its view.
+            if let layer, layer.isGeometryFlipped != isFlipped {
+                position.y = bounds.minY + bounds.maxY - position.y
+            }
+        }
+        shape.position = position
         CATransaction.commit()
     }
 }
@@ -58,10 +118,19 @@ final class AIHistoryCell: NSTableCellView {
     var archive: (() -> Void)?
     var archiveButton: NSButton?
     var disclosure: AIHistoryChevron?
+    var folder: NSImageView?
+    var pinnedBadge: NSImageView?
     var progress: AIHistoryProgress?
     var titleTrailing: NSLayoutConstraint?
     private var hoverRevision = 0
+    override func layout() {
+        super.layout()
+        disclosure?.needsLayout = true
+        disclosure?.needsDisplay = true
+    }
     func rotateDisclosure(expanded: Bool, animated: Bool) {
+        folder?.image = DirectoryIcon.image(expanded: expanded)
+        folder?.setAccessibilityLabel(expanded ? "已展开的目录" : "已收起的目录")
         guard let layer = disclosure?.shape else { return }
         let angle = expanded ? -CGFloat.pi / 2 : 0
         let from = layer.presentation()?.value(forKeyPath: "transform.rotation.z") ?? layer.value(forKeyPath: "transform.rotation.z")
@@ -87,6 +156,7 @@ final class AIHistoryCell: NSTableCellView {
         archiveButton?.isEnabled = showArchive
         let changes = {
             self.archiveButton?.alphaValue = showArchive ? 1 : 0
+            self.pinnedBadge?.alphaValue = showArchive ? 0 : 1
             self.layoutSubtreeIfNeeded()
         }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -107,14 +177,14 @@ final class AIHistoryCell: NSTableCellView {
 final class AIHistoryRow: TabSelectionRow {
     private(set) var hovered = false
     var conversation = false
+    var contentHeight: CGFloat = 40 * PerchTheme.shared.chatScale
     var separatesAgents = false
     private var tracking: NSTrackingArea?
     override func layout() {
         super.layout()
-        guard conversation else { return }
         layer?.masksToBounds = true
         for cell in subviews.compactMap({ $0 as? AIHistoryCell }) {
-            cell.frame = NSRect(x: 0, y: 1, width: bounds.width, height: 40 * PerchTheme.shared.chatScale)
+            cell.frame = NSRect(x: 0, y: 1, width: bounds.width, height: contentHeight)
         }
     }
     override func didAddSubview(_ subview: NSView) {
@@ -134,7 +204,7 @@ final class AIHistoryRow: TabSelectionRow {
         super.drawBackground(in: dirtyRect)
         if separatesAgents {
             NSColor.separatorColor.setFill()
-            NSRect(x: 8, y: isFlipped ? bounds.minY : bounds.maxY - 1, width: max(0, bounds.width - 16), height: 1).fill()
+            NSRect(x: 4.5, y: isFlipped ? bounds.minY : bounds.maxY - 1, width: max(0, bounds.width - 12.5), height: 1).fill()
         }
         if conversation && hovered && !isSelected {
             theme.hover.setFill()
@@ -154,10 +224,23 @@ final class AIHistoryRow: TabSelectionRow {
 }
 
 final class AIHistoryTable: NSTableView {
+    static let directoryDragType = NSPasteboard.PasteboardType("dev.perch.history.directory")
     var conversationIDs: [UUID?] = []
     var rowIdentities: [String] = []
     var activateRow: ((Int) -> Void)?
     var makeMenu: ((Int) -> NSMenu?)?
+    var directoryRows = IndexSet()
+    var beginDirectoryDrag: ((Int) -> Void)?
+    var endDirectoryDrag: ((NSDragOperation) -> Void)?
+    var updateDirectoryDrag: ((NSDraggingInfo) -> NSDragOperation)?
+    var acceptDirectoryDrag: ((NSDraggingInfo) -> Bool)?
+    var exitDirectoryDrag: (() -> Void)?
+    private var dragSelection: Set<String>?
+    func restoreDragSelection() {
+        guard let dragSelection else { return }
+        selectRowIndexes(IndexSet(rowIdentities.indices.filter { dragSelection.contains(rowIdentities[$0]) }),
+                         byExtendingSelection: false)
+    }
     private var anchor: String?
     func choose(_ row: Int, modifiers: NSEvent.ModifierFlags) {
         guard conversationIDs.indices.contains(row), conversationIDs[row] != nil else {
@@ -179,10 +262,60 @@ final class AIHistoryTable: NSTableView {
     }
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        choose(row(at: convert(event.locationInWindow, from: nil)), modifiers: event.modifierFlags)
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        if directoryRows.contains(row) {
+            dragSelection = Set(selectedRowIndexes.compactMap { rowIdentities.indices.contains($0) ? rowIdentities[$0] : nil })
+            defer { restoreDragSelection(); dragSelection = nil }
+            guard let window else { return }
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                if next.type == .leftMouseUp {
+                    if row == self.row(at: convert(next.locationInWindow, from: nil)) { activateRow?(row) }
+                    return
+                }
+                guard hypot(next.locationInWindow.x - event.locationInWindow.x,
+                            next.locationInWindow.y - event.locationInWindow.y) >= 4 else { continue }
+                guard let writer = dataSource?.tableView?(self, pasteboardWriterForRow: row),
+                      let cell = view(atColumn: 0, row: row, makeIfNecessary: true) else { return }
+                let item = NSDraggingItem(pasteboardWriter: writer)
+                item.setDraggingFrame(rect(ofRow: row), contents: cell.dragPreview(radius: 6, background: backgroundColor))
+                beginDirectoryDrag?(row)
+                let session = beginDraggingSession(with: [item], event: next, source: self)
+                session.animatesToStartingPositionsOnCancelOrFail = true
+                return
+            }
+        } else { choose(row, modifiers: event.modifierFlags) }
+    }
+    override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        endDirectoryDrag?(operation)
+        restoreDragSelection()
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) ?? [] }
+        return super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) ?? [] }
+        return super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) == .move }
+        return super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if sender.draggingSource as? AIHistoryTable === self { return acceptDirectoryDrag?(sender) ?? false }
+        return super.performDragOperation(sender)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        exitDirectoryDrag?()
     }
     func contextMenu(at row: Int) -> NSMenu? {
-        guard conversationIDs.indices.contains(row), conversationIDs[row] != nil else { return nil }
+        guard conversationIDs.indices.contains(row) else { return nil }
+        if directoryRows.contains(row) { return makeMenu?(row) }
+        guard conversationIDs[row] != nil else { return nil }
         if !selectedRowIndexes.contains(row) {
             selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             anchor = rowIdentities.indices.contains(row) ? rowIdentities[row] : String(row)
@@ -197,6 +330,7 @@ final class AIHistoryTable: NSTableView {
 enum AIHistoryGroup: Hashable {
     case pinned, chat, web, recent
     case agent(UUID)
+    case directory(UUID, String?)
     var rawValue: String {
         switch self {
         case .pinned: return "pinned"
@@ -204,6 +338,7 @@ enum AIHistoryGroup: Hashable {
         case .web: return "web"
         case .recent: return "recent"
         case .agent(let id): return "agent:\(id)"
+        case .directory(let id, let path): return "directory:\(id):\(path ?? "")"
         }
     }
     var title: String {
@@ -213,7 +348,13 @@ enum AIHistoryGroup: Hashable {
         case .web: return AIConversationOrigin.web.title
         case .recent: return "最近会话"
         case .agent: return "Agent"
+        case .directory(_, let path): return path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "目录未知"
         }
+    }
+    var depth: Int { if case .directory = self { return 1 }; return 0 }
+    static func directory(for session: AISession, provider: AIConfiguration?) -> String? {
+        let path = session.agentBinding?.configuration.directory ?? session.agentDirectory ?? provider?.agent?.directory
+        return path.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
     }
     static func group(for session: AISession, archived: Bool, providers: [AIConfiguration] = []) -> Self {
         if !archived && session.isPinned == true { return .pinned }
@@ -223,6 +364,15 @@ enum AIHistoryGroup: Hashable {
         }
         return session.origin == .web ? .web : .chat
     }
+}
+
+struct AIHistoryEntry {
+    let origin: AIHistoryGroup
+    var session: AISession?
+    var more = false
+    var isHeader: Bool { session == nil && !more }
+    var identity: String { "\(origin.rawValue):\(session?.id.uuidString ?? (more ? "more" : "header"))" }
+    var height: CGFloat { CGFloat((session == nil ? 32 : 40) * PerchTheme.shared.chatScale) + 2 }
 }
 
 struct AIHistoryList: NSViewRepresentable {
@@ -240,6 +390,10 @@ struct AIHistoryList: NSViewRepresentable {
     var pin: (Set<UUID>, Bool) -> Void = { _, _ in }
     var export: (UUID) -> Void = { _ in }
     var providers: [AIConfiguration] = []
+    var directoryPreferences: [AIDirectoryPreference] = []
+    var pinDirectory: (AIHistoryGroup, Bool) -> Void = { _, _ in }
+    var removeDirectory: (AIHistoryGroup) -> Void = { _ in }
+    var reorderDirectories: ([AIHistoryGroup]) -> Void = { _ in }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = TabScrollView()
@@ -252,8 +406,18 @@ struct AIHistoryList: NSViewRepresentable {
         table.floatsGroupRows = true
         table.allowsMultipleSelection = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = context.coordinator; table.delegate = context.coordinator
+        table.registerForDraggedTypes([AIHistoryTable.directoryDragType])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.activateRow = { [weak coordinator = context.coordinator] in coordinator?.activate($0) }
         table.makeMenu = { [weak coordinator = context.coordinator] in coordinator?.menu($0) }
+        table.beginDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.beginDirectoryDrag($0) }
+        table.endDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.endDirectoryDrag($0) }
+        table.updateDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.updateDirectoryDrag($0) ?? [] }
+        table.acceptDirectoryDrag = { [weak coordinator = context.coordinator, weak table] info in
+            guard let coordinator, let table else { return false }
+            return coordinator.tableView(table, acceptDrop: info, row: -1, dropOperation: .above)
+        }
+        table.exitDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.resetDirectoryPreview() }
         table.setAccessibilityLabel("历史对话，Ctrl 或 Shift 多选")
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         scroll.useTransientScrollers()
@@ -281,25 +445,58 @@ struct AIHistoryList: NSViewRepresentable {
         var parent: AIHistoryList
         var theme: ThemeColor = .blue
         weak var table: AIHistoryTable?
-        var rows: [(origin: AIHistoryGroup, session: AISession?)] = []
+        var rows: [AIHistoryEntry] = []
         var collapsed: Set<AIHistoryGroup> = []
+        var expandedLists: Set<AIHistoryGroup> = []
+        var lastDisclosure: [AIHistoryGroup: Date] = [:]
+        private let createdAt = Date()
         var menuSelection: Set<UUID> = []
         var forkID: UUID?
         private var pinSelection = false
         private var renderedRows: [String] = []
         private var renderedActive: UUID?
         private var renderedFontSize = BrowserSettings.defaultChatFontSize
-        private var disclosureAnimations: [AIHistoryGroup: TabWipeAnimation] = [:]
-        private var disclosureProgress: [AIHistoryGroup: CGFloat] = [:]
+        private enum Transition: Hashable { case disclosure(AIHistoryGroup), more(AIHistoryGroup) }
+        private var animations: [Transition: TabWipeAnimation] = [:]
+        var isAnimatingDisclosure: Bool { !animations.isEmpty }
+        private var progress: [Transition: CGFloat] = [:]
         private var groupRanges: [AIHistoryGroup: Range<Int>] = [:]
+        private var moreRanges: [AIHistoryGroup: Range<Int>] = [:]
+        private var rowHeights: [CGFloat] = []
         private var renderedConversations: [AISession] = []
+        private(set) var draggingGroup: AIHistoryGroup?
+        private var originalDirectoryOrder: [AIHistoryGroup] = []
+        private var previewDirectoryOrder: [AIHistoryGroup] = []
+        private var directoryDropCommitted = false
+        private var validDirectoryDrop = false
         init(_ parent: AIHistoryList) { self.parent = parent }
-        deinit { disclosureAnimations.values.forEach { $0.stop() } }
+        deinit { animations.values.forEach { $0.stop() } }
         func title(for group: AIHistoryGroup) -> String {
+            if case .directory(let id, let path) = group {
+                guard let path else { return group.title }
+                let peers = rows.filter { $0.isHeader }.compactMap { entry -> String? in
+                    guard case .directory(let provider, let directory) = entry.origin, provider == id else { return nil }
+                    return directory
+                }
+                let components = path.split(separator: "/")
+                for count in 1...max(1, components.count) {
+                    let suffix = components.suffix(count).joined(separator: "/")
+                    if peers.filter({ $0.split(separator: "/").suffix(count).joined(separator: "/") == suffix }).count <= 1 {
+                        return suffix.isEmpty ? "/" : suffix
+                    }
+                }
+                return path
+            }
             guard case .agent(let id) = group else { return group.title }
             return parent.providers.first(where: { $0.id == id })?.name ?? group.title
         }
-        func sourceTitle(_ session: AISession) -> String? {
+        func sourceTitle(_ session: AISession, in origin: AIHistoryGroup) -> String? {
+            if origin == .recent,
+               case .agent(let id) = AIHistoryGroup.group(for: session, archived: true, providers: parent.providers) {
+                let provider = parent.providers.first { $0.id == id }
+                let directory = AIHistoryGroup.directory(for: session, provider: provider)
+                return "\(title(for: .agent(id))) - \(title(for: .directory(id, directory)))"
+            }
             let references = (session.pageReferences ?? []) + session.messages.flatMap(\.references)
             var seen = Set<String>()
             let titles = references.compactMap { reference -> String? in
@@ -314,18 +511,27 @@ struct AIHistoryList: NSViewRepresentable {
         }
         func refresh(animatedOrigin: AIHistoryGroup? = nil) {
             guard let table else { return }
+            if draggingGroup == nil, directoryDropCommitted,
+               parent.directoryPreferences.filter({ previewDirectoryOrder.contains($0.group) }).map(\.group) == previewDirectoryOrder {
+                previewDirectoryOrder = []
+                directoryDropCommitted = false
+            }
             let signature = parent.conversations.map {
-                "\($0.id)|\($0.title)|\(sourceTitle($0) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\($0.isPinned == true)|\($0.requestID != nil)"
+                "\($0.id)|\($0.title)|\(sourceTitle($0, in: .recent) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\(AIHistoryGroup.directory(for: $0, provider: nil) ?? "")|\($0.isPinned == true)|\($0.requestID != nil)"
             } +
-                collapsed.map(\.rawValue).sorted() + parent.providers.map { "\($0.id)|\($0.name)|\($0.agent != nil)" }
+                collapsed.map(\.rawValue).sorted() + expandedLists.map { "all:\($0.rawValue)" }.sorted() +
+                parent.providers.map { "\($0.id)|\($0.name)|\($0.agent?.directory ?? "")|\($0.agent?.enabled == true)" } +
+                parent.directoryPreferences.map { "\($0.group.rawValue)|\($0.pinned)|\($0.hidden)" } +
+                previewDirectoryOrder.map { "preview:\($0.rawValue)" }
             let fontSize = PerchTheme.shared.chatFontSize
             let fontChanged = renderedFontSize != fontSize
             guard signature != renderedRows || renderedActive != parent.active || fontChanged else { return }
             // Keep live rows until the height transition finishes; apply content updates afterwards.
-            if animatedOrigin == nil && !disclosureAnimations.isEmpty { return }
+            if animatedOrigin == nil && !animations.isEmpty { return }
             // Reversals use the same row identities until pending inserts/deletes can be applied.
-            if disclosureAnimations.isEmpty { renderedConversations = parent.conversations }
+            if animations.isEmpty { renderedConversations = parent.conversations }
             let topRow = table.rows(in: table.visibleRect).location
+            let topIdentity = rows.indices.contains(topRow) ? rows[topRow].identity : nil
             let offset = topRow != NSNotFound && topRow < rows.count ? table.visibleRect.minY - table.rect(ofRow: topRow).minY : 0
             let activeChanged = renderedActive != parent.active
             renderedRows = signature; renderedActive = parent.active; renderedFontSize = fontSize
@@ -338,67 +544,150 @@ struct AIHistoryList: NSViewRepresentable {
                 let left = title(for: $0), right = title(for: $1)
                 return left == right ? $0.rawValue < $1.rawValue : left.localizedStandardCompare(right) == .orderedAscending
             }
-            rows = ([.pinned, .chat, .web] + agentGroups + (parent.archived ? [] : [.recent])).flatMap { origin -> [(origin: AIHistoryGroup, session: AISession?)] in
-                let sessions = origin == .recent ? renderedConversations.sorted {
-                    let left = $0.userActivity ?? $0.updated, right = $1.userActivity ?? $1.updated
-                    return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
-                } : renderedConversations.filter { AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers) == origin }
-                if origin == .pinned && sessions.isEmpty { return [] }
-                return [(origin: origin, session: nil)] + (collapsed.contains(origin) && disclosureProgress[origin] == nil ? [] :
-                    sessions.map { (origin: origin, session: Optional($0)) })
+            let sorted = renderedConversations.sorted {
+                let left = $0.userActivity ?? $0.updated, right = $1.userActivity ?? $1.updated
+                return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
+            }
+            moreRanges.removeAll()
+            func visible(_ group: AIHistoryGroup) -> Bool {
+                !collapsed.contains(group) || progress[.disclosure(group)] != nil
+            }
+            func appendSessions(_ sessions: [AISession], to group: AIHistoryGroup) {
+                let all = expandedLists.contains(group) || progress[.more(group)] != nil
+                let start = rows.count
+                rows += (all ? sessions : Array(sessions.prefix(5))).map { AIHistoryEntry(origin: group, session: $0) }
+                if sessions.count > 5 && progress[.more(group)] != nil { moreRanges[group] = (start + 5)..<rows.count }
+                if sessions.count > 5 && (!all || progress[.more(group)] != nil) { rows.append(AIHistoryEntry(origin: group, more: true)) }
+            }
+            rows = []
+            for origin in [.pinned, .chat, .web] + agentGroups + (parent.archived ? [] : [.recent]) {
+                let sessions = origin == .recent ? sorted :
+                    sorted.filter { AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers) == origin }
+                if origin == .pinned && sessions.isEmpty { continue }
+                rows.append(AIHistoryEntry(origin: origin))
+                guard visible(origin) else { continue }
+                if case .agent(let id) = origin {
+                    let provider = parent.providers.first { $0.id == id }
+                    let directories = Dictionary(grouping: sessions) { AIHistoryGroup.directory(for: $0, provider: provider) }
+                    var groups = directories.keys.sorted {
+                        let left = directories[$0]!.first!, right = directories[$1]!.first!
+                        let leftDate = left.userActivity ?? left.updated, rightDate = right.userActivity ?? right.updated
+                        return leftDate == rightDate ? ($0 ?? "") < ($1 ?? "") : leftDate > rightDate
+                    }
+                    // Keep the default directory available for a new Agent without history.
+                    if groups.isEmpty, let directory = provider?.agent?.directory {
+                        groups = [URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL.path]
+                    }
+                    let preferences = parent.directoryPreferences.filter { $0.providerID == id }
+                    groups.removeAll { path in preferences.contains { $0.path == path && $0.hidden } }
+                    let recentOrder = groups
+                    groups.sort { left, right in
+                        let lhs = preferences.first { $0.path == left }, rhs = preferences.first { $0.path == right }
+                        if (lhs?.pinned == true) != (rhs?.pinned == true) { return lhs?.pinned == true }
+                        let leftIndex = preferences.firstIndex { $0.path == left }
+                        let rightIndex = preferences.firstIndex { $0.path == right }
+                        if leftIndex != nil || rightIndex != nil {
+                            return (leftIndex ?? Int.max) < (rightIndex ?? Int.max)
+                        }
+                        return recentOrder.firstIndex(of: left)! < recentOrder.firstIndex(of: right)!
+                    }
+                    if !previewDirectoryOrder.isEmpty {
+                        let order = groups.map { AIHistoryGroup.directory(id, $0) }
+                        let positions = order.indices.filter { previewDirectoryOrder.contains(order[$0]) }
+                        let replacement = previewDirectoryOrder.filter { order.contains($0) }
+                        for (position, group) in zip(positions, replacement) {
+                            if case .directory(_, let path) = group { groups[position] = path }
+                        }
+                    }
+                    for path in groups {
+                        let group = AIHistoryGroup.directory(id, path)
+                        rows.append(AIHistoryEntry(origin: group))
+                        if visible(group) { appendSessions(directories[path] ?? [], to: group) }
+                    }
+                } else { appendSessions(sessions, to: origin) }
             }
             groupRanges.removeAll()
-            for (index, entry) in rows.enumerated() where entry.session == nil {
-                let end = rows[(index + 1)...].firstIndex { $0.session == nil } ?? rows.count
+            for (index, entry) in rows.enumerated() where entry.isHeader {
+                let end = rows[(index + 1)...].firstIndex { $0.isHeader && $0.origin.depth <= entry.origin.depth } ?? rows.count
                 groupRanges[entry.origin] = (index + 1)..<end
             }
+            updateHeights()
             table.conversationIDs = rows.map { $0.session?.id }
-            table.rowIdentities = rows.map { "\($0.origin.rawValue):\($0.session?.id.uuidString ?? "header")" }
+            table.rowIdentities = rows.map(\.identity)
+            table.directoryRows = IndexSet(rows.indices.filter { rows[$0].isHeader && rows[$0].origin.depth == 1 })
             if let origin = animatedOrigin {
-                let header = oldRows.firstIndex { $0.origin == origin && $0.session == nil }!
-                let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
-                cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: true)
+                if let header = oldRows.firstIndex(where: { $0.origin == origin && $0.isHeader }) {
+                    let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
+                    cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: true)
+                }
+                let identities = Set(oldRows.map(\.identity))
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     if rows.count > oldRows.count {
-                        let affected = IndexSet(rows.indices.filter { rows[$0].origin == origin && rows[$0].session != nil })
+                        let affected = IndexSet(rows.indices.filter { !identities.contains(rows[$0].identity) })
                         table.insertRows(at: affected, withAnimation: [])
                     }
                 }
+            } else if !previewDirectoryOrder.isEmpty, Set(oldRows.map(\.identity)) == Set(rows.map(\.identity)) {
+                var previous = oldRows.map(\.identity)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.2
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    for (destination, entry) in rows.enumerated() {
+                        guard let source = previous.firstIndex(of: entry.identity), source != destination else { continue }
+                        previous.insert(previous.remove(at: source), at: destination)
+                        table.moveRow(at: source, to: destination)
+                    }
+                }
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
             } else {
                 table.reloadData()
             }
+            updateDirectoryPlaceholder()
             if fontChanged {
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
-                if !activeChanged, topRow != NSNotFound, topRow < rows.count, let scroll = table.enclosingScrollView {
-                    scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: topRow).minY + offset))
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                }
+            }
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, !activeChanged, let topIdentity,
+               let row = rows.firstIndex(where: { $0.identity == topIdentity }), let scroll = table.enclosingScrollView {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
             }
             let followActive = activeChanged || selected.isEmpty
             let ids = followActive ? Set(parent.active.map { [$0] } ?? []) : selected
             table.selectRowIndexes(IndexSet(rows.indices.filter { rows[$0].session.map { ids.contains($0.id) } == true }), byExtendingSelection: false)
-            if animatedOrigin == nil, followActive, let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, followActive, let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
                 table.scrollRowToVisible(row)
             }
         }
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { rows[row].session != nil }
-        func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].session == nil }
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+            rows[row].session != nil || (rows[row].isHeader && rows[row].origin.depth == 1)
+        }
+        func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isHeader && rows[row].origin.depth == 0 }
+        private func updateHeights() {
+            rowHeights = rows.map(\.height)
+            func wipe(_ range: Range<Int>, _ value: CGFloat) {
+                var remaining = range.reduce(CGFloat(0)) { $0 + rowHeights[$1] } * value
+                for row in range {
+                    let height = rowHeights[row]
+                    rowHeights[row] = max(0.001, min(height, remaining))
+                    remaining -= height
+                }
+            }
+            for (group, range) in moreRanges { wipe(range, progress[.more(group)] ?? 1) }
+            for (group, range) in groupRanges.sorted(by: { $0.key.depth > $1.key.depth }) {
+                wipe(range, progress[.disclosure(group)] ?? (collapsed.contains(group) ? 0 : 1))
+            }
+        }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            let entry = rows[row]
-            // Include the old intercell spacing in the wipe so collapsed rows leave no gaps.
-            let height = CGFloat((entry.session == nil ? 32 : 40) * PerchTheme.shared.chatScale) + 2
-            guard entry.session != nil, let range = groupRanges[entry.origin] else { return height }
-            let progress = disclosureProgress[entry.origin] ?? (collapsed.contains(entry.origin) ? 0 : 1)
-            return max(0.001, min(height,
-                (CGFloat(range.count) * progress - CGFloat(row - range.lowerBound)) * height))
+            rowHeights[row]
         }
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let view = AIHistoryRow()
             view.theme = theme
-            view.conversation = rows[row].session != nil
-            view.separatesAgents = rows[row].session == nil && {
+            view.conversation = !rows[row].isHeader
+            view.contentHeight = rows[row].height - 2
+            view.separatesAgents = rows[row].isHeader && {
                 guard case .agent = rows[row].origin else { return false }
                 return !rows[..<row].contains { if case .agent = $0.origin { return true }; return false }
             }()
@@ -408,14 +697,19 @@ struct AIHistoryList: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let entry = rows[row]
             let cell = AIHistoryCell()
+            let directory = entry.origin.depth == 1
+            let indent: CGFloat = 12
+            let level = entry.origin.depth + (entry.isHeader ? 0 : 1)
+            let leading = 2 + CGFloat(level) * indent
+            var titlePrefix: NSView?
             let textContainer: NSView
-            if entry.session != nil {
+            if !entry.isHeader {
                 let clip = TabTitleClipView()
                 clip.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(clip)
                 cell.titleTrailing = clip.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8)
                 NSLayoutConstraint.activate([
-                    clip.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+                    clip.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
                     cell.titleTrailing!,
                     clip.topAnchor.constraint(equalTo: cell.topAnchor),
                     clip.bottomAnchor.constraint(equalTo: cell.bottomAnchor)
@@ -424,13 +718,16 @@ struct AIHistoryList: NSViewRepresentable {
             } else { textContainer = cell }
             let label = NSTextField(labelWithString: entry.session.map {
                 $0.title.isEmpty ? "附件对话" : $0.title
-            } ?? title(for: entry.origin))
-            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 13), weight: entry.session == nil ? .semibold : .regular)
-            label.textColor = NSColor(Style.ink); label.maximumNumberOfLines = 2; label.lineBreakMode = .byTruncatingTail
+            } ?? (entry.more ? "加载更多" : title(for: entry.origin)))
+            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: entry.more ? 11 : directory && entry.isHeader ? 12 : 13),
+                weight: entry.isHeader && !directory ? .semibold : .regular)
+            label.textColor = NSColor(entry.more ? Style.muted : Style.ink)
+            label.maximumNumberOfLines = entry.isHeader || entry.more ? 1 : 2
+            label.lineBreakMode = .byTruncatingTail
             label.translatesAutoresizingMaskIntoConstraints = false
             textContainer.addSubview(label)
             cell.textField = label
-            let source = entry.session.flatMap(sourceTitle)
+            let source = entry.session.flatMap { sourceTitle($0, in: entry.origin) }
             if source != nil { label.maximumNumberOfLines = 1 }
             let sourceLabel = source.map { text -> NSTextField in
                 let view = NSTextField(labelWithString: text)
@@ -441,19 +738,64 @@ struct AIHistoryList: NSViewRepresentable {
                 textContainer.addSubview(view)
                 return view
             }
-            if entry.session == nil {
+            if entry.isHeader && !directory {
+                let titleLine = CTLineCreateWithAttributedString(label.attributedStringValue)
+                let titleBounds = CTLineGetBoundsWithOptions(titleLine, .useGlyphPathBounds)
                 let disclosure = AIHistoryChevron()
+                disclosure.title = label; disclosure.titleGlyphMidY = titleBounds.midY
                 disclosure.translatesAutoresizingMaskIntoConstraints = false
                 cell.disclosure = disclosure; cell.addSubview(disclosure)
+                titlePrefix = disclosure
                 NSLayoutConstraint.activate([
-                    disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                    disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
+                    disclosure.centerYAnchor.constraint(equalTo: label.firstBaselineAnchor, constant: -titleBounds.midY),
                     disclosure.widthAnchor.constraint(equalToConstant: 12),
                     disclosure.heightAnchor.constraint(equalToConstant: 12)
                 ])
                 cell.rotateDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
             }
-            if entry.session == nil && !parent.archived {
+            if directory && entry.isHeader {
+                let folder = NSImageView(image: DirectoryIcon.image(expanded: !collapsed.contains(entry.origin)))
+                folder.contentTintColor = NSColor(Style.muted); folder.translatesAutoresizingMaskIntoConstraints = false
+                folder.setAccessibilityLabel(collapsed.contains(entry.origin) ? "已收起的目录" : "已展开的目录")
+                cell.folder = folder
+                cell.addSubview(folder)
+                titlePrefix = folder
+                NSLayoutConstraint.activate([
+                    folder.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
+                    folder.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    folder.widthAnchor.constraint(equalToConstant: 14), folder.heightAnchor.constraint(equalToConstant: 14)
+                ])
+                if parent.directoryPreferences.contains(where: { $0.group == entry.origin && $0.pinned }) {
+                    let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "已置顶")!)
+                    pin.contentTintColor = NSColor(Style.muted); pin.translatesAutoresizingMaskIntoConstraints = false
+                    cell.pinnedBadge = pin; cell.addSubview(pin)
+                    NSLayoutConstraint.activate([
+                        pin.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -21),
+                        pin.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                        pin.widthAnchor.constraint(equalToConstant: 10), pin.heightAnchor.constraint(equalToConstant: 10)
+                    ])
+                }
+                if case .directory(let id, let path) = entry.origin, let path,
+                   let provider = parent.providers.first(where: { $0.id == id }),
+                   path == provider.agent.map({ URL(fileURLWithPath: $0.directory, isDirectory: true).standardizedFileURL.path }) {
+                    let badge = NSTextField(labelWithString: "默认")
+                    badge.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 9.5))
+                    badge.textColor = NSColor(Style.muted); badge.translatesAutoresizingMaskIntoConstraints = false
+                    badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    cell.addSubview(badge)
+                    NSLayoutConstraint.activate([
+                        badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                        badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -38),
+                        label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6)
+                    ])
+                }
+            }
+            let canCreate: Bool = {
+                if case .directory(_, nil) = entry.origin { return false }
+                return entry.isHeader && !parent.archived
+            }()
+            if canCreate {
                 let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新建对话")!, target: cell, action: #selector(AIHistoryCell.archiveConversation))
                 button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
                 button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
@@ -497,8 +839,9 @@ struct AIHistoryList: NSViewRepresentable {
                 ])
             }
             NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: entry.session == nil ? 20 : 10),
-                label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: entry.session == nil && !parent.archived ? -38 : -8)
+                titlePrefix.map { label.leadingAnchor.constraint(equalTo: $0.trailingAnchor, constant: directory ? 4 : 2) } ??
+                    label.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: leading),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: textContainer.trailingAnchor, constant: canCreate ? -38 : -8)
             ])
             if let sourceLabel {
                 let textGroup = NSLayoutGuide()
@@ -516,8 +859,27 @@ struct AIHistoryList: NSViewRepresentable {
             } else {
                 label.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
             }
-            cell.toolTip = [entry.session?.title, source].compactMap { $0 }.joined(separator: "\n")
+            if entry.more {
+                let button = NSButton(title: "", target: cell, action: #selector(AIHistoryCell.archiveConversation))
+                button.isBordered = false; button.focusRingType = .none
+                button.setAccessibilityLabel("加载更多，显示 \(title(for: entry.origin)) 的全部会话")
+                button.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(button)
+                NSLayoutConstraint.activate([
+                    button.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+                    button.topAnchor.constraint(equalTo: cell.topAnchor),
+                    button.bottomAnchor.constraint(equalTo: cell.bottomAnchor)
+                ])
+                cell.archive = { [weak self] in
+                    guard let self, let index = self.rows.firstIndex(where: { $0.identity == entry.identity }) else { return }
+                    self.activate(index)
+                }
+            }
+            if case .directory(_, let path) = entry.origin, entry.isHeader { cell.toolTip = path }
+            else { cell.toolTip = [entry.session?.title, source].compactMap { $0 }.joined(separator: "\n") }
             cell.setHovered(false, animated: false)
+            cell.alphaValue = draggingGroup == entry.origin ? 0 : 1
             return cell
         }
         func activate(_ row: Int) {
@@ -525,42 +887,84 @@ struct AIHistoryList: NSViewRepresentable {
             if let session = rows[row].session { parent.open(session.id) }
             else {
                 let origin = rows[row].origin
-                let from = disclosureProgress[origin] ?? (collapsed.contains(origin) ? 0 : 1)
-                disclosureAnimations[origin]?.stop()
-                if collapsed.contains(origin) { collapsed.remove(origin) } else { collapsed.insert(origin) }
+                let transition: Transition
+                let from: CGFloat
+                let to: CGFloat
+                var transitions: [(Transition, CGFloat, CGFloat)] = []
+                if rows[row].more {
+                    guard !expandedLists.contains(origin) else { return }
+                    expandedLists.insert(origin)
+                    transition = .more(origin); from = progress[transition] ?? 0; to = 1
+                } else {
+                    transition = .disclosure(origin)
+                    let wasCollapsed = collapsed.contains(origin)
+                    from = progress[transition] ?? (wasCollapsed ? 0 : 1)
+                    let now = Date()
+                    if now.timeIntervalSince(lastDisclosure[origin] ?? createdAt) > 600,
+                       expandedLists.remove(origin) != nil, !wasCollapsed {
+                        // Shrink stale overflow with the same wipe, including rapid reversals.
+                        transitions.append((.more(origin), progress[.more(origin)] ?? 1, 0))
+                    }
+                    lastDisclosure[origin] = now
+                    if collapsed.contains(origin) { collapsed.remove(origin) } else { collapsed.insert(origin) }
+                    to = collapsed.contains(origin) ? 0 : 1
+                }
+                transitions.append((transition, from, to))
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    disclosureAnimations.values.forEach { $0.stop() }
-                    disclosureAnimations.removeAll(); disclosureProgress.removeAll()
+                    animations.values.forEach { $0.stop() }
+                    animations.removeAll(); progress.removeAll()
                     renderedRows = []
                     refresh()
                     return
                 }
-                disclosureProgress[origin] = from
-                let animation = TabWipeAnimation(from: from, to: collapsed.contains(origin) ? 0 : 1, duration: 0.22) { [weak self] value, finished in
-                    guard let self, let table = self.table else { return }
-                    self.disclosureProgress[origin] = value
-                    let affected = IndexSet(integersIn: self.groupRanges[origin] ?? (0..<0))
-                    NSAnimationContext.runAnimationGroup { context in
-                        context.duration = 0
-                        table.noteHeightOfRows(withIndexesChanged: affected)
-                        table.layoutSubtreeIfNeeded()
-                    }
-                    if finished {
-                        self.disclosureAnimations.removeValue(forKey: origin)
-                        if self.disclosureAnimations.isEmpty {
-                            self.disclosureProgress.removeAll()
-                            self.renderedRows = []
-                            self.refresh()
+                for (transition, from, to) in transitions {
+                    animations[transition]?.stop()
+                    progress[transition] = from
+                    let animation = TabWipeAnimation(from: from, to: to, duration: 0.22) { [weak self] value, finished in
+                        guard let self, let table = self.table else { return }
+                        self.progress[transition] = value
+                        self.updateHeights()
+                        NSAnimationContext.runAnimationGroup { context in
+                            context.duration = 0
+                            table.noteHeightOfRows(withIndexesChanged: IndexSet(self.rows.indices))
+                            table.layoutSubtreeIfNeeded()
+                        }
+                        if finished {
+                            self.animations.removeValue(forKey: transition)
+                            if self.animations.isEmpty {
+                                self.progress.removeAll()
+                                self.renderedRows = []
+                                self.refresh()
+                            }
                         }
                     }
+                    animations[transition] = animation
                 }
-                disclosureAnimations[origin] = animation
                 refresh(animatedOrigin: origin)
-                animation.start()
+                for (transition, _, _) in transitions { animations[transition]?.start() }
             }
         }
         func menu(_ row: Int) -> NSMenu? {
-            guard let table, rows.indices.contains(row), let session = rows[row].session else { return nil }
+            guard let table, rows.indices.contains(row) else { return nil }
+            let entry = rows[row]
+            if entry.isHeader, case .directory(_, let path) = entry.origin {
+                let menu = NSMenu()
+                let pinned = parent.directoryPreferences.contains { $0.group == entry.origin && $0.pinned }
+                let pin = NSMenuItem(title: pinned ? "取消置顶" : "置顶", action: #selector(toggleDirectoryPin(_:)), keyEquivalent: "")
+                pin.image = NSImage(systemSymbolName: pinned ? "pin.slash" : "pin", accessibilityDescription: nil)
+                let reveal = NSMenuItem(title: "在 Finder 中显示", action: #selector(revealDirectory(_:)), keyEquivalent: "")
+                reveal.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+                reveal.isEnabled = path != nil
+                let remove = NSMenuItem(title: "移除项目", action: #selector(removeDirectory(_:)), keyEquivalent: "")
+                remove.image = NSImage(systemSymbolName: "minus.circle", accessibilityDescription: nil)
+                for item in [pin, reveal, remove] {
+                    item.target = self; item.representedObject = entry.origin
+                    item.showImageIfSupported(); menu.addItem(item)
+                }
+                menu.autoenablesItems = false
+                return menu
+            }
+            guard let session = entry.session else { return nil }
             menuSelection = Set(table.selectedRowIndexes.compactMap { rows[$0].session?.id })
             forkID = session.id
             let menu = NSMenu()
@@ -595,6 +999,130 @@ struct AIHistoryList: NSViewRepresentable {
             remove.target = self; menu.addItem(remove)
             for item in menu.items { item.showImageIfSupported() }
             return menu
+        }
+        @objc func toggleDirectoryPin(_ sender: NSMenuItem) {
+            guard let group = sender.representedObject as? AIHistoryGroup else { return }
+            parent.pinDirectory(group, !parent.directoryPreferences.contains { $0.group == group && $0.pinned })
+        }
+        @objc func revealDirectory(_ sender: NSMenuItem) {
+            guard let group = sender.representedObject as? AIHistoryGroup,
+                  case .directory(_, let path?) = group else { return }
+            guard FileManager.default.fileExists(atPath: path) else {
+                guard let window = table?.window, window.attachedSheet == nil else { return }
+                let alert = NSAlert()
+                alert.messageText = "目录不存在"
+                alert.informativeText = path
+                alert.addButton(withTitle: "好")
+                alert.beginSheetModal(for: window)
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
+        }
+        @objc func removeDirectory(_ sender: NSMenuItem) {
+            if let group = sender.representedObject as? AIHistoryGroup { parent.removeDirectory(group) }
+        }
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            guard animations.isEmpty, rows.indices.contains(row), rows[row].isHeader,
+                  rows[row].origin.depth == 1 else { return nil }
+            let item = NSPasteboardItem()
+            item.setString(rows[row].origin.rawValue, forType: AIHistoryTable.directoryDragType)
+            return item
+        }
+        func beginDirectoryDrag(_ row: Int) {
+            guard rows.indices.contains(row), rows[row].isHeader, rows[row].origin.depth == 1,
+                  let drop = directoryDrop(rows[row].origin, at: row) else { return }
+            draggingGroup = rows[row].origin
+            originalDirectoryOrder = drop.order
+            previewDirectoryOrder = drop.order
+            directoryDropCommitted = false
+            validDirectoryDrop = true
+            updateDirectoryPlaceholder()
+        }
+        private func updateDirectoryPlaceholder() {
+            table?.enumerateAvailableRowViews { view, row in
+                guard self.rows.indices.contains(row) else { return }
+                for cell in view.subviews.compactMap({ $0 as? AIHistoryCell }) {
+                    cell.alphaValue = self.rows[row].origin == self.draggingGroup ? 0 : 1
+                }
+            }
+        }
+        func resetDirectoryPreview() {
+            guard draggingGroup != nil, !directoryDropCommitted else { return }
+            validDirectoryDrop = false
+            previewDirectoryOrder = originalDirectoryOrder
+            refresh()
+        }
+        func endDirectoryDrag(_ operation: NSDragOperation) {
+            if !directoryDropCommitted { resetDirectoryPreview() }
+            draggingGroup = nil
+            updateDirectoryPlaceholder()
+            // Keep the committed order until the controller delivers its persisted preferences.
+            if !directoryDropCommitted || parent.directoryPreferences.filter({ previewDirectoryOrder.contains($0.group) }).map(\.group) == previewDirectoryOrder {
+                previewDirectoryOrder = []
+            }
+            originalDirectoryOrder = []
+            renderedRows = []
+            refresh()
+        }
+        func updateDirectoryDrag(_ info: NSDraggingInfo) -> NSDragOperation {
+            guard let table, let group = draggedGroup(info) else { return [] }
+            let point = table.convert(info.draggingLocation, from: nil)
+            var row = table.row(at: point)
+            if row < 0 { row = point.y < 0 ? 0 : rows.count }
+            else if point.y > table.rect(ofRow: row).midY { row += 1 }
+            guard let drop = directoryDrop(group, at: row) else { resetDirectoryPreview(); return [] }
+            previewDirectoryOrder = drop.order
+            validDirectoryDrop = true
+            refresh()
+            table.setDropRow(-1, dropOperation: .above)
+            return .move
+        }
+        func directoryDrop(_ group: AIHistoryGroup, at row: Int) -> (row: Int, order: [AIHistoryGroup])? {
+            guard case .directory(let providerID, _) = group, animations.isEmpty else { return nil }
+            let pinned = parent.directoryPreferences.contains { $0.group == group && $0.pinned }
+            let headers = rows.indices.filter { row in
+                guard rows[row].isHeader, case .directory(let id, _) = rows[row].origin else { return false }
+                return id == providerID &&
+                    parent.directoryPreferences.contains { $0.group == rows[row].origin && $0.pinned } == pinned
+            }
+            guard let first = headers.first, let last = headers.last,
+                  headers.contains(where: { rows[$0].origin == group }) else { return nil }
+            let end = groupRanges[rows[last].origin]?.upperBound ?? last + 1
+            guard row >= first, row <= end else { return nil }
+            let boundaries = headers + [end]
+            let insertion = boundaries.min { abs($0 - row) < abs($1 - row) }!
+            let target = boundaries.firstIndex(of: insertion)!
+            var order = headers.map { rows[$0].origin }
+            let source = order.firstIndex(of: group)!
+            order.remove(at: source)
+            order.insert(group, at: target > source ? target - 1 : target)
+            return (insertion, order)
+        }
+        private func draggedGroup(_ info: NSDraggingInfo) -> AIHistoryGroup? {
+            guard info.draggingSource as? AIHistoryTable === table,
+                  let identity = info.draggingPasteboard.string(forType: AIHistoryTable.directoryDragType) else { return nil }
+            return rows.first { $0.isHeader && $0.origin.depth == 1 && $0.origin.rawValue == identity }?.origin
+        }
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            guard let group = draggedGroup(info), let drop = directoryDrop(group, at: row) else { return [] }
+            tableView.setDropRow(drop.row, dropOperation: .above)
+            return .move
+        }
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                       dropOperation operation: NSTableView.DropOperation) -> Bool {
+            guard let group = draggedGroup(info) else { return false }
+            let order: [AIHistoryGroup]
+            if draggingGroup == group {
+                guard validDirectoryDrop else { return false }
+                order = previewDirectoryOrder
+            } else {
+                guard let drop = directoryDrop(group, at: row) else { return false }
+                order = drop.order
+            }
+            directoryDropCommitted = true
+            parent.reorderDirectories(order)
+            return true
         }
         @objc func copyConversation() { if let forkID { parent.fork(forkID) } }
         @objc func exportConversation() { if let forkID { parent.export(forkID) } }

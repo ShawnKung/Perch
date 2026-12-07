@@ -17,6 +17,7 @@ final class AIController: ObservableObject {
     @Published private(set) var sessions: [UUID: AISession] = [:]
     private var readingPositions: [UUID: AIReadingPosition] = [:]
     @Published private(set) var conversations: [UUID: AISession] = [:]
+    @Published private(set) var directoryPreferences: [AIDirectoryPreference] = []
     @Published private(set) var storageError: String?
     @Published var drafts: [UUID: String] = [:] { didSet { scheduleConversationSave() } }
     @Published var draftQuotes: [UUID: AIQuote] = [:] { didSet { scheduleConversationSave() } }
@@ -149,6 +150,7 @@ final class AIController: ObservableObject {
                         }
                     }
                     conversations = archive.conversations
+                    directoryPreferences = archive.directoryPreferences ?? []
                     for id in Array(conversations.keys) { conversations[id]?.finishActivity(searchStatus: "搜索已中断") }
                     for (tab, id) in archive.tabs { sessions[tab] = conversations[id] }
                     for (owner, draft) in archive.drafts ?? [:] {
@@ -246,7 +248,8 @@ final class AIController: ObservableObject {
             })
             let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
                                                 drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
-                                                modelReasoningEfforts: modelReasoningEfforts)
+                                                modelReasoningEfforts: modelReasoningEfforts,
+                                                directoryPreferences: directoryPreferences)
             let data = try JSONEncoder().encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
@@ -261,6 +264,35 @@ final class AIController: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.saveConversations()
         }
+    }
+    func setDirectoryPreference(_ group: AIHistoryGroup, pinned: Bool? = nil, hidden: Bool? = nil) {
+        guard case .directory(let providerID, let directory) = group else { return }
+        let path = directory.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
+        let group = AIHistoryGroup.directory(providerID, path)
+        var preference = directoryPreferences.first { $0.group == group } ??
+            AIDirectoryPreference(providerID: providerID, path: path)
+        if let pinned { preference.pinned = pinned }
+        if let hidden { preference.hidden = hidden }
+        if let index = directoryPreferences.firstIndex(where: { $0.group == group }) {
+            guard directoryPreferences[index] != preference else { return }
+            directoryPreferences[index] = preference
+        } else {
+            guard pinned != nil || hidden == true else { return }
+            directoryPreferences.append(preference)
+        }
+        saveConversations()
+    }
+    func reorderDirectories(_ groups: [AIHistoryGroup]) {
+        guard let first = groups.first, case .directory(let providerID, _) = first,
+              Set(groups).count == groups.count,
+              groups.allSatisfy({ if case .directory(let id, _) = $0 { return id == providerID }; return false }) else { return }
+        let ordered = groups.compactMap { group -> AIDirectoryPreference? in
+            guard case .directory(let id, let path) = group else { return nil }
+            return directoryPreferences.first { $0.group == group } ?? AIDirectoryPreference(providerID: id, path: path)
+        }
+        directoryPreferences.removeAll { groups.contains($0.group) }
+        directoryPreferences.append(contentsOf: ordered)
+        saveConversations()
     }
     func readingPosition(for id: UUID) -> AIReadingPosition? {
         guard let session = sessions.values.first(where: { $0.id == id }) ?? conversations[id],
@@ -382,7 +414,53 @@ final class AIController: ObservableObject {
     func provider(for tab: UUID) -> AIConfiguration {
         let session = sessions[tab]
         let id = session?.providerID ?? (session?.messages.isEmpty != false ? newChatModel?.providerID : nil)
-        return providers.first(where: { $0.id == id }) ?? configuration
+        var provider = providers.first(where: { $0.id == id }) ?? configuration
+        if var agent = provider.agent {
+            agent.directory = session?.agentBinding?.configuration.directory ?? session?.agentDirectory ?? agent.directory
+            provider.agent = agent
+        }
+        return provider
+    }
+    func canChangeAgentDirectory(for owner: UUID) -> Bool {
+        provider(for: owner).agent?.enabled == true && sessions[owner]?.requestID == nil &&
+            sessions[owner]?.isArchived != true && !isConfiguringAgent(for: owner) &&
+            pendingEdits[owner] == nil && queuedMessages[owner]?.isEmpty != false
+    }
+    @discardableResult
+    func setAgentDirectory(_ directory: String, for owner: UUID) throws -> UUID {
+        guard canChangeAgentDirectory(for: owner) else { return owner }
+        var provider = provider(for: owner)
+        if directory == provider.agent?.directory {
+            setDirectoryPreference(.directory(provider.id, directory), hidden: false)
+            return owner
+        }
+        provider.agent?.directory = directory
+        try provider.agent!.validate(checkExecutable: true)
+        setDirectoryPreference(.directory(provider.id, directory), hidden: false)
+        var destination = owner
+        if let original = sessions[owner], !original.messages.isEmpty {
+            guard let id = forkConversation(original.id), var copy = conversations[id] else { return owner }
+            let messageIDs = Dictionary(uniqueKeysWithValues: zip(original.messages, copy.messages).map { ($0.id, $1.id) })
+            copy.agentDirectory = directory; copy.agentOptions = []
+            conversations[id] = copy
+            destination = resumeConversation(id, tab: UUID())
+            drafts[destination] = drafts[owner]
+            draftFiles[destination] = draftFiles[owner]
+            draftReferences[destination] = draftReferences[owner]
+            draftClosedReferences[destination] = draftClosedReferences[owner]
+            if let quote = draftQuotes[owner] {
+                draftQuotes[destination] = AIQuote(messageID: quote.messageID.map { messageIDs[$0] ?? $0 },
+                    text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
+            }
+            composerSelections[destination] = composerSelections[owner]
+        } else {
+            if sessions[owner] == nil { sessions[owner] = AISession(providerID: provider.id) }
+            if let id = sessions[owner]?.id { agents.removeValue(forKey: id)?.close() }
+            sessions[owner]?.agentBinding = nil; sessions[owner]?.agentOptions = []
+            sessions[owner]?.agentDirectory = directory
+        }
+        saveConversations()
+        return destination
     }
     func model(for tab: UUID) -> String {
         let value = provider(for: tab)
@@ -407,6 +485,7 @@ final class AIController: ObservableObject {
         if externalChange {
             if let sessionID = sessions[tab]?.id { agents.removeValue(forKey: sessionID)?.close() }
             sessions[tab]?.agentBinding = nil
+            sessions[tab]?.agentDirectory = nil
             sessions[tab]?.agentOptions = []
         }
         if sessions[tab] == nil { sessions[tab] = AISession() }
@@ -467,13 +546,21 @@ final class AIController: ObservableObject {
         if let group {
             let provider: AIConfiguration?
             switch group {
-            case .agent(let id): provider = providers.first { $0.id == id && $0.agent != nil }
+            case .agent(let id), .directory(let id, _): provider = providers.first { $0.id == id && $0.agent != nil }
             case .chat, .web: provider = providers.first { $0.agent == nil && $0.id == configuration.id } ?? providers.first { $0.agent == nil }
             case .pinned, .recent: provider = self.provider(for: previous)
             }
             guard let provider else { return previous }
             let target: AIHistoryGroup = group == .recent ?
                 (provider.agent == nil ? .chat : .agent(provider.id)) : group
+            let directory: String?
+            if case .directory(_, let path) = group {
+                guard let path else { return previous }
+                directory = path
+            } else { directory = provider.agent?.directory }
+            if provider.agent != nil {
+                setDirectoryPreference(.directory(provider.id, directory), hidden: false)
+            }
             let candidates = [newChatOwners[context], previous].compactMap { $0 } +
                 sessions.keys.sorted {
                     let left = sessions[$0]!, right = sessions[$1]!
@@ -483,7 +570,12 @@ final class AIController: ObservableObject {
             if let owner = candidates.first(where: {
                 guard let session = sessions[$0], session.messages.isEmpty,
                       session.requestID == nil, session.isArchived != true else { return false }
-                return AIHistoryGroup.group(for: session, archived: false, providers: providers) == target
+                let base: AIHistoryGroup
+                if case .directory(let id, _) = target { base = .agent(id) } else { base = target }
+                guard AIHistoryGroup.group(for: session, archived: false, providers: providers) == base else { return false }
+                return directory == nil || AIHistoryGroup.directory(for: session,
+                    provider: providers.first { $0.id == session.providerID }) ==
+                    directory.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
             }) {
                 newChatOwners[context] = owner
                 saveConversations()
@@ -493,9 +585,10 @@ final class AIController: ObservableObject {
             let selectedModel = newChatModel?.providerID == provider.id &&
                 provider.models.contains(newChatModel?.model ?? "") ? newChatModel?.model ?? provider.model : provider.model
             let model = provider.agent == nil ? selectedModel : ""
-            let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
+            var session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
                 providerID: provider.id, model: model,
                 reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
+            if case .directory = group { session.agentDirectory = directory }
             sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
@@ -758,7 +851,8 @@ final class AIController: ObservableObject {
         // Provider discovery describes a new session, never a restored conversation.
         if sessions[owner]?.agentBinding != nil { return .idle }
         let provider = provider(for: owner)
-        guard provider.agent?.enabled == true else { return .idle }
+        guard provider.agent?.enabled == true,
+              preparedAgents[provider.id]?.runtime.configuration == provider.agent else { return .idle }
         return preparedAgents[provider.id]?.runtime.connectionState ?? .idle
     }
     func isConfiguringAgent(for owner: UUID) -> Bool {
@@ -770,7 +864,9 @@ final class AIController: ObservableObject {
         if let session = sessions[owner], session.agentBinding != nil || !session.agentOptions.isEmpty {
             return session.agentOptions
         }
-        return preparedAgents[provider(for: owner).id]?.runtime.options ?? []
+        let provider = provider(for: owner)
+        guard preparedAgents[provider.id]?.runtime.configuration == provider.agent else { return [] }
+        return preparedAgents[provider.id]?.runtime.options ?? []
     }
     private func connectedAgent(_ provider: AIConfiguration, sessionID: UUID,
                                 binding: ACPSessionBinding?) async throws -> ACPRuntime {
@@ -799,11 +895,18 @@ final class AIController: ObservableObject {
               sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab) else { return }
         sessions[tab]?.error = nil
         if option == nil, value == nil, sessions[tab]?.agentBinding == nil {
-            if case .failed = preparedAgents[provider.id]?.runtime.connectionState {
+            if preparedAgents[provider.id]?.runtime.configuration == agent {
+                if case .failed = preparedAgents[provider.id]?.runtime.connectionState {
+                    preparedAgents.removeValue(forKey: provider.id)?.runtime.close()
+                    prepareAgent(provider)
+                }
+                return
+            }
+            if providers.first(where: { $0.id == provider.id })?.agent == agent {
                 preparedAgents.removeValue(forKey: provider.id)?.runtime.close()
                 prepareAgent(provider)
+                return
             }
-            return
         }
         // The empty chat already displays this identity; connecting must not close its picker.
         if sessions[tab] == nil { sessions[tab] = AISession(id: tab, providerID: provider.id, model: "") }
@@ -950,6 +1053,7 @@ final class AIController: ObservableObject {
             pausedQueues.insert(tab); return
         }
         var queuedConfiguration = providers.first(where: { $0.id == queued.configuration.id }) ?? queued.configuration
+        queuedConfiguration.agent = queued.configuration.agent
         queuedConfiguration.nativeSearch = queued.configuration.nativeSearch
         queuedConfiguration.automaticSearch = queued.configuration.automaticSearch
         queuedConfiguration.automaticProtocol = queued.configuration.automaticProtocol
@@ -1082,10 +1186,18 @@ final class AIController: ObservableObject {
             copy.messages = Array(copy.messages.prefix(end))
         }
         copy.id = UUID(); copy.updated = Date(); copy.requestID = nil; copy.error = nil; copy.readingPosition = nil
+        copy.agentDirectory = copy.agentBinding?.configuration.directory ?? copy.agentDirectory
         copy.agentBinding = nil
         copy.finishActivity(searchStatus: "搜索已中断")
         copy.summaryTitle = String(copy.title.prefix(17)) + " 副本"; copy.titleAttempted = true; copy.isArchived = false; copy.isPinned = false
-        for index in copy.messages.indices { copy.messages[index].id = UUID() }
+        let messageIDs = Dictionary(uniqueKeysWithValues: copy.messages.map { ($0.id, UUID()) })
+        for index in copy.messages.indices {
+            copy.messages[index].id = messageIDs[copy.messages[index].id]!
+            if let quote = copy.messages[index].quote {
+                copy.messages[index].quote = AIQuote(messageID: quote.messageID.map { messageIDs[$0] ?? $0 },
+                    text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
+            }
+        }
         conversations[copy.id] = copy; saveConversations()
         return copy.id
     }

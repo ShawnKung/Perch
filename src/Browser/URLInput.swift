@@ -81,18 +81,23 @@ enum URLInput {
         precondition(parse(" example.com ")?.absoluteString == "https://example.com/")
         precondition(parse("https://EXAMPLE.com") == parse("https://example.com/"))
         precondition(parse("http://localhost:8080/a")?.host == "localhost")
-        precondition(parse("10.0.0.1:10000")?.absoluteString == "http://10.0.0.1:10000/")
+        precondition(parse("localhost:10000")?.absoluteString == "http://localhost:10000/")
         precondition(parse("localhost:8080/a")?.scheme == "http")
-        precondition(parse("192.168.1.1")?.scheme == "http")
-        precondition(parse("172.16.0.1")?.scheme == "http")
-        precondition(parse("172.32.0.1")?.scheme == "https")
+        // Generate private-range fixtures without embedding a deployment address.
+        for (octets, local) in [([10, 42, 17, 9], true), ([192, 168, 42, 9], true),
+                                ([172, 16, 42, 9], true), ([172, 31, 42, 9], true),
+                                ([172, 32, 42, 9], false)] {
+            let host = octets.map(String.init).joined(separator: ".")
+            precondition(isLocalHost(host) == local)
+            precondition(parse(host)?.scheme == (local ? "http" : "https"))
+        }
         precondition(parse("203.0.113.1")?.scheme == "https")
-        precondition(parse("https://10.0.0.1:10000")?.scheme == "https")
+        precondition(parse("https://localhost:10000")?.scheme == "https")
         let tls = NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed)
-        precondition(httpAlternative(for: "https://10.0.0.1:10000/a?q=b", error: tls)?.absoluteString ==
-                     "http://10.0.0.1:10000/a?q=b")
+        precondition(httpAlternative(for: "https://localhost:10000/a?q=b", error: tls)?.absoluteString ==
+                     "http://localhost:10000/a?q=b")
         precondition(httpAlternative(for: "https://example.com", error: tls) == nil)
-        precondition(httpAlternative(for: "https://10.0.0.1", error: NSError(domain: NSURLErrorDomain,
+        precondition(httpAlternative(for: "https://localhost", error: NSError(domain: NSURLErrorDomain,
                                                                           code: NSURLErrorTimedOut)) == nil)
         precondition(parse("https://example.com/a?q=你好") != nil)
         precondition(parse("a & b")?.query?.contains("q=") == true)

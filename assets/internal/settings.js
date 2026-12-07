@@ -315,7 +315,7 @@
         directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
       const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
       grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
-        labeled('参数（JSON 数组）',args),labeled('工作目录',directory),labeled('启用',enabled));
+        labeled('参数（JSON 数组）',args),labeled('默认工作目录',directory),labeled('启用',enabled));
       const confirm=act('确定',()=>save(close),'primary');confirm.dataset.action='confirm-settings';
       const footer=group(confirm,
         ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);
@@ -798,12 +798,15 @@
           setExpanded(open);
         });
         toggle.className='bookmark-disclosure';
-        toggle.append(icon('m7 4 6 6-6 6'));
-        node.querySelector('.bookmark-item-name svg').classList.add('folder-glyph');
+        const folder=node.querySelector('.bookmark-item-name svg');
+        folder.classList.add('folder-glyph');
+        folder.setAttribute('viewBox','0 0 16 16');
+        folder.setAttribute('stroke-width','1.1');
         function setExpanded(open){
           nested.toggleAttribute('data-expanded',open);nested.inert=!open;
           toggle.setAttribute('aria-expanded',String(open));
           toggle.setAttribute('aria-label',open?'折叠目录':'展开目录');
+          folder.querySelector('path').setAttribute('d',lib.folderIcons[open?'open':'closed']);
         }
         toggle.disabled=!children.length;
         setExpanded(Boolean(query)||expanded.has(key));

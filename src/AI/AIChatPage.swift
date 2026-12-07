@@ -71,6 +71,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     var presentSearchMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
         menu.popUp(positioning: menu.items.first(where: { $0.state == .on }), at: point, in: web)
     }
+    var presentDirectoryPanel: (NSOpenPanel, NSWindow?, @escaping (URL?) -> Void) -> Void = { panel, window, completion in
+        let respond: (NSApplication.ModalResponse) -> Void = { completion($0 == .OK ? panel.url : nil) }
+        if let window { panel.beginSheetModal(for: window, completionHandler: respond) }
+        else { panel.begin(completionHandler: respond) }
+    }
     let markdown = AIMarkdownView.Coordinator(height: .constant(0))
     private var ai: AIController { controllerAI! }
     private var session: AISession { ai.sessions[owner] ?? AISession(id: owner) }
@@ -197,6 +202,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
         state["agent"] = provider.agent != nil
+        state["agentDirectory"] = provider.agent?.directory ?? ""
+        state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
+        state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
         state["agentOptions"] = encoded(ai.agentOptions(for: owner))
         let connection = ai.agentState(for: owner)
         state["agentConnection"] = connection.status
@@ -306,6 +314,31 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             self.loadFiles { try urls.map(AIAttachment.read) }
         }
     }
+    private func chooseAgentDirectory() {
+        guard fileTask == nil, ai.canChangeAgentDirectory(for: owner), let store else { return }
+        let panel = NSOpenPanel(), originalOwner = owner, originalSession = ai.sessions[owner]?.id
+        let provider = ai.provider(for: owner), selectedTab = store.selected
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: provider.agent!.directory, isDirectory: true)
+        panel.prompt = "选择"
+        panel.message = session.messages.isEmpty ? "选择当前对话的工作目录" : "选择工作目录后，将保留原对话并创建副本"
+        presentDirectoryPanel(panel, web.window) { [weak self] url in
+            guard let self, let url, self.web.window != nil,
+                  self.owner == originalOwner, self.ai.sessions[originalOwner]?.id == originalSession,
+                  self.ai.provider(for: originalOwner) == provider,
+                  store.selected == selectedTab, store.chatOwner == originalOwner,
+                  self.fileTask == nil, self.ai.canChangeAgentDirectory(for: originalOwner) else { return }
+            do {
+                let destination = try self.ai.setAgentDirectory(url.path, for: originalOwner)
+                if destination != originalOwner, let id = self.ai.sessions[destination]?.id {
+                    if self.fullPage { store.openChat(owner: destination) }
+                    else { store.openSidebarConversation(id) }
+                }
+                self.ai.configureAgent(tab: destination)
+                self.update()
+            } catch { self.fail(error) }
+        }
+    }
     private func loadFiles(_ read: @escaping @Sendable () throws -> [AIAttachment]) {
         guard canEdit, fileTask == nil else { return }
         let owner = owner, conversation = session.id, taskID = UUID()
@@ -401,6 +434,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             if action == "send" { send() }
         case "stop": ai.stop(owner)
         case "attach": attach()
+        case "agentDirectory": chooseAgentDirectory()
         case "dropFiles": dropFiles(body)
         case "pasteImage":
             guard canEdit else { return }
@@ -489,7 +523,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             guard !raw.isEmpty, message.text.contains(raw) || locations.contains(where: { $0.path == raw }) else { return }
             do {
                 let target = locations.contains(where: { $0.path == raw }) ? URL(fileURLWithPath: raw).absoluteString : raw
-                let url = try AILocalFileLink.resolve(target, directory: session.agentBinding?.configuration.directory, locations: locations)
+                let url = try AILocalFileLink.resolve(target, directory: ai.provider(for: owner).agent?.directory, locations: locations)
                 fileError = nil
                 if action == "fileMenu" {
                     guard let x = body["x"] as? Double, let y = body["y"] as? Double,
