@@ -779,6 +779,8 @@ enum ACPIntegrationCheck {
             }
             """, arguments: ["executable": python, "args": "[not valid JSON", "directory": directory.path], in: nil, contentWorld: .defaultClient)
         try await fixture.click("[data-test-enabled]", web: settingsWeb)
+        try await AIChatPageSelfCheck.check(settingsWeb,
+            "document.querySelector('[data-test-enabled]').checked", "Agent fixture enablement click did not toggle its checkbox")
         try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.body.textContent.includes('参数需为 JSON 字符串数组')")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
@@ -787,7 +789,17 @@ enum ACPIntegrationCheck {
             label.querySelector('input').value=JSON.stringify([script,'--agent','normal']);
             """, arguments: ["script": script], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
-        try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "UI Agent fixture" && $0.agent?.enabled == true } }
+        do {
+            try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "UI Agent fixture" && $0.agent?.enabled == true } }
+        } catch {
+            let form = try? await settingsWeb.evaluateJavaScript("""
+                JSON.stringify({fields:[...document.querySelectorAll('.ai-editor label')].map(label=>{
+                    const input=label.querySelector('input');return {label:label.firstChild.textContent,
+                        value:input.type==='checkbox'?input.checked:input.value};}),
+                    error:document.querySelector('#error')?.textContent})
+                """)
+            throw PerchError("Agent editor save failed: form=\(form ?? "nil"), storageError=\(store.ai.settingsError ?? "nil")")
+        }
         let savedAgent = store.ai.providers.first { $0.name == "UI Agent fixture" }!
         let loaded = AIController(defaults: uiDefaults)
         precondition(loaded.providers.first { $0.id == savedAgent.id }?.agent == savedAgent.agent)
