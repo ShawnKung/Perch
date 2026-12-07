@@ -1,5 +1,46 @@
 import AppKit
 
+enum DirectoryIcon {
+    static func path(expanded: Bool) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 1.5, y: 3))
+        path.addLine(to: CGPoint(x: 1.5, y: 12))
+        path.addLine(to: CGPoint(x: 6, y: 12))
+        path.addLine(to: CGPoint(x: 7.5, y: 10.5))
+        path.addLine(to: CGPoint(x: 13.5, y: 10.5))
+        path.addLine(to: CGPoint(x: 13.5, y: expanded ? 8.5 : 3))
+        if expanded {
+            path.move(to: CGPoint(x: 1.5, y: 3))
+            path.addLine(to: CGPoint(x: 4, y: 8.5))
+            path.addLine(to: CGPoint(x: 15, y: 8.5))
+            path.addLine(to: CGPoint(x: 12.5, y: 3))
+        }
+        path.addLine(to: CGPoint(x: 1.5, y: 3))
+        return path
+    }
+    static func image(expanded: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.addPath(path(expanded: expanded))
+            context.setStrokeColor(NSColor.labelColor.cgColor)
+            context.setLineWidth(1.1); context.setLineJoin(.round); context.setLineCap(.round)
+            context.strokePath()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+    static func svgPath(expanded: Bool) -> String {
+        var commands: [String] = []
+        path(expanded: expanded).applyWithBlock { element in
+            let element = element.pointee
+            let point = element.points[0]
+            commands.append("\(element.type == .moveToPoint ? "M" : "L")\(point.x) \(16 - point.y)")
+        }
+        return commands.joined(separator: " ")
+    }
+}
+
 extension NSView {
     func dragPreview(size: NSSize? = nil, radius: CGFloat, background: NSColor? = nil) -> NSImage? {
         layoutSubtreeIfNeeded()

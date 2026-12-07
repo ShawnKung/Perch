@@ -220,6 +220,15 @@ struct AIConversationArchive: Codable {
     var newChatOwners: [UUID: UUID]?
     var newChatModel: AIModelSelection?
     var modelReasoningEfforts: [UUID: [String: String]]?
+    var directoryPreferences: [AIDirectoryPreference]?
+}
+
+struct AIDirectoryPreference: Codable, Equatable {
+    let providerID: UUID
+    let path: String?
+    var pinned = false
+    var hidden = false
+    var group: AIHistoryGroup { .directory(providerID, path) }
 }
 
 struct AIModelSelection: Codable {

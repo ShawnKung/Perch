@@ -85,6 +85,9 @@ enum ACPIntegrationCheck {
         ai.resumeQueue(owner)
         try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil && ai.queuedMessages[owner]?.isEmpty != false }
         try check(ai.sessions[owner]?.error == nil && ai.sessions[owner]?.agentBinding?.configuration.directory == workspace.path, ai.sessions[owner]?.error ?? "queued cwd")
+        let copiedID = ai.forkConversation(original.id)!
+        let copiedOwner = ai.resumeConversation(copiedID, tab: UUID())
+        try check(ai.provider(for: copiedOwner).agent?.directory == workspace.path, "ordinary fork retains bound cwd")
         let fresh = ai.newChatOwner(context: UUID(), previous: owner)
         try check(ai.provider(for: fresh).agent?.directory == third.path && ai.sessions[fresh]?.agentDirectory == nil, "fresh default")
         defaults.set(owner.uuidString, forKey: "fullChatOwner")

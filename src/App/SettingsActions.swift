@@ -235,6 +235,7 @@ extension SettingsPageBridge {
             }
         }
         return [
+            "folderIcons": ["closed": DirectoryIcon.svgPath(expanded: false), "open": DirectoryIcon.svgPath(expanded: true)],
             "sites": store.sites.map(site),
             "folders": store.bookmarkFolders.map {
                 ["id": $0.id.uuidString, "title": $0.title, "path": store.bookmarkFolderPath($0.id),

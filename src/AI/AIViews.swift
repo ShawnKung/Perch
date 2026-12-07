@@ -511,7 +511,11 @@ struct AIChatSidebar: View {
                           newChatInGroup: { showArchived = false; page.newChat(group: $0) },
                           rename: { ai.renameConversation($0, title: $1) },
                           pin: { ai.pinConversations($0, pinned: $1) },
-                          export: { page.exportMarkdown(conversation: $0) }, providers: ai.providers)
+                          export: { page.exportMarkdown(conversation: $0) }, providers: ai.providers,
+                          directoryPreferences: ai.directoryPreferences,
+                          pinDirectory: { ai.setDirectoryPreference($0, pinned: $1) },
+                          removeDirectory: { ai.setDirectoryPreference($0, hidden: true) },
+                          reorderDirectories: { ai.reorderDirectories($0) })
                 .id(showArchived)
             HStack {
                 Button(showArchived ? "返回历史对话" : "已归档对话") { showArchived.toggle() }

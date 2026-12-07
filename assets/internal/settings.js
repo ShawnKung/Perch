@@ -798,12 +798,15 @@
           setExpanded(open);
         });
         toggle.className='bookmark-disclosure';
-        toggle.append(icon('m7 4 6 6-6 6'));
-        node.querySelector('.bookmark-item-name svg').classList.add('folder-glyph');
+        const folder=node.querySelector('.bookmark-item-name svg');
+        folder.classList.add('folder-glyph');
+        folder.setAttribute('viewBox','0 0 16 16');
+        folder.setAttribute('stroke-width','1.1');
         function setExpanded(open){
           nested.toggleAttribute('data-expanded',open);nested.inert=!open;
           toggle.setAttribute('aria-expanded',String(open));
           toggle.setAttribute('aria-label',open?'折叠目录':'展开目录');
+          folder.querySelector('path').setAttribute('d',lib.folderIcons[open?'open':'closed']);
         }
         toggle.disabled=!children.length;
         setExpanded(Boolean(query)||expanded.has(key));

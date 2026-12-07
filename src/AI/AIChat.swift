@@ -17,6 +17,7 @@ final class AIController: ObservableObject {
     @Published private(set) var sessions: [UUID: AISession] = [:]
     private var readingPositions: [UUID: AIReadingPosition] = [:]
     @Published private(set) var conversations: [UUID: AISession] = [:]
+    @Published private(set) var directoryPreferences: [AIDirectoryPreference] = []
     @Published private(set) var storageError: String?
     @Published var drafts: [UUID: String] = [:] { didSet { scheduleConversationSave() } }
     @Published var draftQuotes: [UUID: AIQuote] = [:] { didSet { scheduleConversationSave() } }
@@ -149,6 +150,7 @@ final class AIController: ObservableObject {
                         }
                     }
                     conversations = archive.conversations
+                    directoryPreferences = archive.directoryPreferences ?? []
                     for id in Array(conversations.keys) { conversations[id]?.finishActivity(searchStatus: "搜索已中断") }
                     for (tab, id) in archive.tabs { sessions[tab] = conversations[id] }
                     for (owner, draft) in archive.drafts ?? [:] {
@@ -246,7 +248,8 @@ final class AIController: ObservableObject {
             })
             let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
                                                 drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
-                                                modelReasoningEfforts: modelReasoningEfforts)
+                                                modelReasoningEfforts: modelReasoningEfforts,
+                                                directoryPreferences: directoryPreferences)
             let data = try JSONEncoder().encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
@@ -261,6 +264,35 @@ final class AIController: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.saveConversations()
         }
+    }
+    func setDirectoryPreference(_ group: AIHistoryGroup, pinned: Bool? = nil, hidden: Bool? = nil) {
+        guard case .directory(let providerID, let directory) = group else { return }
+        let path = directory.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
+        let group = AIHistoryGroup.directory(providerID, path)
+        var preference = directoryPreferences.first { $0.group == group } ??
+            AIDirectoryPreference(providerID: providerID, path: path)
+        if let pinned { preference.pinned = pinned }
+        if let hidden { preference.hidden = hidden }
+        if let index = directoryPreferences.firstIndex(where: { $0.group == group }) {
+            guard directoryPreferences[index] != preference else { return }
+            directoryPreferences[index] = preference
+        } else {
+            guard pinned != nil || hidden == true else { return }
+            directoryPreferences.append(preference)
+        }
+        saveConversations()
+    }
+    func reorderDirectories(_ groups: [AIHistoryGroup]) {
+        guard let first = groups.first, case .directory(let providerID, _) = first,
+              Set(groups).count == groups.count,
+              groups.allSatisfy({ if case .directory(let id, _) = $0 { return id == providerID }; return false }) else { return }
+        let ordered = groups.compactMap { group -> AIDirectoryPreference? in
+            guard case .directory(let id, let path) = group else { return nil }
+            return directoryPreferences.first { $0.group == group } ?? AIDirectoryPreference(providerID: id, path: path)
+        }
+        directoryPreferences.removeAll { groups.contains($0.group) }
+        directoryPreferences.append(contentsOf: ordered)
+        saveConversations()
     }
     func readingPosition(for id: UUID) -> AIReadingPosition? {
         guard let session = sessions.values.first(where: { $0.id == id }) ?? conversations[id],
@@ -398,9 +430,13 @@ final class AIController: ObservableObject {
     func setAgentDirectory(_ directory: String, for owner: UUID) throws -> UUID {
         guard canChangeAgentDirectory(for: owner) else { return owner }
         var provider = provider(for: owner)
-        guard directory != provider.agent?.directory else { return owner }
+        if directory == provider.agent?.directory {
+            setDirectoryPreference(.directory(provider.id, directory), hidden: false)
+            return owner
+        }
         provider.agent?.directory = directory
         try provider.agent!.validate(checkExecutable: true)
+        setDirectoryPreference(.directory(provider.id, directory), hidden: false)
         var destination = owner
         if let original = sessions[owner], !original.messages.isEmpty {
             guard let id = forkConversation(original.id), var copy = conversations[id] else { return owner }
@@ -510,13 +546,21 @@ final class AIController: ObservableObject {
         if let group {
             let provider: AIConfiguration?
             switch group {
-            case .agent(let id): provider = providers.first { $0.id == id && $0.agent != nil }
+            case .agent(let id), .directory(let id, _): provider = providers.first { $0.id == id && $0.agent != nil }
             case .chat, .web: provider = providers.first { $0.agent == nil && $0.id == configuration.id } ?? providers.first { $0.agent == nil }
             case .pinned, .recent: provider = self.provider(for: previous)
             }
             guard let provider else { return previous }
             let target: AIHistoryGroup = group == .recent ?
                 (provider.agent == nil ? .chat : .agent(provider.id)) : group
+            let directory: String?
+            if case .directory(_, let path) = group {
+                guard let path else { return previous }
+                directory = path
+            } else { directory = provider.agent?.directory }
+            if provider.agent != nil {
+                setDirectoryPreference(.directory(provider.id, directory), hidden: false)
+            }
             let candidates = [newChatOwners[context], previous].compactMap { $0 } +
                 sessions.keys.sorted {
                     let left = sessions[$0]!, right = sessions[$1]!
@@ -526,7 +570,12 @@ final class AIController: ObservableObject {
             if let owner = candidates.first(where: {
                 guard let session = sessions[$0], session.messages.isEmpty,
                       session.requestID == nil, session.isArchived != true else { return false }
-                return AIHistoryGroup.group(for: session, archived: false, providers: providers) == target
+                let base: AIHistoryGroup
+                if case .directory(let id, _) = target { base = .agent(id) } else { base = target }
+                guard AIHistoryGroup.group(for: session, archived: false, providers: providers) == base else { return false }
+                return directory == nil || AIHistoryGroup.directory(for: session,
+                    provider: providers.first { $0.id == session.providerID }) ==
+                    directory.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
             }) {
                 newChatOwners[context] = owner
                 saveConversations()
@@ -536,9 +585,10 @@ final class AIController: ObservableObject {
             let selectedModel = newChatModel?.providerID == provider.id &&
                 provider.models.contains(newChatModel?.model ?? "") ? newChatModel?.model ?? provider.model : provider.model
             let model = provider.agent == nil ? selectedModel : ""
-            let session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
+            var session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
                 providerID: provider.id, model: model,
                 reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
+            if case .directory = group { session.agentDirectory = directory }
             sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
@@ -1136,6 +1186,7 @@ final class AIController: ObservableObject {
             copy.messages = Array(copy.messages.prefix(end))
         }
         copy.id = UUID(); copy.updated = Date(); copy.requestID = nil; copy.error = nil; copy.readingPosition = nil
+        copy.agentDirectory = copy.agentBinding?.configuration.directory ?? copy.agentDirectory
         copy.agentBinding = nil
         copy.finishActivity(searchStatus: "搜索已中断")
         copy.summaryTitle = String(copy.title.prefix(17)) + " 副本"; copy.titleAttempted = true; copy.isArchived = false; copy.isPinned = false

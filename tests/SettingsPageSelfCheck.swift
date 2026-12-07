@@ -174,6 +174,10 @@ enum SettingsPageSelfCheck {
         precondition(store.add(title: "Nested fixture", address: "https://nested-fixture.invalid/", folderID: folder.id))
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[inert]')?.textContent.includes('Nested fixture')")
         try await AIChatPageSelfCheck.check(web, """
+            document.querySelector('.folder-glyph path').getAttribute('d') === expected
+            """, "Collapsed bookmark folder did not use the shared outline icon",
+            arguments: ["expected": DirectoryIcon.svgPath(expanded: false)])
+        try await AIChatPageSelfCheck.check(web, """
             document.querySelector('#bookmark-scope').getBoundingClientRect().right <
                 document.querySelector('#bookmark-list').getBoundingClientRect().left
             """, "Bookmark categories must sit beside the list")
@@ -195,6 +199,13 @@ enum SettingsPageSelfCheck {
             """)
         try await fixture.click(".bookmark-disclosure", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[data-expanded]')?.textContent.includes('Nested fixture')")
+        try await AIChatPageSelfCheck.check(web, """
+            document.querySelector('.bookmark-disclosure').childElementCount === 0 &&
+            document.querySelector('.folder-glyph').getAttribute('viewBox') === '0 0 16 16' &&
+            document.querySelector('.folder-glyph path').getAttribute('d') === expected &&
+            getComputedStyle(document.querySelector('.folder-glyph')).fill === 'none'
+            """, "Expanded bookmark folder did not use the shared outline icon",
+            arguments: ["expected": DirectoryIcon.svgPath(expanded: true)])
         try await AIChatPageSelfCheck.waitFor(web, "matchMedia('(prefers-reduced-motion: reduce)').matches || document.body.dataset.sawFolderMotion==='true'")
         try await fixture.click(".bookmark-branch .bookmark-item-name", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
