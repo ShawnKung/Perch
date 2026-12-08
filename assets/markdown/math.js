@@ -131,7 +131,9 @@
   });
   const style = document.createElement('style');
   style.textContent = `
-.perch-math{white-space:normal;overflow-wrap:normal}
+/* WebKit may map both sides of a display formula to the same MathML caret.
+   Select the wrapper as one expression, matching the TeX clipboard format. */
+.perch-math{white-space:normal;overflow-wrap:normal;-webkit-user-select:all;user-select:all}
 .perch-math math{font-size:1.1em}
 .perch-math-display{display:block;overflow-x:auto;max-width:100%;margin:.7em 0;padding:2px 0}
 .perch-math-display math{min-width:max-content}
