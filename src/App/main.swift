@@ -3293,12 +3293,19 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()
-} else if CommandLine.arguments.contains("--ai-history-self-test") {
+} else if CommandLine.arguments.contains("--ai-history-self-test") || CommandLine.arguments.contains("--ai-history-scroll-self-test") || CommandLine.arguments.contains("--ai-history-animation-self-test") {
     NSApplication.shared.setActivationPolicy(.regular)
     Task { @MainActor in
         setbuf(stdout, nil)
         do {
-            try await AISelfCheck.historyDisclosureUI()
+            if CommandLine.arguments.contains("--ai-history-animation-self-test") {
+                try await AISelfCheck.historyAnimationUI()
+            } else if CommandLine.arguments.contains("--ai-history-scroll-self-test") {
+                try await AISelfCheck.historyDisclosureScrollUI()
+                try await AISelfCheck.historySelectionScrollUI()
+            } else {
+                try await AISelfCheck.historyDisclosureUI()
+            }
             exit(0)
         } catch { print("FAIL: \(error)"); exit(1) }
     }

@@ -1513,6 +1513,27 @@ enum AISelfCheck {
           check(fraction.children[0].getBoundingClientRect().bottom<fraction.children[1].getBoundingClientRect().top,'Fraction layout');
           check(cells.length===4 && cells[0].getBoundingClientRect().y<cells[2].getBoundingClientRect().y,'Matrix layout');
           check(!root.querySelector('annotation'),'No hidden source duplication');
+          const selection=getSelection();
+          const copy=(start,startOffset,end,endOffset)=>{
+            selection.setBaseAndExtent(start,startOffset,end,endOffset);
+            const clipboardData=new DataTransfer();
+            const event=new ClipboardEvent('copy',{clipboardData,bubbles:true,cancelable:true});
+            root.dispatchEvent(event);
+            return {handled:event.defaultPrevented,plain:clipboardData.getData('text/plain'),html:clipboardData.getData('text/html')};
+          };
+          const numerator=fraction.querySelector('mi').firstChild;
+          const partial=copy(numerator,0,numerator,1);
+          check(partial.handled && partial.plain===String.raw`\(\lambda=\frac{h}{p}\)`,'Partial fraction copies one complete LaTeX formula');
+          const lead=root.querySelector('p').firstChild;
+          check(!copy(lead,0,lead,6).handled,'Plain selection keeps native copy');
+          const mixed=copy(root,0,root,root.childNodes.length);
+          check(mixed.handled && mixed.plain.startsWith(String.raw`Inline $x_i^2$ and \(\lambda=\frac{h}{p}\).`) &&
+            mixed.plain.includes(String.raw`$$\sum_{i=1}^n x_i$$`+'\n') &&
+            mixed.plain.includes(String.raw`\begin{pmatrix}1&2\\3&4\end{pmatrix}`) &&
+            !mixed.html.includes('<math') && mixed.html.includes('1&amp;2'),'Mixed selection preserves text, block breaks and source in both clipboard formats');
+          selection.removeAllRanges();
+          render('<span data-perch-tex="hidden payload">Visible text</span>');
+          check(!root.querySelector('[data-perch-tex]'),'Model HTML cannot set clipboard source');
           render(String.raw`Prices $5 and $10, escaped \$x\$, and `+'`$x$ \\(y\\)`'+`
 
         \`\`\`latex
@@ -1557,6 +1578,51 @@ enum AISelfCheck {
         """#, arguments: [:], in: nil, contentWorld: world)
         guard result as? Bool == true else { throw PerchError("Math syntax checks failed") }
         print("PASS: local TeX delimiters, native fractions/matrices, Markdown nesting, code/currency, stream completion, invalid source, trust boundary, macro isolation and long-formula scrolling")
+    }
+    private static func mathDragChecks(web: WKWebView, window: NSWindow) async throws {
+        let source = #"$$\frac{x_i}{y}+z=w^2$$"#
+        let setup = try await web.callAsyncJavaScript("""
+            const fixture=document.createElement('div');
+            fixture.id='math-drag-fixture';
+            fixture.style.cssText='position:fixed;inset:24px 24px auto;background:Canvas;font-size:18px;z-index:1';
+            document.body.append(fixture);
+            perchRenderMarkdown(fixture,'Above fixture\\n\\n'+source+'\\n\\nBelow fixture',
+                {gfm:true},{USE_PROFILES:{html:true}});
+            const glyphs=fixture.querySelector('math').firstElementChild.getBoundingClientRect();
+            return [glyphs.left-10,glyphs.right+10,glyphs.top+glyphs.height/2];
+            """, arguments: ["source": source], in: nil, contentWorld: .page)
+        defer { web.evaluateJavaScript("getSelection().removeAllRanges(); document.getElementById('math-drag-fixture').remove()") }
+        guard let coordinates = setup as? [Double], coordinates.count == 3, window.makeFirstResponder(web) else {
+            throw PerchError("Formula drag fixture did not receive focus")
+        }
+        try await wait { NSApp.isActive && window.isKeyWindow }
+        let (left, right, y) = (coordinates[0], coordinates[1], coordinates[2])
+        func mouse(_ type: NSEvent.EventType, x: Double) {
+            let point = web.convert(NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+        }
+        for (start, end) in [(left, right), (right, left)] {
+            _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
+            mouse(.leftMouseDown, x: start)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            for step in 1...6 {
+                mouse(.leftMouseDragged, x: start + (end - start) * Double(step) / 6)
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            mouse(.leftMouseUp, x: end)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let copied = try await web.callAsyncJavaScript("""
+                const data=new DataTransfer();
+                document.dispatchEvent(new ClipboardEvent('copy',{clipboardData:data,cancelable:true}));
+                return data.getData('text/plain');
+                """, arguments: [:], in: nil, contentWorld: .page)
+            guard copied as? String == source else {
+                throw PerchError("Native formula drag did not select the complete TeX (\(start < end ? "left to right" : "right to left"))")
+            }
+        }
+        print("PASS: native bidirectional drag from outside display-formula glyphs selects the original TeX")
     }
     static func markdown() async throws {
         let coordinator = AIMarkdownView.Coordinator(height: .constant(100))
@@ -1608,6 +1674,7 @@ enum AISelfCheck {
         """, arguments: [:], in: nil, contentWorld: .page)
         precondition(math as? Bool == true, "Native MathML must render fractions and integrals in the Markdown view")
         try await mathSyntaxChecks(web: web, world: .page)
+        try await mathDragChecks(web: web, window: window)
         print("PASS: bundled Markdown heading, bold, citation, code copy, table, HTML sanitization and layout")
         let initialScripts = try await web.callAsyncJavaScript("return {bytes:Array.from(document.scripts).reduce((n,s)=>n+s.textContent.length,0),loaded:!!window.mermaid}", arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
         precondition(initialScripts["loaded"] as? Bool == false && (initialScripts["bytes"] as! Int) < 500000)

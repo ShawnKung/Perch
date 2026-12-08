@@ -460,9 +460,13 @@ struct AIHistoryList: NSViewRepresentable {
         private var animations: [Transition: TabWipeAnimation] = [:]
         var isAnimatingDisclosure: Bool { !animations.isEmpty }
         private var progress: [Transition: CGFloat] = [:]
+        private var wipeSpans: [Transition: CGFloat] = [:]
+        private var disclosureReveal: (transition: Transition, header: String, startY: CGFloat)?
         private var groupRanges: [AIHistoryGroup: Range<Int>] = [:]
         private var moreRanges: [AIHistoryGroup: Range<Int>] = [:]
         private var rowHeights: [CGFloat] = []
+        private var layoutRows: [AIHistoryEntry] = []
+        private var projectedHeights: [String: CGFloat] = [:]
         private var renderedConversations: [AISession] = []
         private(set) var draggingGroup: AIHistoryGroup?
         private var originalDirectoryOrder: [AIHistoryGroup] = []
@@ -474,7 +478,7 @@ struct AIHistoryList: NSViewRepresentable {
         func title(for group: AIHistoryGroup) -> String {
             if case .directory(let id, let path) = group {
                 guard let path else { return group.title }
-                let peers = rows.filter { $0.isHeader }.compactMap { entry -> String? in
+                let peers = (animations.isEmpty ? rows : layoutRows).filter { $0.isHeader }.compactMap { entry -> String? in
                     guard case .directory(let provider, let directory) = entry.origin, provider == id else { return nil }
                     return directory
                 }
@@ -536,6 +540,7 @@ struct AIHistoryList: NSViewRepresentable {
             let activeChanged = renderedActive != parent.active
             renderedRows = signature; renderedActive = parent.active; renderedFontSize = fontSize
             let selected = Set(table.selectedRowIndexes.compactMap { table.conversationIDs.indices.contains($0) ? table.conversationIDs[$0] : nil })
+            let activeAlreadySelected = parent.active.map { selected.contains($0) } ?? false
             let oldRows = rows
             let agentGroups = Set(renderedConversations.map {
                 AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers)
@@ -611,7 +616,8 @@ struct AIHistoryList: NSViewRepresentable {
                 let end = rows[(index + 1)...].firstIndex { $0.isHeader && $0.origin.depth <= entry.origin.depth } ?? rows.count
                 groupRanges[entry.origin] = (index + 1)..<end
             }
-            updateHeights()
+            layoutRows = rows
+            let changedHeights = updateHeights()
             table.conversationIDs = rows.map { $0.session?.id }
             table.rowIdentities = rows.map(\.identity)
             table.directoryRows = IndexSet(rows.indices.filter { rows[$0].isHeader && rows[$0].origin.depth == 1 })
@@ -620,13 +626,9 @@ struct AIHistoryList: NSViewRepresentable {
                     let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
                     cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: true)
                 }
-                let identities = Set(oldRows.map(\.identity))
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
-                    if rows.count > oldRows.count {
-                        let affected = IndexSet(rows.indices.filter { !identities.contains(rows[$0].identity) })
-                        table.insertRows(at: affected, withAnimation: [])
-                    }
+                    updateAnimatedRows(from: oldRows, changedHeights: changedHeights)
                 }
             } else if !previewDirectoryOrder.isEmpty, Set(oldRows.map(\.identity)) == Set(rows.map(\.identity)) {
                 var previous = oldRows.map(\.identity)
@@ -647,7 +649,7 @@ struct AIHistoryList: NSViewRepresentable {
             if fontChanged {
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
             }
-            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, !activeChanged, let topIdentity,
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, (!activeChanged || activeAlreadySelected), let topIdentity,
                let row = rows.firstIndex(where: { $0.identity == topIdentity }), let scroll = table.enclosingScrollView {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row).minY + offset))
                 scroll.reflectScrolledClipView(scroll.contentView)
@@ -655,7 +657,8 @@ struct AIHistoryList: NSViewRepresentable {
             let followActive = activeChanged || selected.isEmpty
             let ids = followActive ? Set(parent.active.map { [$0] } ?? []) : selected
             table.selectRowIndexes(IndexSet(rows.indices.filter { rows[$0].session.map { ids.contains($0.id) } == true }), byExtendingSelection: false)
-            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, followActive, let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
+            if previewDirectoryOrder.isEmpty, animatedOrigin == nil, followActive, !activeAlreadySelected,
+               let active = parent.active, let row = table.conversationIDs.firstIndex(of: active) {
                 table.scrollRowToVisible(row)
             }
         }
@@ -664,20 +667,73 @@ struct AIHistoryList: NSViewRepresentable {
             rows[row].session != nil || (rows[row].isHeader && rows[row].origin.depth == 1)
         }
         func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isHeader && rows[row].origin.depth == 0 }
-        private func updateHeights() {
-            rowHeights = rows.map(\.height)
-            func wipe(_ range: Range<Int>, _ value: CGFloat) {
-                var remaining = range.reduce(CGFloat(0)) { $0 + rowHeights[$1] } * value
+        private func updateHeights() -> IndexSet {
+            var heights = layoutRows.map(\.height)
+            func wipe(_ range: Range<Int>, _ value: CGFloat, _ transition: Transition) {
+                let height = range.reduce(CGFloat(0)) { $0 + heights[$1] }
+                let span = min(height, wipeSpans[transition] ?? height)
+                // Spend the animation on visible rows even when the full list is very long.
+                // Both endpoints retain the full geometry; no height is restored at completion.
+                var remaining = value == 1 ? height :
+                    (height > 0 ? height * span * value / (height * (1 - value) + span * value) : 0)
                 for row in range {
-                    let height = rowHeights[row]
-                    rowHeights[row] = max(0.001, min(height, remaining))
+                    let height = heights[row]
+                    heights[row] = max(0, min(height, remaining))
                     remaining -= height
                 }
             }
-            for (group, range) in moreRanges { wipe(range, progress[.more(group)] ?? 1) }
+            for (group, range) in moreRanges { wipe(range, progress[.more(group)] ?? 1, .more(group)) }
             for (group, range) in groupRanges.sorted(by: { $0.key.depth > $1.key.depth }) {
-                wipe(range, progress[.disclosure(group)] ?? (collapsed.contains(group) ? 0 : 1))
+                wipe(range, progress[.disclosure(group)] ?? (collapsed.contains(group) ? 0 : 1), .disclosure(group))
             }
+            // Zero-height rows defeat AppKit's viewport virtualization. Keep only the
+            // revealed projection in the table; layoutRows retains reversal state.
+            let visible = layoutRows.indices.filter { heights[$0] > 0.001 }
+            rows = visible.map { layoutRows[$0] }
+            rowHeights = visible.map { heights[$0] }
+            let changed = IndexSet(rows.indices.filter { projectedHeights[rows[$0].identity] != rowHeights[$0] })
+            projectedHeights = Dictionary(uniqueKeysWithValues: zip(rows.map(\.identity), rowHeights))
+            return changed
+        }
+        private func updateAnimatedRows(from previous: [AIHistoryEntry], changedHeights: IndexSet) {
+            guard let table else { return }
+            let oldIDs = Set(previous.map(\.identity)), newIDs = Set(rows.map(\.identity))
+            let removed = IndexSet(previous.indices.filter { !newIDs.contains(previous[$0].identity) })
+            let inserted = IndexSet(rows.indices.filter { !oldIDs.contains(rows[$0].identity) })
+            table.conversationIDs = rows.map { $0.session?.id }
+            table.rowIdentities = rows.map(\.identity)
+            table.directoryRows = IndexSet(rows.indices.filter { rows[$0].isHeader && rows[$0].origin.depth == 1 })
+            if !removed.isEmpty || !inserted.isEmpty {
+                table.beginUpdates()
+                if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
+                if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
+                table.endUpdates()
+            }
+            table.noteHeightOfRows(withIndexesChanged: changedHeights)
+            table.layoutSubtreeIfNeeded()
+        }
+        private func revealExpandedContent() {
+            guard let reveal = disclosureReveal, let table, let scroll = table.enclosingScrollView,
+                  let header = rows.firstIndex(where: { $0.identity == reveal.header }) else { return }
+            let end = rows[(header + 1)...].firstIndex {
+                $0.isHeader && $0.origin.depth <= rows[header].origin.depth
+            } ?? rows.count
+            let nextRow = header + 6
+            let showsMore = nextRow < end && rows[nextRow].more
+            var contentHeight = rowHeights[(header + 1)..<end].prefix(5).reduce(0, +)
+            if nextRow < end {
+                contentHeight += min(rowHeights[nextRow], rows[nextRow].height * (showsMore ? 1 : 0.5))
+            }
+            let viewport = scroll.contentView.bounds
+            let rect = table.rect(ofRow: header)
+            // Keep the load-more action fully visible; loaded lists reveal at most five and a half rows.
+            let visibleHeight = showsMore ? contentHeight : min(contentHeight, max(0, viewport.height - rect.height))
+            var target = viewport
+            target.origin.y = max(reveal.startY, rect.maxY + visibleHeight - viewport.height)
+            let origin = scroll.contentView.constrainBoundsRect(target).origin
+            guard abs(origin.y - viewport.minY) > 0.001 else { return }
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
         }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
             rowHeights[row]
@@ -910,29 +966,40 @@ struct AIHistoryList: NSViewRepresentable {
                     to = collapsed.contains(origin) ? 0 : 1
                 }
                 transitions.append((transition, from, to))
+                if case .disclosure = transition {
+                    disclosureReveal = to > from ? table?.enclosingScrollView.map {
+                        (transition, rows[row].identity, $0.contentView.bounds.minY)
+                    } : nil
+                }
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     animations.values.forEach { $0.stop() }
-                    animations.removeAll(); progress.removeAll()
+                    animations.removeAll(); progress.removeAll(); wipeSpans.removeAll()
                     renderedRows = []
                     refresh()
+                    table?.layoutSubtreeIfNeeded()
+                    revealExpandedContent()
+                    disclosureReveal = nil
                     return
                 }
                 for (transition, from, to) in transitions {
                     animations[transition]?.stop()
                     progress[transition] = from
                     let animation = TabWipeAnimation(from: from, to: to, duration: 0.22) { [weak self] value, finished in
-                        guard let self, let table = self.table else { return }
+                        guard let self, self.table != nil else { return }
                         self.progress[transition] = value
-                        self.updateHeights()
+                        let previous = self.rows
+                        let heights = self.updateHeights()
                         NSAnimationContext.runAnimationGroup { context in
                             context.duration = 0
-                            table.noteHeightOfRows(withIndexesChanged: IndexSet(self.rows.indices))
-                            table.layoutSubtreeIfNeeded()
+                            self.updateAnimatedRows(from: previous, changedHeights: heights)
+                            if self.disclosureReveal?.transition == transition { self.revealExpandedContent() }
                         }
                         if finished {
+                            if self.disclosureReveal?.transition == transition { self.disclosureReveal = nil }
                             self.animations.removeValue(forKey: transition)
                             if self.animations.isEmpty {
                                 self.progress.removeAll()
+                                self.wipeSpans.removeAll()
                                 self.renderedRows = []
                                 self.refresh()
                             }
@@ -941,6 +1008,23 @@ struct AIHistoryList: NSViewRepresentable {
                     animations[transition] = animation
                 }
                 refresh(animatedOrigin: origin)
+                if let table {
+                    for (transition, _, _) in transitions where wipeSpans[transition] == nil {
+                        let range: Range<Int>?
+                        switch transition {
+                        case .disclosure(let group): range = groupRanges[group]
+                        case .more(let group): range = moreRanges[group]
+                        }
+                        guard let range, !range.isEmpty else { continue }
+                        let viewport = table.enclosingScrollView?.contentView.bounds ?? table.visibleRect
+                        // Capture once, including the part above a floating header. Reversals use
+                        // the same mapping instead of changing geometry midway through a wipe.
+                        let preceding = layoutRows[range.lowerBound - 1].identity
+                        guard let row = rows.firstIndex(where: { $0.identity == preceding }) else { continue }
+                        wipeSpans[transition] = max(viewport.height,
+                            viewport.maxY - table.rect(ofRow: row).maxY, 1)
+                    }
+                }
                 for (transition, _, _) in transitions { animations[transition]?.start() }
             }
         }

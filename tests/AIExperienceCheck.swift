@@ -21,8 +21,10 @@ private struct AIHistoryManagementProbe: View {
 }
 
 extension AISelfCheck {
-    static func clickHistoryRow(_ index: Int, table: AIHistoryTable, waitForTransition: Bool = true) async throws {
+    static func clickHistoryRow(_ index: Int, table: AIHistoryTable, waitForTransition: Bool = true,
+                                scrollToVisible: Bool = true) async throws {
         guard let window = table.window else { throw PerchError("History fixture window missing") }
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         let coordinator = table.delegate as! AIHistoryList.Coordinator
         let identity = coordinator.rows[index].identity
         var row = index
@@ -35,13 +37,14 @@ extension AISelfCheck {
         } } catch {
             throw PerchError("History click not ready: row=\(row), key=\(window.isKeyWindow), animation=\(coordinator.isAnimatingDisclosure), actualHeight=\(table.rect(ofRow: row).height), expectedHeight=\(coordinator.rows[row].height)")
         }
-        table.scrollRowToVisible(row); table.layoutSubtreeIfNeeded()
+        if scrollToVisible { table.scrollRowToVisible(row) }
+        table.layoutSubtreeIfNeeded()
         let view = table.rowView(atRow: row, makeIfNecessary: true)!
         let rect = view.convert(view.bounds, to: table)
         let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
         guard let content = window.contentView, let parent = content.superview,
               let hit = content.hitTest(parent.convert(point, from: nil)),
-              (hit === table || hit.isDescendant(of: table)),
+              (hit === table || hit.isDescendant(of: table) || hit === view || hit.isDescendant(of: view)),
               table.row(at: table.convert(point, from: nil)) == row else {
             throw PerchError("History row missed its native event path: row=\(row), frame=\(rect), hitRow=\(table.row(at: table.convert(point, from: nil)))")
         }
@@ -144,16 +147,26 @@ extension AISelfCheck {
             throw PerchError("Load more changed another list, selection or the current conversation")
         }
         try await clickHistoryRow(header(personalGroup), table: table)
-        try await wait { ids(personalGroup).isEmpty }
+        try await wait { !coordinator.isAnimatingDisclosure && ids(personalGroup).isEmpty }
         try await clickHistoryRow(header(.agent(provider.id)), table: table)
-        try await wait { !coordinator.rows.contains { $0.origin == workGroup } }
+        try await wait { !coordinator.isAnimatingDisclosure && !coordinator.rows.contains { $0.origin == workGroup } }
         try await clickHistoryRow(header(.agent(provider.id)), table: table)
-        try await wait { coordinator.rows.contains { $0.origin == workGroup } }
+        while coordinator.isAnimatingDisclosure {
+            for (group, expected) in [(personalGroup, "personal/demo"), (workGroup, "work/demo")] {
+                if let index = coordinator.rows.firstIndex(where: { $0.isHeader && $0.origin == group }),
+                   let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? AIHistoryCell,
+                   cell.textField?.stringValue != expected {
+                    throw PerchError("Animated directory projection changed its disambiguated title")
+                }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await wait { !coordinator.isAnimatingDisclosure && coordinator.rows.contains { $0.origin == workGroup } }
         guard ids(personalGroup).isEmpty, ids(workGroup).count == 3 else {
             throw PerchError("Parent disclosure reset its directory state")
         }
         try await clickHistoryRow(header(personalGroup), table: table)
-        try await wait { ids(personalGroup).count == 7 }
+        try await wait { !coordinator.isAnimatingDisclosure && ids(personalGroup).count == 7 }
         guard !coordinator.rows.contains(where: { $0.origin == personalGroup && $0.more }) else {
             throw PerchError("Directory disclosure reset load-more state")
         }
@@ -162,7 +175,8 @@ extension AISelfCheck {
         try await Task.sleep(nanoseconds: 30_000_000)
         try await clickHistoryRow(header(personalGroup), table: table, waitForTransition: false)
         try await wait {
-            ids(personalGroup).count == 5 && coordinator.rows.contains { $0.origin == personalGroup && $0.more }
+            !coordinator.isAnimatingDisclosure && ids(personalGroup).count == 5 &&
+                coordinator.rows.contains { $0.origin == personalGroup && $0.more }
         }
         guard !coordinator.expandedLists.contains(personalGroup),
               coordinator.lastDisclosure[personalGroup]!.timeIntervalSinceNow > -2,
@@ -175,10 +189,10 @@ extension AISelfCheck {
             throw PerchError("Load more incorrectly refreshed the manual disclosure timestamp")
         }
         try await clickHistoryRow(header(personalGroup), table: table)
-        try await wait { ids(personalGroup).isEmpty }
+        try await wait { !coordinator.isAnimatingDisclosure && ids(personalGroup).isEmpty }
         coordinator.lastDisclosure[personalGroup] = Date(timeIntervalSinceNow: -601)
         try await clickHistoryRow(header(personalGroup), table: table)
-        try await wait { ids(personalGroup).count == 5 }
+        try await wait { !coordinator.isAnimatingDisclosure && ids(personalGroup).count == 5 }
         try await loadHistory(personalGroup, table: table)
         table.scrollRowToVisible(header(workGroup)); table.layoutSubtreeIfNeeded()
         let row = table.rowView(atRow: header(workGroup), makeIfNecessary: true) as! AIHistoryRow
@@ -424,7 +438,7 @@ extension AISelfCheck {
         let webRect = displayedRect(header(.web))
         SelfTests.click(table.convert(NSPoint(x: 80, y: webRect.midY), to: nil), in: window)
         try await wait {
-            coordinator.collapsed.contains(.web) &&
+            !coordinator.isAnimatingDisclosure && coordinator.collapsed.contains(.web) &&
                 !coordinator.rows.contains { $0.origin == .web && $0.session != nil }
         }
         guard opened == nil, !coordinator.rows.contains(where: { $0.origin == .web && $0.session != nil }),
@@ -446,9 +460,298 @@ extension AISelfCheck {
         print("PASS: history gradient preserves native wheel routing and disappears at the last row")
     }
 
+    static func historySelectionScrollUI() async throws {
+        var provider = AIConfiguration(provider: .custom)
+        provider.name = "Fixture Agent"
+        provider.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/project")
+        let sessions = (0..<18).map { index -> AISession in
+            var session = AISession()
+            session.summaryTitle = "Scroll fixture \(index)"
+            session.userActivity = Date(timeIntervalSince1970: Double(100 - index))
+            session.origin = index % 3 == 1 ? .web : .chat
+            if index % 3 == 2 { session.providerID = provider.id }
+            return session
+        }
+        var opened: UUID?
+        func list(_ active: UUID) -> AIHistoryList {
+            AIHistoryList(conversations: sessions, active: active, open: { opened = $0 },
+                          delete: { _ in }, fork: { _ in }, providers: [provider])
+        }
+        let host = NSHostingView(rootView: list(sessions[3].id))
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func find(_ view: NSView) -> AIHistoryTable? {
+            (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+        }
+        try await wait { window.isKeyWindow && (find(host)?.numberOfRows ?? 0) > 0 }
+        let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+        let scroll = table.enclosingScrollView!
+        table.scrollRowToVisible(table.numberOfRows - 1); table.layoutSubtreeIfNeeded()
+        for session in sessions.prefix(3) {
+            let row = coordinator.rows.firstIndex { $0.origin == .recent && $0.session?.id == session.id }!
+            guard table.visibleRect.contains(table.rect(ofRow: row)),
+                  !table.visibleRect.intersects(table.rect(ofRow: table.conversationIDs.firstIndex(of: session.id)!)) else {
+                throw PerchError("Recent scroll fixture does not separate the two occurrences")
+            }
+            let before = scroll.contentView.bounds.origin
+            opened = nil
+            let rect = table.rect(ofRow: row)
+            let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            guard hitCell(at: point, window: window)?.textField?.stringValue == session.title else {
+                throw PerchError("Recent conversation fixture missed its visible native cell")
+            }
+            SelfTests.click(point, in: window)
+            while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                NSApp.sendEvent(release)
+            }
+            try await wait { opened == session.id }
+            let afterClick = scroll.contentView.bounds.origin
+            host.rootView = list(session.id)
+            try await wait { coordinator.parent.active == session.id }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            guard abs(scroll.contentView.bounds.minY - before.y) < 0.5,
+                  table.selectedRowIndexes.contains(row) else {
+                throw PerchError("Recent conversation click moved the viewport: before=\(before), afterClick=\(afterClick), afterRefresh=\(scroll.contentView.bounds.origin), clickedRow=\(row), selection=\(table.selectedRowIndexes), sameTable=\(find(host) === table)")
+            }
+        }
+        host.rootView = list(sessions[4].id)
+        try await wait {
+            coordinator.parent.active == sessions[4].id &&
+                table.visibleRect.intersects(table.rect(ofRow: table.conversationIDs.firstIndex(of: sessions[4].id)!))
+        }
+        print("PASS: native recent Chat/web/Agent clicks preserve scroll; external activation reveals its conversation")
+    }
+
+    static func historyAnimationUI() async throws {
+        var provider = AIConfiguration(provider: .custom)
+        provider.name = "Animation Agent"
+        provider.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/project")
+        let directory = AIHistoryGroup.directory(provider.id, "/synthetic/project")
+        let cases: [(Int, AIHistoryGroup)] = [
+            (1, .web), (5, .web), (20, .web), (200, .web), (2000, .web),
+            (200, .recent), (200, directory), (200, .agent(provider.id))
+        ]
+        for (count, group) in cases {
+            let agent = group == directory || group == .agent(provider.id)
+            let members = agent ? directory : group
+            let sessions = (0..<count).map { index -> AISession in
+                var session = AISession()
+                session.origin = .web; session.summaryTitle = "Animation fixture \(index)"
+                session.userActivity = Date(timeIntervalSince1970: Double(count - index))
+                if agent { session.providerID = provider.id }
+                return session
+            }
+            let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: nil,
+                open: { _ in }, delete: { _ in }, fork: { _ in }, archived: group != .recent,
+                providers: agent ? [provider] : []))
+            let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host; window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            defer { window.orderOut(nil); window.contentView = nil }
+            func find(_ view: NSView) -> AIHistoryTable? {
+                (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+            }
+            try await wait { window.isKeyWindow && (find(host)?.numberOfRows ?? 0) > 0 }
+            let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+            if group == .recent {
+                let web = coordinator.rows.firstIndex { $0.isHeader && $0.origin == .web }!
+                try await clickHistoryRow(web, table: table)
+                try await wait { !coordinator.isAnimatingDisclosure }
+            }
+            try await loadHistory(members, table: table)
+            try await wait { !coordinator.isAnimatingDisclosure }
+            func memberRows() -> [Int] {
+                coordinator.rows.indices.filter { coordinator.rows[$0].origin == members && coordinator.rows[$0].session != nil }
+            }
+            guard memberRows().count == count else {
+                throw PerchError("Animation fixture did not load its complete list")
+            }
+            func header() -> Int { coordinator.rows.firstIndex { $0.isHeader && $0.origin == group }! }
+            for closing in [true, false, true, false] {
+                try await clickHistoryRow(header(), table: table)
+                var samples: [CGFloat] = [], intervals: [Double] = []
+                var contentFrames = 0
+                var last = ProcessInfo.processInfo.systemUptime
+                while coordinator.isAnimatingDisclosure {
+                    let visible = memberRows().prefix(5)
+                    let height = visible.reduce(CGFloat(0)) { $0 + table.rect(ofRow: $1).height }
+                    samples.append(height)
+                    if height > 0.1, height < CGFloat(min(5, count)) * (40 * PerchTheme.shared.chatScale + 2) - 0.1,
+                       let row = visible.first, table.rect(ofRow: row).height > 1,
+                       (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? AIHistoryCell)?
+                        .textField?.stringValue == coordinator.rows[row].session?.title {
+                        contentFrames += 1
+                    }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    intervals.append((now - last) * 1000); last = now
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                let full = CGFloat(min(5, count)) * (40 * PerchTheme.shared.chatScale + 2)
+                let intermediate = samples.filter { $0 > 0.1 && $0 < full - 0.1 }.count
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    guard intermediate >= 2, contentFrames >= 1 else {
+                        throw PerchError("Long history wipe jumped: count=\(count), group=\(group.rawValue), closing=\(closing), contentFrames=\(contentFrames), samples=\(samples)")
+                    }
+                }
+                guard memberRows().count == (closing ? 0 : count) else {
+                    throw PerchError("History wipe lost its final full-list state")
+                }
+                if !closing {
+                    for row in coordinator.rows.indices where coordinator.rows[row].session != nil &&
+                        table.visibleRect.intersects(table.rect(ofRow: row)) {
+                        guard (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? AIHistoryCell)?
+                            .textField?.stringValue == coordinator.rows[row].session?.title else {
+                            throw PerchError("Reopened history retained an empty clipped cell")
+                        }
+                    }
+                }
+                print("PASS: history wipe count=\(count), group=\(group.rawValue), closing=\(closing), visibleFrames=\(intermediate), contentFrames=\(contentFrames), maxSampleMs=\(intervals.max() ?? 0)")
+            }
+            try await clickHistoryRow(header(), table: table)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try await clickHistoryRow(header(), table: table, waitForTransition: false)
+            try await wait { !coordinator.isAnimatingDisclosure }
+            guard memberRows().count == count else {
+                throw PerchError("History wipe reversal lost expanded overflow")
+            }
+            if agent && group != directory {
+                let child = coordinator.rows.firstIndex { $0.isHeader && $0.origin == directory }!
+                try await clickHistoryRow(child, table: table)
+                try await wait { !coordinator.isAnimatingDisclosure }
+                for _ in 0..<2 {
+                    try await clickHistoryRow(header(), table: table)
+                    try await wait { !coordinator.isAnimatingDisclosure }
+                }
+                guard coordinator.collapsed.contains(directory), memberRows().isEmpty else {
+                    throw PerchError("Parent wipe reset its collapsed directory")
+                }
+            }
+        }
+        print("PASS: complete history animation matrix, visible text, full-list geometry, reversals and nested state")
+    }
+
+    static func historyDisclosureScrollUI() async throws {
+        for (count, group, height, loadAll) in [(5, AIHistoryGroup.recent, CGFloat(260), false),
+                                               (5, .recent, 600, false), (2000, .recent, 260, true),
+                                               (20, .recent, 600, true), (5, .web, 260, false),
+                                               (20, .recent, 320, false), (20, .recent, 260, false),
+                                               (20, .recent, 600, false)] {
+            var sessions = (0..<count).map { index -> AISession in
+                var session = AISession()
+                session.origin = group == .web ? .web : .chat
+                session.summaryTitle = "Disclosure scroll fixture \(index)"
+                session.userActivity = Date(timeIntervalSince1970: Double(count - index))
+                return session
+            }
+            if group == .web {
+                sessions += (0..<8).map { index in
+                    var session = AISession()
+                    session.summaryTitle = "Preceding fixture \(index)"
+                    return session
+                }
+            }
+            var opened: UUID?
+            let active = group == .web ? sessions.last!.id : sessions[0].id
+            let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: active,
+                open: { opened = $0 }, delete: { _ in }, fork: { _ in }, archived: group == .web))
+            let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: height),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            defer { window.orderOut(nil); window.contentView = nil }
+            func find(_ view: NSView) -> AIHistoryTable? {
+                (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+            }
+            try await wait { window.isKeyWindow && (find(host)?.numberOfRows ?? 0) > 0 }
+            let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
+            func header() -> Int { coordinator.rows.firstIndex { $0.isHeader && $0.origin == group }! }
+            if count > 5 {
+                if height == 600 { try await loadHistory(.chat, table: table) }
+                if loadAll { try await loadHistory(group, table: table) }
+            }
+            try await clickHistoryRow(header(), table: table)
+            try await wait { !coordinator.isAnimatingDisclosure }
+            let scroll = table.enclosingScrollView!
+            table.scrollRowToVisible(table.numberOfRows - 1); table.layoutSubtreeIfNeeded()
+            let start = scroll.contentView.bounds.minY
+            let selected = Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] })
+            try await clickHistoryRow(header(), table: table, scrollToVisible: false)
+            var offsets: [CGFloat] = []
+            while coordinator.isAnimatingDisclosure {
+                offsets.append(scroll.contentView.bounds.minY)
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let finish = scroll.contentView.bounds.minY
+            let members = coordinator.rows.indices.filter { coordinator.rows[$0].origin == group && coordinator.rows[$0].session != nil }
+            guard members.count == (loadAll ? count : min(5, count)), opened == nil,
+                  Set(table.selectedRowIndexes.compactMap({ table.conversationIDs[$0] })) == selected else {
+                throw PerchError("Disclosure scrolling changed conversations, selection or the full-list state")
+            }
+            if !loadAll && count > 5 {
+                guard let more = coordinator.rows.firstIndex(where: { $0.origin == group && $0.more }) else {
+                    throw PerchError("Default history list lost its load-more action")
+                }
+                let moreRect = table.rect(ofRow: more)
+                let limitedHeight = members.reduce(CGFloat(0)) { $0 + table.rect(ofRow: $1).height } + moreRect.height
+                let intermediate = offsets.filter { $0 > start + 0.1 && $0 < finish - 0.1 }.count
+                guard moreRect.minY >= scroll.contentView.bounds.minY - 1,
+                      abs(moreRect.maxY - scroll.contentView.bounds.maxY) < 1,
+                      finish - start <= limitedHeight + 1,
+                      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || intermediate >= 2 else {
+                    throw PerchError("Default history disclosure did not fully reveal load more at the bottom")
+                }
+                try await clickHistoryRow(more, table: table, scrollToVisible: false)
+                try await wait { !coordinator.isAnimatingDisclosure }
+                guard coordinator.rows.filter({ $0.origin == group && $0.session != nil }).count == count,
+                      opened == nil else {
+                    throw PerchError("Revealed load-more action did not load the full list through its native event path")
+                }
+            } else if height == 600 && count == 5 {
+                guard abs(finish - start) < 0.5 else { throw PerchError("Fully visible disclosure scrolled unnecessarily") }
+            } else {
+                let rect = table.rect(ofRow: header())
+                let last = table.rect(ofRow: members[min(4, count - 1)])
+                let fiveRows = members.prefix(5).reduce(CGFloat(0)) { $0 + table.rect(ofRow: $1).height }
+                let halfRow = count > 5 ? table.rect(ofRow: members[5]).height / 2 : 0
+                let intermediate = offsets.filter { $0 > start + 0.1 && $0 < finish - 0.1 }.count
+                guard finish > start + 40, finish - start <= fiveRows + halfRow + 1,
+                      offsets.allSatisfy({ $0 - start <= fiveRows + halfRow + 1 }),
+                      rect.minY >= scroll.contentView.bounds.minY - 1,
+                      last.maxY <= scroll.contentView.bounds.maxY + 1,
+                      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || intermediate >= 2 else {
+                    throw PerchError("Bottom disclosure did not reveal its first page continuously: count=\(count), start=\(start), finish=\(finish), intermediate=\(intermediate)")
+                }
+                if count > 5 {
+                    let exposedHalf = min(halfRow, max(0, scroll.contentView.bounds.height - rect.height - fiveRows))
+                    guard abs(scroll.contentView.bounds.maxY - last.maxY - exposedHalf) < 1 else {
+                        throw PerchError("Bottom disclosure did not reveal the next half row")
+                    }
+                }
+            }
+            print("PASS: disclosure scroll count=\(count), group=\(group.rawValue), viewport=\(height), loadAll=\(loadAll), offset=\(finish - start), list state and selection preserved")
+        }
+    }
+
     static func historyDisclosureUI() async throws {
-        try await historyDirectoryPaginationUI()
-        try await historyFloatingHeadersUI()
+        let checks: [@MainActor () async throws -> Void] = [
+            historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
+            historyFloatingHeadersUI, historyDirectoryPaginationUI
+        ]
+        var failures: [String] = []
+        for check in checks {
+            do { try await check() }
+            catch {
+                failures.append(String(describing: error))
+                print("FAIL: independent history check: \(error)")
+            }
+        }
+        if !failures.isEmpty { throw PerchError(failures.joined(separator: "; ")) }
+    }
+
+    static func historyCoreDisclosureUI() async throws {
         for webCount in [1, 3, 20] {
             let sessions = (0..<(8 + webCount)).map { index -> AISession in
                 var session = AISession(id: UUID())
@@ -499,10 +802,9 @@ extension AISelfCheck {
                       hit?.isDescendant(of: table) == true || hit?.isDescendant(of: headerView) == true else {
                     throw PerchError("History disclosure was blocked in the native window event path: title=\(title), hit=\(String(describing: hit)), header=\(headerView.frame), point=\(location)")
                 }
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location,
-                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+                SelfTests.click(location, in: window)
+                while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(release)
                 }
             }
             func animatedLayers(_ layer: CALayer?) -> [CALayer] {
@@ -570,7 +872,7 @@ extension AISelfCheck {
                 let beforePixels = checkPixels ? try capturePixels("expanded-before-collapse") : nil
                 let header = table.conversationIDs.firstIndex(of: sessions[8].id).map { $0 - 1 }
                 let contentTop = header.map { table.convert(NSPoint(x: 0, y: table.rect(ofRow: $0).maxY), to: nil).y } ?? 0
-                try pressHeader(fraction: closing ? 0.9 : 0.05)
+                try pressHeader(fraction: closing ? 0.82 : 0.05)
                 try await Task.sleep(nanoseconds: 20_000_000)
                 var refreshed = coordinator.parent.conversations
                 refreshed[8].summaryTitle = "动画期间刷新 \(cycle)"
@@ -627,7 +929,7 @@ extension AISelfCheck {
             let selectedIDs = Set(sessions.prefix(2).map(\.id))
             table.selectRowIndexes(IndexSet(originalIDs.indices.filter { originalIDs[$0].map { selectedIDs.contains($0) } == true }),
                                    byExtendingSelection: false)
-            try pressHeader(fraction: 0.9)
+            try pressHeader(fraction: 0.82)
             try await Task.sleep(nanoseconds: 20_000_000)
             var refreshed = coordinator.parent.conversations
             refreshed[0].summaryTitle = "反向切换期间刷新的 Chat 标题"
@@ -639,7 +941,9 @@ extension AISelfCheck {
             expectedIDs.insert(added.id, at: originalIDs.firstIndex(of: sessions[8].id)! - 1)
             refresh(refreshed)
             try pressHeader(fraction: 0.05)
-            guard table.conversationIDs == originalIDs else {
+            guard !table.conversationIDs.contains(added.id),
+                  table.numberOfRows == table.conversationIDs.count,
+                  Set(table.rowIdentities).count == table.rowIdentities.count else {
                 throw PerchError("History reversal mixed pending structural changes into the row animation")
             }
             try await Task.sleep(nanoseconds: 350_000_000)
@@ -658,8 +962,9 @@ extension AISelfCheck {
                 try await Task.sleep(nanoseconds: 130_000_000)
                 try pressHeader("Chat")
                 guard table.numberOfRows == table.conversationIDs.count,
-                      table.conversationIDs == expectedIDs else {
-                    throw PerchError("Overlapping history transitions removed rows before all animations finished")
+                      Set(table.rowIdentities).count == table.rowIdentities.count,
+                      Set(table.conversationIDs.compactMap { $0 }).isSubset(of: Set(expectedIDs.compactMap { $0 })) else {
+                    throw PerchError("Overlapping history projections lost table/model consistency")
                 }
                 try await Task.sleep(nanoseconds: 350_000_000)
                 let webIDs = Set(sessions.dropFirst(8).map(\.id))
@@ -705,7 +1010,7 @@ extension AISelfCheck {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
         }
-        try await wait { !coordinator.rows.contains { $0.origin == .directory(firstAgent.id, firstAgent.agent!.directory) && $0.session?.id == first.id } }
+        try await wait { !coordinator.isAnimatingDisclosure && !coordinator.rows.contains { $0.origin == .directory(firstAgent.id, firstAgent.agent!.directory) && $0.session?.id == first.id } }
         guard table.conversationIDs.contains(direct.id) && table.conversationIDs.contains(second.id) else {
             throw PerchError("Collapsing one Agent changed another history group")
         }
@@ -970,10 +1275,10 @@ extension AISelfCheck {
         precondition(ai.sessions[webOwner]?.origin == .web)
         let coordinator = table.delegate as! AIHistoryList.Coordinator
         table.choose(0, modifiers: [])
-        try await wait { !coordinator.rows.contains { $0.origin == .pinned && $0.session != nil } }
+        try await wait { !coordinator.isAnimatingDisclosure && !coordinator.rows.contains { $0.origin == .pinned && $0.session != nil } }
         precondition(table.conversationIDs.contains(id) && table.conversationIDs.contains(web))
         table.choose(0, modifiers: [])
-        try await wait { Set(coordinator.rows.filter { $0.origin == .pinned }.compactMap { $0.session?.id }) == [id, web] }
+        try await wait { !coordinator.isAnimatingDisclosure && Set(coordinator.rows.filter { $0.origin == .pinned }.compactMap { $0.session?.id }) == [id, web] }
         try action("取消置顶", id: web)
         try await wait { labels().firstIndex(of: "网页会话")! > labels().firstIndex(of: "网页对话")! }
         try action("取消置顶", id: id)
