@@ -1513,6 +1513,27 @@ enum AISelfCheck {
           check(fraction.children[0].getBoundingClientRect().bottom<fraction.children[1].getBoundingClientRect().top,'Fraction layout');
           check(cells.length===4 && cells[0].getBoundingClientRect().y<cells[2].getBoundingClientRect().y,'Matrix layout');
           check(!root.querySelector('annotation'),'No hidden source duplication');
+          const selection=getSelection();
+          const copy=(start,startOffset,end,endOffset)=>{
+            selection.setBaseAndExtent(start,startOffset,end,endOffset);
+            const clipboardData=new DataTransfer();
+            const event=new ClipboardEvent('copy',{clipboardData,bubbles:true,cancelable:true});
+            root.dispatchEvent(event);
+            return {handled:event.defaultPrevented,plain:clipboardData.getData('text/plain'),html:clipboardData.getData('text/html')};
+          };
+          const numerator=fraction.querySelector('mi').firstChild;
+          const partial=copy(numerator,0,numerator,1);
+          check(partial.handled && partial.plain===String.raw`\(\lambda=\frac{h}{p}\)`,'Partial fraction copies one complete LaTeX formula');
+          const lead=root.querySelector('p').firstChild;
+          check(!copy(lead,0,lead,6).handled,'Plain selection keeps native copy');
+          const mixed=copy(root,0,root,root.childNodes.length);
+          check(mixed.handled && mixed.plain.startsWith(String.raw`Inline $x_i^2$ and \(\lambda=\frac{h}{p}\).`) &&
+            mixed.plain.includes(String.raw`$$\sum_{i=1}^n x_i$$`+'\n') &&
+            mixed.plain.includes(String.raw`\begin{pmatrix}1&2\\3&4\end{pmatrix}`) &&
+            !mixed.html.includes('<math') && mixed.html.includes('1&amp;2'),'Mixed selection preserves text, block breaks and source in both clipboard formats');
+          selection.removeAllRanges();
+          render('<span data-perch-tex="hidden payload">Visible text</span>');
+          check(!root.querySelector('[data-perch-tex]'),'Model HTML cannot set clipboard source');
           render(String.raw`Prices $5 and $10, escaped \$x\$, and `+'`$x$ \\(y\\)`'+`
 
         \`\`\`latex

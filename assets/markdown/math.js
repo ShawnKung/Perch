@@ -65,7 +65,9 @@
     key = Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
     const html = marked.parse(text,options), captured = formulas;
     formulas = null;
-    root.innerHTML = DOMPurify.sanitize(html,sanitizeOptions);
+    root.innerHTML = DOMPurify.sanitize(html,{
+      ...sanitizeOptions, FORBID_ATTR:[...(sanitizeOptions?.FORBID_ATTR || []),'data-perch-tex']
+    });
     const slots = new Map(Array.from(root.querySelectorAll('[data-perch-math]'),el=>[el.dataset.perchMath,el]));
     // Macro definitions belong to this message render, never to another conversation.
     const macros = {};
@@ -82,9 +84,51 @@
         // Native MathML lays out the fraction/matrix; annotation is metadata, not answer text.
         element.querySelectorAll('annotation').forEach(node=>node.remove());
         element.className = token.display ? 'perch-math perch-math-display' : 'perch-math';
+        element.dataset.perchTex = token.raw;
       } catch (_) { /* Invalid or unfinished TeX remains the original, selectable source. */ }
     }
   };
+  document.addEventListener('copy',event => {
+    const selection = getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    const math = '[data-perch-tex]';
+    const element = node => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const first = element(range.startContainer)?.closest(math);
+    const last = element(range.endContainer)?.closest(math);
+    if (!first && !last &&
+        !Array.from(element(range.commonAncestorContainer)?.querySelectorAll(math) || [])
+          .some(formula => range.intersectsNode(formula))) return;
+    // A fraction or matrix is one TeX expression even when selection ends inside its layout.
+    if (first) range.setStartBefore(first);
+    if (last) range.setEndAfter(last);
+    const copy = document.createElement('div');
+    copy.append(range.cloneContents());
+    copy.querySelectorAll('[hidden],.code-tools,.table-tools,.diagram-toolbar,.diagram-source,#quote-selection')
+      .forEach(node => node.remove());
+    copy.querySelectorAll('details:not([open])')
+      .forEach(node => node.replaceWith(...node.querySelectorAll(':scope > summary')));
+    copy.innerHTML = DOMPurify.sanitize(copy.innerHTML,{
+      ALLOWED_TAGS:['a','b','blockquote','br','code','dd','div','dl','dt','em','h1','h2','h3','h4','h5','h6','hr',
+        'i','li','ol','p','pre','s','span','strong','sub','sup','table','tbody','td','th','thead','tr','u','ul'],
+      ALLOWED_ATTR:['class','href','colspan','rowspan','start','data-perch-tex'], ALLOW_DATA_ATTR:false
+    });
+    copy.querySelectorAll(math).forEach(formula => {
+      const source = document.createElement(formula.classList.contains('perch-math-display') ? 'div' : 'span');
+      source.style.whiteSpace = 'pre-wrap';
+      source.textContent = formula.dataset.perchTex;
+      formula.replaceWith(source);
+    });
+    copy.querySelectorAll('[class]').forEach(node => node.removeAttribute('class'));
+    // innerText keeps rendered paragraph, table and code breaks; detached nodes return textContent.
+    copy.style.cssText = 'position:fixed;left:-100000px;top:0;width:100vw';
+    document.body.append(copy);
+    try {
+      event.clipboardData.setData('text/plain',copy.innerText);
+      event.clipboardData.setData('text/html',copy.innerHTML);
+      event.preventDefault();
+    } finally { copy.remove(); }
+  });
   const style = document.createElement('style');
   style.textContent = `
 .perch-math{white-space:normal;overflow-wrap:normal}
