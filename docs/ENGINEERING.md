@@ -40,6 +40,7 @@
 - 导航入口复用 Browser.goBack/goForward，未提交导航及连续历史操作由 pendingHistoryItem 管理；旧导航失败不得覆盖新状态。
 - WebKit 的 `didFinish` 可能先于 `title` 更新，下载后继续导航也会出现此行为。Browser 观察原生 `title` 属性，在已完成的当前文档上同步标签与既有历史项标题，不新增历史、不用延时或页面脚本补偿。
 - 主框架交接给 `WKDownload` 后即结束该导航的生命周期，保留已提交页面；GitHub 发布资源等跨域下载会在交接后返回 `WebKitErrorDomain` 102，旧导航的迟到失败不能覆盖原页面。不全局屏蔽错误码；子框架下载不结束主页面导航。下载回归覆盖跨域跳转后主页、网页和内部记录页的地址、历史及无错误状态。
+- Option 链接预览与书签预览共用临时 Browser，并接入 Store 的下载管理器。预览内的附件进入同一下载记录，保留预览页面且不新增标签或浏览历史；下载任务由 Store 持有，不依赖预览窗口。
 - 近期下载弹层的行与分组菜单复用 `NativeHoverRegion`，以原生跟踪区和窗口内鼠标事件更新悬停，避免弹层内 SwiftUI `onHover` 漏事件；装饰跟踪视图不参与命中，监听按窗口生命周期清理。完整 HTML 下载页使用 DOM 悬停和键盘焦点显示操作。
 - 下载使用 `WKNavigationAction.shouldPerformDownload`、不可显示的 MIME 响应及 HTTP `Content-Disposition: attachment` 转交 `WKDownload`，保留 WebKit 会话、Cookie 与原始下载请求。仅检查 MIME 无法覆盖 HTML 等可显示的附件；附件 disposition 按分号前的 token 大小写无关匹配。下载转交后恢复当前主页或网页的地址、标题与导航状态，不追加浏览历史。Store 持有 `DownloadController`，任务不由标签视图管理；记录存于独立 `downloads` 本机配置，不归入浏览历史或导出备份。损坏记录保留原数据，重启后的未完成记录标为中断，不自动重新请求。文件在「下载」目录内的独立隐藏临时路径写入，成功时添加系统 quarantine 元数据并避让同名文件后移动到最终位置，失败清理临时文件。
 - 下载按钮紧邻更多菜单，圆环显示最新未完成任务；总大小未知时转圈，遵循减少动态效果。近期原生弹层与完整 HTML 列表共用 DownloadController 及文件操作，删除或清空仅影响记录，后台传输继续。文件不存在时禁用打开与 Finder 操作，列表显示期间刷新文件状态。`perch://downloads` 的 scheme handler 返回本地 HTML，直接显示在原 Browser 的 WKWebView 中；地址栏、后退与持久化恢复共用此路径。前端脚本和消息桥使用隔离 content world，Swift 校验对应 WebView、主框架与内部地址，只接受记录 ID；普通网页没有宿主桥权限，文件名与错误使用 textContent。内部地址校验不扩展外部 URL、书签和 AI 引用的信任范围。`make test-downloads` 使用隔离配置、临时文件与本机 HTTP 服务验证下载、导航及 HTML 按钮实际鼠标事件。

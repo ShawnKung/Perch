@@ -19,6 +19,7 @@ class Handler(BaseHTTPRequestHandler):
             data = b"""<title>Downloads fixture</title>
                 <a id="slow" href="/slow">slow</a>
                 <a id="fast" href="/redirect">fast</a>
+                <a id="public" href="/redirect-public">cross-origin attachment</a>
                 <a id="unknown" href="/unknown">unknown</a>"""
             self.send_response(200)
             self.send_header("Content-Type", "text/html")

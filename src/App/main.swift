@@ -1606,7 +1606,7 @@ final class Store: ObservableObject {
         guard let url = URLInput.parse(site.address, search: false) else { return nil }
         let browser = Browser(url: url, userAgent: settings.userAgent,
                               dataStore: defaults === UserDefaults.standard ? .default() : .nonPersistent(),
-                              previewDefaults: defaults)
+                              previewDefaults: defaults, downloads: downloads)
         browser.onNewTab = { [weak self, weak browser] url, background in
             if background { self?.newTab(address: url.absoluteString, select: false) }
             else { browser?.load(url) }

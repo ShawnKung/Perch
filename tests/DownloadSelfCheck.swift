@@ -180,6 +180,21 @@ enum DownloadSelfCheck {
             throw PerchError("Internal downloads tab did not persist: \(restored.tabs.map(\.address))")
         }
         print("PASS: typed downloads URL, existing-tab reuse, native title, persistence and back navigation")
+        let previewURL = baseURL + "/page"
+        let previewTabs = store.tabs.map(\.id)
+        guard let preview = store.bookmarkPreviewBrowser(for: Site(title: "Preview fixture", address: previewURL)) else {
+            throw PerchError("Could not create temporary download preview")
+        }
+        try await waitForStore { preview.webView.title == "Downloads fixture" && !preview.loading }
+        _ = try await preview.webView.evaluateJavaScript("document.getElementById('public').click(); true")
+        try await waitForStore { store.downloads.records.first?.state == .completed && !preview.loading }
+        guard store.downloads.records.count == 1, let destination = store.downloads.records.first?.destination,
+              try Data(contentsOf: destination) == Data("fast fixture".utf8),
+              preview.address == previewURL, preview.error == nil,
+              store.selected == id, store.tabs.map(\.id) == previewTabs, store.history.count == historyCount else {
+            throw PerchError("Preview download did not preserve the page, tabs and browsing history")
+        }
+        print("PASS: temporary preview downloads a redirected attachment into the shared history without opening a tab")
         try await ui(record: fast)
     }
 
