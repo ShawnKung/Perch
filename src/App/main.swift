@@ -574,11 +574,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        downloads?.receive(download)
+        downloads?.receive(download, in: webView)
         if navigationAction.targetFrame?.isMainFrame == true { restoreAfterDownload() }
     }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        downloads?.receive(download)
+        downloads?.receive(download, in: webView)
         if navigationResponse.isForMainFrame { restoreAfterDownload() }
     }
     private func restoreAfterDownload() {

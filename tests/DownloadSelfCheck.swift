@@ -78,7 +78,13 @@ enum DownloadSelfCheck {
         try await wait { downloads.progressRecord?.received ?? 0 > 0 }
         let slow = downloads.progressRecord!.id
         guard downloads.progressRecord?.fraction != nil else { throw PerchError("Known size has no progress: \(downloads.records.map(\.detail))") }
-        print("PASS: known download begins with determinate byte progress")
+        let firstSample = downloads.progressRecord!.received
+        let sampledAt = ProcessInfo.processInfo.systemUptime
+        try await wait { downloads.progressRecord?.received ?? 0 > firstSample }
+        guard ProcessInfo.processInfo.systemUptime - sampledAt >= 0.8 else {
+            throw PerchError("Download bytes were published more than once in the sampling interval")
+        }
+        print("PASS: known download publishes determinate byte progress at one-second intervals")
         _ = try await view.evaluateJavaScript("document.getElementById('fast').click(); true")
         try await wait { downloads.records.count == 2 && downloads.records[0].state == .completed }
         guard downloads.progressRecord?.id == slow else {
@@ -182,6 +188,7 @@ enum DownloadSelfCheck {
         print("PASS: typed downloads URL, existing-tab reuse, native title, persistence and back navigation")
         let previewURL = baseURL + "/page"
         let previewTabs = store.tabs.map(\.id)
+        let historyBeforePreview = store.history.map(\.id)
         guard let preview = store.bookmarkPreviewBrowser(for: Site(title: "Preview fixture", address: previewURL)) else {
             throw PerchError("Could not create temporary download preview")
         }
@@ -191,10 +198,42 @@ enum DownloadSelfCheck {
         guard store.downloads.records.count == 1, let destination = store.downloads.records.first?.destination,
               try Data(contentsOf: destination) == Data("fast fixture".utf8),
               preview.address == previewURL, preview.error == nil,
-              store.selected == id, store.tabs.map(\.id) == previewTabs, store.history.count == historyCount else {
+              store.selected == id, store.tabs.map(\.id) == previewTabs, store.history.map(\.id) == historyBeforePreview else {
             throw PerchError("Preview download did not preserve the page, tabs and browsing history")
         }
         print("PASS: temporary preview downloads a redirected attachment into the shared history without opening a tab")
+        func beginTransfer() async throws -> UUID {
+            let previous = store.downloads.records.first?.id
+            _ = try await preview.webView.evaluateJavaScript("document.getElementById('resumable').click(); true")
+            try await waitForStore {
+                store.downloads.records.first?.id != previous &&
+                    store.downloads.records.first?.state == .downloading &&
+                    (store.downloads.records.first?.received ?? 0) > 0
+            }
+            return store.downloads.records[0].id
+        }
+        let resumable = try await beginTransfer()
+        store.downloads.pause(resumable)
+        try await waitForStore { store.downloads.records.first?.state != .downloading }
+        guard store.downloads.records.first?.state == .paused else {
+            throw PerchError("Could not pause a resumable attachment: \(store.downloads.records[0].detail)")
+        }
+        store.downloads.resume(resumable)
+        try await waitForStore { store.downloads.records.first?.state == .completed }
+        let resumed = store.downloads.records[0]
+        let payload = Data((0..<2_097_152).map { UInt8(truncatingIfNeeded: $0) })
+        guard resumed.id == resumable, let file = resumed.destination, try Data(contentsOf: file) == payload else {
+            throw PerchError("Resumed attachment lost its record or partial file contents")
+        }
+        let cancelled = try await beginTransfer()
+        store.downloads.cancel(cancelled)
+        try await waitForStore { store.downloads.records.first?.state == .cancelled }
+        guard store.downloads.records.first?.id == cancelled,
+              store.downloads.records.first?.detail == "已取消下载",
+              !FileManager.default.fileExists(atPath: directory.appendingPathComponent(".perch-download-\(cancelled.uuidString)").path) else {
+            throw PerchError("Cancellation did not retain the record and discard its partial file")
+        }
+        print("PASS: WebKit pause and resume restore the original attachment, while cancellation keeps the record and deletes the partial file")
         try await ui(record: fast)
     }
 
