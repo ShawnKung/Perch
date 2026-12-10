@@ -46,7 +46,9 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
                 icon = icons[url.path] ?? ""
             }
             return ["id": record.id.uuidString, "name": record.filename, "detail": record.detail,
-                    "available": record.available, "icon": icon]
+                    "available": record.available, "icon": icon, "downloading": record.state == .downloading,
+                    "paused": record.state == .paused, "busy": downloads.transitioning.contains(record.id),
+                    "fraction": record.fraction.map { $0 as Any } ?? NSNull()]
         }
         InternalPage.update(["records": records, "error": downloads.storageError ?? ""], web: web)
     }
@@ -64,6 +66,9 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
             case "reveal": downloads.reveal(record)
             case "copy": downloads.copyLink(record)
             case "remove": downloads.remove(id)
+            case "pause": downloads.pause(id)
+            case "resume": downloads.resume(id)
+            case "cancel": downloads.cancel(id)
             default: break
             }
         }
@@ -71,7 +76,7 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
 }
 
 struct DownloadRecord: Identifiable, Codable {
-    enum State: String, Codable { case downloading, completed, failed }
+    enum State: String, Codable { case downloading, paused, completed, failed, cancelled }
     var id = UUID()
     var source: URL
     var filename: String
@@ -93,12 +98,25 @@ struct DownloadRecord: Identifiable, Codable {
     var detail: String {
         switch state {
         case .downloading:
-            let size = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
-            return total > 0 ? "\(size) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))" : "\(size) · 下载中"
+            let size = Self.wholeSize(received)
+            return total > 0 ? "\(size) / \(Self.wholeSize(total))" : "\(size) · 下载中"
         case .failed: return failure ?? "下载失败"
+        case .paused: return "已暂停 · \(Self.wholeSize(received))"
+        case .cancelled: return "已取消下载"
         case .completed:
-            return available ? "\(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) · \(date.formatted(date: .abbreviated, time: .shortened))" : "找不到文件"
+            return available ? "\(Self.wholeSize(received)) · \(date.formatted(date: .abbreviated, time: .shortened))" : "找不到文件"
         }
+    }
+
+    private static func wholeSize(_ bytes: Int64) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
+        var size = Double(max(0, bytes))
+        var unit = 0
+        while size.rounded() >= 1_000, unit < units.count - 1 {
+            size /= 1_000
+            unit += 1
+        }
+        return "\(Int64(size.rounded()).formatted()) \(units[unit])"
     }
 }
 
@@ -106,17 +124,27 @@ struct DownloadRecord: Identifiable, Codable {
 final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
     @Published private(set) var records: [DownloadRecord] = []
     @Published private(set) var storageError: String?
+    @Published private(set) var transitioning: Set<UUID> = []
     private let defaults: UserDefaults
     private let directory: URL
     private var protectedStorage = false
     private struct Task {
-        let download: WKDownload
+        var download: WKDownload
         let id: UUID
+        let dataStore: WKWebsiteDataStore
         var destination: URL?
         var temporary: URL?
     }
     private var active: [ObjectIdentifier: Task] = [:]
-    private var observations: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
+    private struct PausedTransfer {
+        let dataStore: WKWebsiteDataStore
+        let destination: URL
+        let temporary: URL
+        let data: Data
+    }
+    private var paused: [UUID: PausedTransfer] = [:]
+    private var progressTimer: Timer?
+    let started = PassthroughSubject<Date, Never>()
     var isDownloading: Bool { !active.isEmpty }
     var progressRecord: DownloadRecord? {
         records.first(where: { $0.state == .downloading })
@@ -133,7 +161,8 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
                       records.allSatisfy({ $0.destination == nil || $0.destination?.isFileURL == true }) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                for index in records.indices where records[index].state == .downloading {
+                for index in records.indices where [.downloading, .paused].contains(records[index].state) {
+                    try? FileManager.default.removeItem(at: temporaryFile(for: records[index].id))
                     records[index].state = .failed
                     records[index].failure = "下载已中断"
                 }
@@ -146,30 +175,110 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
         }
     }
 
-    func receive(_ download: WKDownload) {
+    deinit { progressTimer?.invalidate() }
+
+    func receive(_ download: WKDownload, in webView: WKWebView) {
         let record = DownloadRecord(source: download.originalRequest?.url ?? URL(string: "about:blank")!,
                                     filename: download.originalRequest?.url?.lastPathComponent ?? "下载文件")
         records.insert(record, at: 0)
-        let key = ObjectIdentifier(download)
-        active[key] = Task(download: download, id: record.id)
-        download.delegate = self
-        let progress = download.progress
-        observations[key] = [
-            progress.observe(\.completedUnitCount, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateProgress(key) }
-            },
-            progress.observe(\.totalUnitCount, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateProgress(key) }
-            }
-        ]
+        activate(Task(download: download, id: record.id, dataStore: webView.configuration.websiteDataStore))
+        started.send(Date())
         save()
     }
 
-    private func updateProgress(_ key: ObjectIdentifier) {
-        guard let task = active[key], let index = records.firstIndex(where: { $0.id == task.id }) else { return }
-        records[index].received = task.download.progress.completedUnitCount
-        let total = task.download.progress.totalUnitCount
-        if total > 0 { records[index].total = total }
+    private func activate(_ task: Task) {
+        active[ObjectIdentifier(task.download)] = task
+        task.download.delegate = self
+        if progressTimer == nil {
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.publishProgress() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            progressTimer = timer
+        }
+    }
+
+    private func deactivate(_ key: ObjectIdentifier) {
+        active[key] = nil
+        if active.isEmpty { progressTimer?.invalidate(); progressTimer = nil }
+    }
+
+    func pause(_ id: UUID) { stop(id, forPause: true) }
+    func cancel(_ id: UUID) {
+        guard !transitioning.contains(id) else { return }
+        if let transfer = paused.removeValue(forKey: id) {
+            try? FileManager.default.removeItem(at: transfer.temporary)
+            setStopped(id, state: .cancelled)
+        } else {
+            stop(id, forPause: false)
+        }
+    }
+
+    private func stop(_ id: UUID, forPause: Bool) {
+        guard !transitioning.contains(id), let (key, task) = active.first(where: { $0.value.id == id }) else { return }
+        transitioning.insert(id)
+        task.download.cancel { [weak self] data in
+            guard let self, let task = self.active[key] else { return }
+            self.deactivate(key)
+            self.transitioning.remove(id)
+            if forPause, self.records.contains(where: { $0.id == id }),
+               let data, let temporary = task.temporary, let destination = task.destination {
+                self.paused[id] = PausedTransfer(dataStore: task.dataStore, destination: destination,
+                                                 temporary: temporary, data: data)
+                self.setStopped(id, state: .paused, received: task.download.progress.completedUnitCount)
+            } else {
+                if let temporary = task.temporary { try? FileManager.default.removeItem(at: temporary) }
+                self.setStopped(id, state: forPause ? .failed : .cancelled,
+                                failure: forPause ? "此下载无法断点续传" : nil)
+            }
+        }
+    }
+
+    func resume(_ id: UUID) {
+        guard !transitioning.contains(id), let transfer = paused.removeValue(forKey: id) else { return }
+        transitioning.insert(id)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = transfer.dataStore
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        // WebKit resumes to the original partial path. A separate view keeps the original session
+        // without requiring the tab or preview that started the download to remain open.
+        web.resumeDownload(fromResumeData: transfer.data) { [weak self, web] download in
+            withExtendedLifetime(web) {
+                guard let self else { return }
+                self.activate(Task(download: download, id: id, dataStore: transfer.dataStore,
+                                   destination: transfer.destination, temporary: transfer.temporary))
+                self.transitioning.remove(id)
+                self.setStopped(id, state: .downloading)
+            }
+        }
+    }
+
+    private func setStopped(_ id: UUID, state: DownloadRecord.State, failure: String? = nil, received: Int64? = nil) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        if let received { records[index].received = max(records[index].received, received) }
+        records[index].state = state
+        records[index].failure = failure
+        save()
+    }
+
+    private func temporaryFile(for id: UUID) -> URL {
+        directory.appendingPathComponent(".perch-download-\(id.uuidString)")
+    }
+
+    private func publishProgress() {
+        let progress = Dictionary(uniqueKeysWithValues: active.values.map { ($0.id, $0.download.progress) })
+        var snapshot = records
+        var changed = false
+        for index in snapshot.indices {
+            guard let progress = progress[snapshot[index].id] else { continue }
+            let received = progress.completedUnitCount
+            let total = progress.totalUnitCount > 0 ? progress.totalUnitCount : snapshot[index].total
+            guard received != snapshot[index].received || total != snapshot[index].total else { continue }
+            snapshot[index].received = received
+            snapshot[index].total = total
+            changed = true
+        }
+        if changed { records = snapshot }
     }
 
     static func destination(filename: String, directory: URL, reserved: Set<URL>) -> URL {
@@ -191,11 +300,12 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         let key = ObjectIdentifier(download)
         guard let id = active[key]?.id else { completionHandler(nil); return }
+        if let temporary = active[key]?.temporary { completionHandler(temporary); return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let reserved = Set(active.values.compactMap(\.destination))
+            let reserved = Set(active.values.compactMap(\.destination) + paused.values.map(\.destination))
             let url = Self.destination(filename: suggestedFilename, directory: directory, reserved: reserved)
-            let temporary = directory.appendingPathComponent(".perch-download-\(id.uuidString)")
+            let temporary = temporaryFile(for: id)
             active[key]?.destination = url
             active[key]?.temporary = temporary
             if let index = records.firstIndex(where: { $0.id == id }) {
@@ -217,14 +327,14 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
     }
     private func finish(_ download: WKDownload, error: Error?) {
         let key = ObjectIdentifier(download)
-        updateProgress(key)
         guard let task = active[key] else { return }
         var failure = error
         if error == nil, let temporary = task.temporary, let destination = task.destination {
             do {
                 // A file created outside Perch during the transfer must never be overwritten.
                 let url = Self.destination(filename: destination.lastPathComponent, directory: directory,
-                                           reserved: Set(active.values.filter { $0.id != task.id }.compactMap(\.destination)))
+                                           reserved: Set(active.values.filter { $0.id != task.id }.compactMap(\.destination)
+                                               + paused.values.map(\.destination)))
                 try (temporary as NSURL).setResourceValue([
                     "LSQuarantineType": "LSQuarantineTypeWebDownload",
                     "LSQuarantineAgentName": "Perch",
@@ -238,6 +348,7 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
             } catch { failure = error }
         }
         if let index = records.firstIndex(where: { $0.id == task.id }) {
+            records[index].received = download.progress.completedUnitCount
             records[index].state = failure == nil ? .completed : .failed
             records[index].failure = failure?.localizedDescription
             if failure == nil, let url = records[index].destination {
@@ -247,12 +358,20 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
             }
         }
         if let temporary = task.temporary { try? FileManager.default.removeItem(at: temporary) }
-        observations[key] = nil; active[key] = nil
+        deactivate(key)
+        transitioning.remove(task.id)
         save()
     }
 
-    func remove(_ id: UUID) { records.removeAll { $0.id == id }; save() }
-    func clear() { records.removeAll(); save() }
+    func remove(_ id: UUID) {
+        if let transfer = paused.removeValue(forKey: id) { try? FileManager.default.removeItem(at: transfer.temporary) }
+        records.removeAll { $0.id == id }; save()
+    }
+    func clear() {
+        for transfer in paused.values { try? FileManager.default.removeItem(at: transfer.temporary) }
+        paused.removeAll()
+        records.removeAll(); save()
+    }
     private func save() {
         guard !protectedStorage else { return }
         do { defaults.set(try JSONEncoder().encode(records), forKey: "downloads") }
@@ -277,7 +396,12 @@ struct DownloadToolbarButton: View {
     @ObservedObject var downloads: DownloadController
     let openAll: () -> Void
     @State private var presented = false
+    @State private var pulse: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let pulseDuration = 0.45
+    private static let pulseCount = 2
     var body: some View {
+        Group {
         if !downloads.records.isEmpty {
             Button { presented.toggle() } label: {
                 ZStack {
@@ -288,6 +412,18 @@ struct DownloadToolbarButton: View {
                         Image(systemName: "tray.and.arrow.down").font(.system(size: 12, weight: .medium))
                     }
                 }.frame(width: 28, height: 28).contentShape(Rectangle())
+                    .overlay {
+                        if let pulse {
+                            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                                let cycles = max(0, context.date.timeIntervalSince(pulse) / Self.pulseDuration)
+                                let time = cycles < Double(Self.pulseCount) ? cycles - cycles.rounded(.down) : 1
+                                Circle().strokeBorder(Style.accent, lineWidth: 1.5)
+                                    .frame(width: 23, height: 23)
+                                    .scaleEffect(reduceMotion ? 1 : 1 + 0.22 * time)
+                                    .opacity(0.7 * (1 - time) * (1 - time))
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
             }.buttonStyle(.plain).help("下载").accessibilityLabel("近期下载任务")
                 .foregroundStyle(Style.muted).arrowCursor()
                 .accessibilityValue(downloads.progressRecord?.fraction.map { "\(Int($0 * 100))%" } ??
@@ -297,6 +433,14 @@ struct DownloadToolbarButton: View {
                         presented = false; openAll()
                     }.frame(width: 390).frame(maxHeight: 490)
                 }
+        }
+        }
+        .onReceive(downloads.started) { pulse = $0 }
+        .task(id: pulse) {
+            guard pulse != nil else { return }
+            do { try await Task.sleep(for: .seconds(Self.pulseDuration * Double(Self.pulseCount))) }
+            catch { return }
+            pulse = nil
         }
     }
 }
@@ -368,29 +512,33 @@ struct DownloadRow: View {
     @State private var hovered = false
     @FocusState private var focusedAction: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var canStop: Bool { record.state == .downloading || record.state == .paused }
     var body: some View {
-        HStack(spacing: 8) {
-            Button { downloads.open(record) } label: {
-                HStack(spacing: 12) {
-                    Group {
-                        if let url = record.destination, record.available {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
-                        } else { Image(systemName: "doc").foregroundStyle(Style.muted) }
-                    }.frame(width: 28, height: 32)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(record.filename).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        Text(record.detail).font(.system(size: 11)).foregroundStyle(Style.muted).lineLimit(1)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if record.state == .downloading {
+                    fileLabel.accessibilityElement(children: .combine).foregroundStyle(Style.ink)
+                } else {
+                    Button { downloads.open(record) } label: { fileLabel }
+                        .buttonStyle(.plain).disabled(!record.available).accessibilityLabel(record.filename)
+                        .foregroundStyle(record.available ? Style.ink : Style.muted)
+                }
+                HStack(spacing: 2) {
+                    action("link", label: "复制下载链接") { downloads.copyLink(record) }
+                    if canStop {
+                        let paused = record.state == .paused
+                        let busy = downloads.transitioning.contains(record.id)
+                        action(paused ? "play" : "pause", label: paused ? "继续下载" : "暂停下载", disabled: busy) {
+                            if paused { downloads.resume(record.id) } else { downloads.pause(record.id) }
+                        }
+                        action("xmark.circle", label: "取消下载", disabled: busy) { downloads.cancel(record.id) }
+                    } else {
+                        action("folder", label: "在文件夹中显示", disabled: !record.available) { downloads.reveal(record) }
+                        action("xmark", label: "删除下载记录") { downloads.remove(record.id) }
                     }
-                    Spacer(minLength: 0)
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!record.available)
-                .accessibilityLabel(record.filename)
-                .foregroundStyle(record.available || record.state == .downloading ? Style.ink : Style.muted)
-            HStack(spacing: 2) {
-                action("link", label: "复制下载链接") { downloads.copyLink(record) }
-                action("folder", label: "在文件夹中显示", disabled: !record.available) { downloads.reveal(record) }
-                action("xmark", label: "删除下载记录") { downloads.remove(record.id) }
-            }.opacity(hovered || focusedAction != nil ? 1 : 0).allowsHitTesting(hovered || focusedAction != nil)
+                }.opacity(hovered || focusedAction != nil ? 1 : 0).allowsHitTesting(hovered || focusedAction != nil)
+            }
+            if canStop { DownloadBar(fraction: record.fraction, paused: record.state == .paused) }
         }
         .padding(10).background(hovered ? Style.line.opacity(0.45) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
@@ -402,10 +550,52 @@ struct DownloadRow: View {
         .accessibilityAction(named: "在文件夹中显示") { downloads.reveal(record) }
         .accessibilityAction(named: "删除下载记录") { downloads.remove(record.id) }
     }
+    private var fileLabel: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let url = record.destination, record.available {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
+                } else { Image(systemName: "doc").foregroundStyle(Style.muted) }
+            }.frame(width: 28, height: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.filename).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Text(record.detail).font(.system(size: 11)).foregroundStyle(Style.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
     private func action(_ symbol: String, label: String, disabled: Bool = false, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Image(systemName: symbol).font(.system(size: 12)).frame(width: 24, height: 28).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(disabled).help(label).accessibilityLabel(label)
             .focused($focusedAction, equals: symbol)
+    }
+}
+
+private struct DownloadBar: View {
+    let fraction: Double?
+    let paused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            Capsule().fill(Style.line)
+            .overlay(alignment: .leading) {
+                if let fraction {
+                    Capsule().fill(paused ? Style.muted : Style.accent).frame(width: width * fraction)
+                } else if paused {
+                    Capsule().fill(Style.muted).frame(width: width / 3).offset(x: width / 3)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+                        let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                        Capsule().fill(Style.accent).frame(width: width / 3)
+                            .offset(x: reduceMotion ? width / 3 : width * (phase * 4 / 3 - 1 / 3))
+                    }
+                }
+            }
+            .clipShape(Capsule())
+        }.frame(height: 2)
+            .accessibilityLabel("下载进度")
+            .accessibilityValue(fraction.map { "\(Int($0 * 100))%" } ?? (paused ? "已暂停" : "下载中"))
     }
 }

@@ -13,15 +13,23 @@ h1{font-size:22px;font-weight:600;margin:0}
 #clear{color:var(--muted);padding:8px}
 #error{color:var(--muted);margin:0 0 16px}
 #empty{text-align:center;color:var(--muted);padding:40px}
-.row{display:flex;align-items:center;gap:8px;padding:10px;border-radius:8px;margin-bottom:8px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:10px;border-radius:8px;margin-bottom:8px}
 .row:hover,.row:focus-within{background:var(--perch-hover)}
-.file{display:flex;align-items:center;text-align:left;gap:12px;flex:1;min-width:0;padding:0}
+.file{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:0}
+.downloading .file:disabled{color:var(--ink);opacity:1}
 .icon{width:28px;height:32px;object-fit:contain;flex:none}
 .fallback{width:28px;height:32px;display:grid;place-items:center;color:var(--muted)}
 .fallback svg{width:24px;height:28px}
 .info{display:flex;flex-direction:column;gap:4px;min-width:0}
 .name,.detail{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .name{font-weight:500}.detail{font-size:11px;color:var(--muted)}
+.progress{grid-column:1/-1;height:2px;border-radius:1px;overflow:hidden;background:var(--perch-line);pointer-events:none}
+.progress-fill{display:block;height:100%;border-radius:inherit;background:var(--perch-accent)}
+.paused .progress-fill{background:var(--muted)}
+.paused .progress:not([aria-valuenow]) .progress-fill{transform:translateX(100%)}
+.progress.indeterminate .progress-fill{width:33.333%;animation:download-slide 1s linear infinite}
+@keyframes download-slide{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+@media (prefers-reduced-motion:reduce){.progress.indeterminate .progress-fill{animation:none;transform:translateX(100%)}}
 .actions{display:flex;gap:2px;opacity:0;pointer-events:none;transition:opacity .16s}
 .row:hover .actions,.row:focus-within .actions{opacity:1;pointer-events:auto}
 .actions button{width:24px;height:28px;padding:4px;display:grid;place-items:center}

@@ -574,11 +574,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        downloads?.receive(download)
+        downloads?.receive(download, in: webView)
         if navigationAction.targetFrame?.isMainFrame == true { restoreAfterDownload() }
     }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        downloads?.receive(download)
+        downloads?.receive(download, in: webView)
         if navigationResponse.isForMainFrame { restoreAfterDownload() }
     }
     private func restoreAfterDownload() {
@@ -1606,7 +1606,7 @@ final class Store: ObservableObject {
         guard let url = URLInput.parse(site.address, search: false) else { return nil }
         let browser = Browser(url: url, userAgent: settings.userAgent,
                               dataStore: defaults === UserDefaults.standard ? .default() : .nonPersistent(),
-                              previewDefaults: defaults)
+                              previewDefaults: defaults, downloads: downloads)
         browser.onNewTab = { [weak self, weak browser] url, background in
             if background { self?.newTab(address: url.absoluteString, select: false) }
             else { browser?.load(url) }
