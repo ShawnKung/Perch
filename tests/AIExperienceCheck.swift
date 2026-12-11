@@ -998,7 +998,8 @@ extension AISelfCheck {
 
     static func historySectionDragUI() async throws {
         var firstAgent = AIConfiguration(provider: .custom)
-        firstAgent.name = "Fixture Agent A"; firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default")
+        firstAgent.name = "Fixture Agent A"
+        firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default", enabled: true)
         var secondAgent = firstAgent; secondAgent.id = UUID(); secondAgent.name = "Fixture Agent B"
         var direct = AISession(), first = AISession(), second = AISession()
         direct.summaryTitle = "Direct fixture"
