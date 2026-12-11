@@ -1001,6 +1001,7 @@ extension AISelfCheck {
         firstAgent.name = "Fixture Agent A"
         firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default", enabled: true)
         var secondAgent = firstAgent; secondAgent.id = UUID(); secondAgent.name = "Fixture Agent B"
+        secondAgent.agent?.enabled = false
         var direct = AISession(), first = AISession(), second = AISession()
         direct.summaryTitle = "Direct fixture"
         first.providerID = firstAgent.id; first.origin = .web; first.summaryTitle = "Agent A fixture"
