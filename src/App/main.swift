@@ -1941,6 +1941,170 @@ extension View {
     }
 }
 
+struct PerchDropdown<Trigger: View, Rows: View>: View {
+    @ViewBuilder let trigger: () -> Trigger
+    @ViewBuilder let rows: (@escaping () -> Void) -> Rows
+
+    var body: some View {
+        PerchPopupButton(maxHeight: 290, trigger: trigger) { dismiss in
+            VStack(alignment: .leading, spacing: 2) { rows(dismiss) }
+                .frame(minWidth: 150, maxWidth: 290).fixedSize(horizontal: true, vertical: true)
+                .padding(5)
+        }
+    }
+}
+
+struct PerchPopupButton<Trigger: View, Content: View>: View {
+    @StateObject private var dropdown = PerchDropdownWindow()
+    var maxHeight: CGFloat? = nil
+    @ViewBuilder let trigger: () -> Trigger
+    @ViewBuilder let content: (@escaping () -> Void) -> Content
+
+    var body: some View {
+        Button {
+            if dropdown.presented { dropdown.dismiss(); return }
+            dropdown.show(content { [weak controller = dropdown] in controller?.dismiss() }, maxHeight: maxHeight)
+        } label: {
+            trigger().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(dropdown.presented ? "已展开" : "已收起")
+        .background(PerchDropdownAnchor(dropdown: dropdown))
+    }
+}
+
+private struct PerchDropdownAnchor: NSViewRepresentable {
+    let dropdown: PerchDropdownWindow
+    final class Anchor: NSView {
+        weak var dropdown: PerchDropdownWindow?
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { dropdown?.dismiss(immediate: true, restoreFocus: false) }
+            super.viewWillMove(toWindow: newWindow)
+        }
+    }
+    func makeNSView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.dropdown = dropdown; dropdown.anchor = view
+        return view
+    }
+    func updateNSView(_ nsView: Anchor, context: Context) {}
+}
+
+@MainActor
+final class PerchDropdownWindow: ObservableObject {
+    final class Panel: NSPanel {
+        var acceptingInput = true
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { false }
+    }
+    @Published private(set) var presented = false
+    weak var anchor: NSView?
+    private var panel: Panel?
+    private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
+
+    func show(_ rows: some View, maxHeight: CGFloat?) {
+        guard let anchor, let parent = anchor.window, let screen = parent.screen else { return }
+        if panel != nil { dismiss(immediate: true, restoreFocus: false) }
+        let natural = NSHostingView(rootView: rows).fittingSize
+        let size = NSSize(width: natural.width, height: min(natural.height, maxHeight ?? natural.height))
+        let layout = Group {
+            if natural.height > size.height { ScrollView { rows } }
+            else { rows }
+        }
+        .frame(width: size.width, height: size.height)
+        .foregroundStyle(Style.ink)
+        .background(Style.paper)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Style.line).allowsHitTesting(false))
+        let content = NSHostingView(rootView: layout)
+        content.sizingOptions = []
+        let rect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let bounds = screen.visibleFrame
+        let below = rect.minY - size.height - 5
+        let frame = NSRect(x: rect.maxX - size.width, y: below >= bounds.minY ? below : rect.maxY + 5,
+                           width: size.width, height: size.height)
+        let panel = Panel(contentRect: ScreenPlacement.fit(frame, from: bounds, to: bounds),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear
+        panel.hasShadow = true; panel.animationBehavior = .none
+        panel.contentView = content
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = reduce ? 1 : 0
+        self.panel = panel; presented = true
+        parent.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+        if !reduce {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                panel.animator().alphaValue = 1
+            }
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak panel] event in
+            if event.type == .keyDown {
+                if event.window === panel, event.keyCode == 53 { self?.dismiss(); return nil }
+            } else if event.window !== panel {
+                let inParent = event.window === panel?.parent
+                self?.dismiss(restoreFocus: inParent)
+                // A second click on the trigger closes this menu; don't pass it back and reopen.
+                if inParent, event.type == .leftMouseDown, let anchor = self?.anchor,
+                   anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) { return nil }
+            }
+            return event
+        }
+        let observed: [(Notification.Name, Any)] = [
+            (NSWindow.willCloseNotification, parent), (NSApplication.didResignActiveNotification, NSApplication.shared)
+        ]
+        for (name, object) in observed {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismiss(immediate: true, restoreFocus: false) }
+            })
+        }
+    }
+
+    func dismiss(immediate: Bool = false, restoreFocus: Bool = true) {
+        guard let panel, presented || immediate else { return }
+        presented = false
+        panel.acceptingInput = false
+        panel.ignoresMouseEvents = true
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        if restoreFocus, panel.isKeyWindow { panel.parent?.makeKey() }
+        let remove: @MainActor @Sendable () -> Void = { [weak self] in
+            if let self, self.panel !== panel { return }
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            self?.panel = nil
+        }
+        if immediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { remove(); return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.14
+            panel.animator().alphaValue = 0
+        }, completionHandler: { MainActor.assumeIsolated { remove() } })
+    }
+}
+
+struct PerchDropdownRow<Title: View>: View {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+    let action: () -> Void
+    @ViewBuilder let title: () -> Title
+
+    var body: some View {
+        Button(action: action) {
+            title().font(.system(size: 12))
+                .lineLimit(1).padding(.horizontal, 8).frame(minHeight: 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(hovered && enabled ? Style.hover : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.5)
+        .onHover { hovered = $0 }
+    }
+}
+
 struct GlyphButton: View {
     @ObservedObject private var theme = PerchTheme.shared
     let symbol: String
@@ -2276,7 +2440,6 @@ struct WindowTools: View {
     private let canClearCookies: Bool
     private static let menuIconSize = NSSize(width: 18, height: 18)
     private static let emptyMenuIcon = NSImage(size: menuIconSize, flipped: false) { _ in true }
-    // Native Menu extracts the image and ignores SwiftUI rotationEffect.
     private static let moreIcon: NSImage = {
         let symbol = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))!
@@ -2319,7 +2482,7 @@ struct WindowTools: View {
         canClearCookies = scheme == "http" || scheme == "https"
     }
     private func menuButton(_ title: String, icon: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        PerchDropdownRow(action: action) {
             Label {
                 Text(title)
             } icon: {
@@ -2340,26 +2503,25 @@ struct WindowTools: View {
                 store.pinned.toggle(); store.changeWindow?()
             }
             DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() }
-            Menu {
-                menuButton("回到首页", icon: "house", action: store.goHome)
-                menuButton("书签管理", icon: "bookmark") { store.openBookmarks() }
-                menuButton("历史记录", icon: "clock.arrow.circlepath") { store.openHistory() }
-                menuButton("下载记录", icon: "tray.and.arrow.down") { store.openDownloads() }
-                menuButton("密码管理", icon: "key") { store.openSettings(.passwords) }
+            PerchDropdown(trigger: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }) { dismiss in
+                menuButton("回到首页", icon: "house") { dismiss(); store.goHome() }
+                menuButton("书签管理", icon: "bookmark") { dismiss(); store.openBookmarks() }
+                menuButton("历史记录", icon: "clock.arrow.circlepath") { dismiss(); store.openHistory() }
+                menuButton("下载记录", icon: "tray.and.arrow.down") { dismiss(); store.openDownloads() }
+                menuButton("密码管理", icon: "key") { dismiss(); store.openSettings(.passwords) }
                 Divider()
                 menuButton("清除当前网站的 Cookie…") {
+                    dismiss()
                     guard let browser = store.browser, let url = browser.webView.url,
                           ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
                     cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
                     confirmingCookies = true
                 }.disabled(!canClearCookies)
                 Divider()
-                menuButton("设置", icon: "gearshape") { store.openSettings() }
-                menuButton("Perch \(UpdateCheck.currentVersion)") { store.openSettings(.about) }
-                menuButton("退出 Perch") { NSApp.terminate(nil) }.keyboardShortcut("q")
-            } label: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("更多").accessibilityLabel("更多")
+                menuButton("设置", icon: "gearshape") { dismiss(); store.openSettings() }
+                menuButton("Perch \(UpdateCheck.currentVersion)") { dismiss(); store.openSettings(.about) }
+                menuButton("退出 Perch") { dismiss(); NSApp.terminate(nil) }
+            }.fixedSize().help("更多").accessibilityLabel("更多")
         }
         .alert("清除当前网站的 Cookie？", isPresented: $confirmingCookies) {
             Button("取消", role: .cancel) { cookieTarget = nil }

@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
-import CoreText
 
 private final class AIChatScheme: NSObject, WKURLSchemeHandler {
     static let url = URL(string: "perch-chat://conversation/")!
@@ -67,9 +66,6 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     var revealLocalFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var presentLocalFileMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
         menu.popUp(positioning: nil, at: point, in: web)
-    }
-    var presentSearchMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
-        menu.popUp(positioning: menu.items.first(where: { $0.state == .on }), at: point, in: web)
     }
     var presentDirectoryPanel: (NSOpenPanel, NSWindow?, @escaping (URL?) -> Void) -> Void = { panel, window, completion in
         let respond: (NSApplication.ModalResponse) -> Void = { completion($0 == .OK ? panel.url : nil) }
@@ -248,6 +244,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["revealWidth"] = store.settings.aiRevealWidth
         state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
             "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
+        state["chatAgents"] = ai.providers.filter { $0.agent?.enabled == true }.map {
+            ["id": $0.id.uuidString, "name": $0.name]
+        }
         state["providerID"] = provider.id.uuidString
         state["model"] = ai.model(for: owner)
         state["searchEnabled"] = ai.searchEnabled(for: owner)
@@ -502,17 +501,16 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
         case "model":
             if let id, let model = body["model"] as? String { ai.selectModel(model, provider: id, tab: owner) }
+        case "chatExecutor":
+            if body["mode"] as? String == "chat" { ai.selectNewChatExecutor(nil, tab: owner) }
+            else if let id { ai.selectNewChatExecutor(id, tab: owner) }
         case "reasoning":
             if let effort = body["value"] as? String { ai.selectReasoningEffort(effort, tab: owner) }
         case "modelCapabilities": ai.refreshModelCapabilities(tab: owner)
         case "searchEnabled": ai.setSearchEnabled(!ai.searchEnabled(for: owner), tab: owner)
         case "searchSource":
-            if let raw = body["source"] as? String, let source = AISearchChoice(rawValue: raw) { ai.setSearchSource(source, tab: owner) }
-        case "searchMenu":
-            guard ai.provider(for: owner).agent == nil, web.window != nil,
-                  let x = body["x"] as? Double, let y = body["y"] as? Double,
-                  x.isFinite, y.isFinite, x >= 0, y >= 0, x <= web.bounds.width, y <= web.bounds.height else { return }
-            presentSearchMenu(searchMenu(), NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), web)
+            if ai.provider(for: owner).agent == nil, let raw = body["source"] as? String,
+               let source = AISearchChoice(rawValue: raw) { ai.setSearchSource(source, tab: owner) }
         case "settings": ai.select(ai.provider(for: owner).id); store.openSettings(.ai)
         case "open":
             if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
@@ -552,55 +550,6 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
         @objc func activate(_ sender: Any?) { run() }
-    }
-    func searchMenu() -> NSMenu {
-        let menu = NSMenu(); menu.autoenablesItems = false
-        let font = NSFont.menuFont(ofSize: 12)
-        menu.font = font
-        let owner = self.owner, conversation = session.id
-        let value = ai.provider(for: owner).resolved(for: ai.model(for: owner), searching: true)
-        let native = value.nativeSearch.definition(protocol: value.apiProtocol) != nil
-        let choices: [(AISearchChoice, String, Bool)] = [
-            (.automatic, "自动", true),
-            (.native, native ? "模型原生搜索" : "模型原生搜索（未启用）", native),
-            (.deepSeek, ai.searchConfiguration.map { "独立搜索 · \($0.name)" } ?? "独立搜索（未配置）", ai.searchHasKey)
-        ]
-        let detail = ai.automaticSearchTitle(for: owner)
-        let detailFont = NSFont.menuFont(ofSize: font.pointSize - 1)
-        let titleWidth = choices.map { ($0.1 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let automaticWidth = ("自动" as NSString).size(withAttributes: [.font: font]).width
-        let detailWidth = (detail as NSString).size(withAttributes: [.font: detailFont]).width
-        // AppKit keeps the standard menu row baseline when attributed titles use smaller fonts.
-        let rowFont = NSFont.menuFont(ofSize: 0)
-        let rowCenter = (rowFont.ascender + rowFont.descender) / 2
-        func baseline(for text: String, font: NSFont) -> CGFloat {
-            let bounds = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(
-                NSAttributedString(string: text, attributes: [.font: font])), .useGlyphPathBounds)
-            return rowCenter - bounds.midY
-        }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: ceil(max(titleWidth, automaticWidth + 24 + detailWidth)))]
-        for (choice, title, enabled) in choices {
-            let action = NativeMenuAction { [weak self] in
-                guard let self, self.owner == owner, self.session.id == conversation,
-                      self.ai.provider(for: owner).agent == nil else { return }
-                self.ai.setSearchSource(choice, tab: owner); self.update()
-            }
-            let item = menu.addItem(withTitle: title, action: #selector(NativeMenuAction.activate(_:)), keyEquivalent: "")
-            item.target = action; item.representedObject = action
-            item.isEnabled = enabled; item.state = ai.searchChoice(for: owner) == choice ? .on : .off
-            let label = NSMutableAttributedString(string: title,
-                attributes: [.font: font, .baselineOffset: baseline(for: title, font: font)])
-            if choice == .automatic {
-                label.append(NSAttributedString(string: "\t", attributes: [.font: font]))
-                label.append(NSAttributedString(string: detail,
-                    attributes: [.font: detailFont, .foregroundColor: NSColor.secondaryLabelColor,
-                                 .baselineOffset: baseline(for: detail, font: detailFont)]))
-                label.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: label.length))
-            }
-            item.attributedTitle = label
-        }
-        return menu
     }
     private func localFileMenu(_ url: URL) -> NSMenu {
         let menu = NSMenu()

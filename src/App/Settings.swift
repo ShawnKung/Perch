@@ -146,7 +146,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 "searchEngine": settings.searchEngine, "customSearchURL": settings.customSearchURL,
                 "uaMode": settings.uaMode, "customUA": settings.customUA, "theme": settings.theme.rawValue,
                 "chatFontSize": settings.chatFontSize, "aiSendWithCommand": settings.aiSendWithCommand,
-                "aiRevealDuration": settings.aiRevealDuration, "aiRevealWidth": settings.aiRevealWidth
+                "aiRevealDuration": settings.aiRevealDuration, "aiRevealWidth": settings.aiRevealWidth,
+                "aiHistoryPageSize": settings.aiHistoryPageSize.rawValue
             ] as [String: Any],
             "themes": ThemeColor.allCases.map { ["id": $0.rawValue, "name": $0.name, "color": $0.webColors["accent"]!] },
             "loginNote": login == .requiresApproval ? "等待系统批准，请在登录项设置中允许 Perch。" : "",
@@ -223,6 +224,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 case (.ai, "aiSendWithCommand", let v as Bool): next.aiSendWithCommand = v
                 case (.ai, "aiRevealDuration", let v as Int): next.aiRevealDuration = v
                 case (.ai, "aiRevealWidth", let v as Int): next.aiRevealWidth = v
+                case (.ai, "aiHistoryPageSize", let v as String):
+                    guard let size = AIHistoryPageSize(rawValue: v) else { return }
+                    next.aiHistoryPageSize = size
                 case (.passwords, "savePasswords", let v as Bool): next.savePasswords = v
                 default: return
                 }
@@ -476,6 +480,18 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+enum AIHistoryPageSize: String, Codable {
+    case ten = "10", twenty = "20", all
+
+    func nextLimit(after count: Int) -> Int {
+        switch self {
+        case .ten: return count + 10
+        case .twenty: return count + 20
+        case .all: return .max
+        }
+    }
+}
+
 struct BrowserSettings: Codable, Equatable {
     static let defaultChatFontSize = 13.0
     static let chatFontSizeRange = 11.0...22.0
@@ -492,6 +508,7 @@ struct BrowserSettings: Codable, Equatable {
     var linkPreviewKey = Shortcut(code: 58, modifiers: 0, label: "⌥ Alt")
     var linkPreviewDelay = 1.0
     var aiSendWithCommand = false
+    var aiHistoryPageSize: AIHistoryPageSize = .ten
     static let aiRevealDurationRange = 0...1000
     static let aiRevealWidthRange = 0...1000
     var aiRevealDuration = 400
@@ -507,7 +524,7 @@ struct BrowserSettings: Codable, Equatable {
         case uaMode, customUA, openKey, closeKey, toggleKey, searchEngine, customSearchURL, savePasswords
         case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch
         case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
-        case aiRevealDuration, aiRevealWidth
+        case aiRevealDuration, aiRevealWidth, aiHistoryPageSize
     }
     init(from decoder: Decoder) throws {
         self.init()
@@ -532,6 +549,7 @@ struct BrowserSettings: Codable, Equatable {
         linkPreviewDelay = try c.decodeIfPresent(Double.self, forKey: .linkPreviewDelay) ?? 1
         aiSendWithCommand = try c.decodeIfPresent(Bool.self, forKey: .aiSendWithCommand) ?? false
         aiRevealDuration = try c.decodeIfPresent(Int.self, forKey: .aiRevealDuration) ?? aiRevealDuration
+        aiHistoryPageSize = try c.decodeIfPresent(AIHistoryPageSize.self, forKey: .aiHistoryPageSize) ?? .ten
         aiRevealWidth = try c.decodeIfPresent(Int.self, forKey: .aiRevealWidth) ?? aiRevealWidth
         guard Self.aiRevealDurationRange.contains(aiRevealDuration) else {
             throw DecodingError.dataCorruptedError(forKey: .aiRevealDuration, in: c, debugDescription: "Invalid AI reveal duration.")

@@ -395,7 +395,6 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
 struct DownloadToolbarButton: View {
     @ObservedObject var downloads: DownloadController
     let openAll: () -> Void
-    @State private var presented = false
     @State private var pulse: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let pulseDuration = 0.45
@@ -403,7 +402,7 @@ struct DownloadToolbarButton: View {
     var body: some View {
         Group {
         if !downloads.records.isEmpty {
-            Button { presented.toggle() } label: {
+            PerchPopupButton(trigger: {
                 ZStack {
                     if let record = downloads.progressRecord {
                         Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
@@ -424,15 +423,14 @@ struct DownloadToolbarButton: View {
                             }.allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
-            }.buttonStyle(.plain).help("下载").accessibilityLabel("近期下载任务")
+            }) { dismiss in
+                DownloadsList(downloads: downloads, recent: true) {
+                    dismiss(); openAll()
+                }.frame(width: 390).frame(idealHeight: 350, maxHeight: 490)
+            }.help("下载").accessibilityLabel("近期下载任务")
                 .foregroundStyle(Style.muted).arrowCursor()
                 .accessibilityValue(downloads.progressRecord?.fraction.map { "\(Int($0 * 100))%" } ??
                     (downloads.progressRecord == nil ? "下载已完成" : "下载中"))
-                .popover(isPresented: $presented, arrowEdge: .bottom) {
-                    DownloadsList(downloads: downloads, recent: true) {
-                        presented = false; openAll()
-                    }.frame(width: 390).frame(maxHeight: 490)
-                }
         }
         }
         .onReceive(downloads.started) { pulse = $0 }

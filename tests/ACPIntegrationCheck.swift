@@ -88,7 +88,7 @@ enum ACPIntegrationCheck {
         let copiedID = ai.forkConversation(original.id)!
         let copiedOwner = ai.resumeConversation(copiedID, tab: UUID())
         try check(ai.provider(for: copiedOwner).agent?.directory == workspace.path, "ordinary fork retains bound cwd")
-        let fresh = ai.newChatOwner(context: UUID(), previous: owner)
+        let fresh = ai.newChatOwner(context: UUID(), previous: owner, group: .agent(provider.id))
         try check(ai.provider(for: fresh).agent?.directory == third.path && ai.sessions[fresh]?.agentDirectory == nil, "fresh default")
         defaults.set(owner.uuidString, forKey: "fullChatOwner")
         ai.shutdown()
@@ -371,6 +371,27 @@ enum ACPIntegrationCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
+        try await AIChatPageSelfCheck.waitFor(web, """
+            !document.querySelector('#chat-executor').hidden &&
+            document.querySelector('#chat-executor').value === ''
+            """)
+        try await AIChatPageSelfCheck.check(web, """
+            (() => {
+                const picker=document.querySelector('#chat-executor'), status=document.querySelector('#chat-status');
+                const rect=picker.getBoundingClientRect(), container=status.getBoundingClientRect(), style=getComputedStyle(picker);
+                return Math.abs(rect.left+rect.width/2-container.left-container.width/2)<1 &&
+                    rect.width>=170 && rect.height>=42 && style.textAlign==='center' &&
+                    style.paddingLeft===style.paddingRight && style.borderTopWidth==='0px' &&
+                    parseFloat(style.borderTopLeftRadius)>=21 && document.querySelector('#chat-status-detail').hidden;
+            })()
+            """, "New Chat must show a wide centered capsule with centered text and no hint")
+        try await fixture.click("#chat-executor", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('#perch-select-options')?.getBoundingClientRect().top >
+                document.querySelector('#chat-executor').getBoundingClientRect().bottom
+            """)
+        try await fixture.click("#perch-select-options [data-option='1']", web: web)
+        try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
         let chatBridge = web.controller!
         let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
         var presentedDirectory = false
@@ -546,7 +567,7 @@ enum ACPIntegrationCheck {
             "document.getElementById('retry-connection')?.textContent==='恢复并重试连接'")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const message=document.querySelector('.assistant:last-of-type header>span').getBoundingClientRect();
-              const error=document.querySelector('#chat-status>span').getBoundingClientRect();
+              const error=document.querySelector('#chat-status-detail>span').getBoundingClientRect();
               return Math.abs(error.left-message.left)<1;})()
             """, "错误提示未与助手正文左侧对齐")
         try await fixture.click("#retry-connection", web: web)
@@ -732,6 +753,7 @@ enum ACPIntegrationCheck {
         let browser = Browser(url: URL(string: pageURL)!, dataStore: .nonPersistent(), previewDefaults: uiDefaults)
         try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil }
         let browserOwner = UUID()
+        store.ai.selectNewChatExecutor(uiAgent.id, tab: browserOwner)
         precondition(store.ai.send("browser fixture", tab: browserOwner, browser: browser, usePage: true))
         try await AISelfCheck.wait(timeout: 15) { store.ai.sessions[browserOwner]?.requestID == nil }
         let browserSession = store.ai.sessions[browserOwner]!

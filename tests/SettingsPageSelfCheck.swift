@@ -68,6 +68,24 @@ enum SettingsPageSelfCheck {
         try await AISelfCheck.wait { store.settings.aiRevealDuration == 0 && store.settings.aiRevealWidth == 1000 }
         let savedAnimation = Store(defaults: defaults).settings
         precondition(savedAnimation.aiRevealDuration == 0 && savedAnimation.aiRevealWidth == 1000)
+        try await AIChatPageSelfCheck.check(web, """
+            (() => {
+                const control=document.querySelector('#aiHistoryPageSize');
+                return control.value==='10' && Array.from(control.options).map(option=>option.value).join(',')==='10,20,all';
+            })()
+            """, "History page size must default to 10 and expose all three choices")
+        _ = try await web.callAsyncJavaScript("""
+            document.getElementById('aiHistoryPageSize').scrollIntoView({block:'center'});
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await fixture.click("#aiHistoryPageSize", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('#perch-select-options')?.getBoundingClientRect().top >
+                document.querySelector('#aiHistoryPageSize').getBoundingClientRect().bottom
+            """)
+        try await fixture.key(125, "\u{F701}")
+        try await fixture.key(36, "\r")
+        try await AISelfCheck.wait { store.settings.aiHistoryPageSize == .twenty }
+        precondition(Store(defaults: defaults).settings.aiHistoryPageSize == .twenty)
         store.openSettings()
         precondition(store.selected == id && store.tabs.count == 1 && panel.attachedSheet == nil)
         // Attempt a valid bridge command from the wrong category.
@@ -365,14 +383,14 @@ enum SettingsPageSelfCheck {
         _ = try store.passwords.save([SavedPassword(origin: "https://settings-fixture.invalid/", username: "fixture-user", password: "fixture-secret-not-for-html")])
         try await route(.passwords, "document.querySelector('#password-list')?.textContent.includes('fixture-user')===true")
         try await AIChatPageSelfCheck.check(web, "!document.body.innerText.includes('fixture-secret-not-for-html')", "Password list must not expose saved secrets")
-        try await AIChatPageSelfCheck.check(web, "!document.querySelector('.password-account details').open",
+        try await AIChatPageSelfCheck.check(web, "document.querySelector('.password-account .settings-menu-items').hidden",
                                              "Password actions must start collapsed")
-        try await fixture.click(".password-account summary", web: web)
+        try await fixture.click(".password-account .settings-menu > button", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            [...document.querySelectorAll('.password-account details[open] button')].map(b=>b.textContent).join(',')==='查看,复制,修改,删除' &&
-            Boolean(document.querySelector('.password-account .settings-menu-items[style]'))
+            [...document.querySelectorAll('.password-account .settings-menu-items:not([hidden]) button')].map(b=>b.textContent).join(',')==='查看,复制,修改,删除' &&
+            document.querySelector('.password-account .settings-menu > button').getAttribute('aria-expanded')==='true'
             """)
-        try await fixture.click(".password-account details[open] button:nth-child(3)", web: web)
+        try await fixture.click(".password-account .settings-menu-items button:nth-child(3)", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "Boolean(document.querySelector('input[autocomplete=new-password]'))")
         try await route(.importer, "document.body.innerText.includes('导出 ZIP')")
         try await route(.about, "document.body.innerText.includes('检查更新')")

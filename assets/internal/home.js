@@ -14,9 +14,13 @@
   function status() {
     send('state',{pristine: !input.value && !composing && !drag && !rememberedFocus && scrollY === 0});
   }
-  function dismiss() {
-    editing = false; selected = -1; suggestions = []; list.replaceChildren(); list.hidden = true;
-    input.setAttribute('aria-expanded','false'); input.removeAttribute('aria-activedescendant'); ++queryID;
+  function hideSuggestions(immediate = false) {
+    window.perchFadePopup(list,false,{immediate,onClose:()=>list.replaceChildren()});
+    input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');
+  }
+  function dismiss(immediate = false) {
+    editing = false; selected = -1; suggestions = []; hideSuggestions(immediate);
+    ++queryID;
   }
   function query() {
     selected = -1;
@@ -29,7 +33,9 @@
   }
   window.perchSuggestions = state => {
     if (state.request !== queryID || state.text !== input.value || composing || !editing || document.activeElement !== input) return;
-    suggestions = state.items; selected = -1; list.replaceChildren();
+    suggestions = state.items; selected = -1; input.removeAttribute('aria-activedescendant');
+    if (!suggestions.length) {hideSuggestions();return;}
+    list.replaceChildren();
     suggestions.forEach((item,index) => {
       const button = document.createElement('button'); button.type='button'; button.id='suggestion-'+index;
       button.setAttribute('role','option'); button.setAttribute('aria-selected','false');
@@ -41,7 +47,7 @@
       button.addEventListener('mousedown', event => event.preventDefault());
       button.addEventListener('click', () => submit(item.address)); list.append(button);
     });
-    list.hidden = !suggestions.length; input.setAttribute('aria-expanded',String(!!suggestions.length));
+    window.perchFadePopup(list,true);input.setAttribute('aria-expanded','true');
   };
   function select(index) {
     selected=index;
@@ -94,7 +100,7 @@
     status();
   }
   function cancelDrag() {finishDrag(order);}
-  window.perchSuspend = () => {cancelDrag();dismiss();};
+  window.perchSuspend = () => {cancelDrag();dismiss(true);};
   function startDrag(event,card) {
     if (event.button!==0 || event.ctrlKey || !owner) return;
     suppressClick=false;
@@ -154,7 +160,7 @@
   window.perchUpdate = state => {
     document.querySelector('.chat-icon').style.webkitMaskImage = `url("${state.chatIcon}")`;
     if (owner!==state.owner) {
-      cancelDrag();dismiss();owner=state.owner;input.value=state.draft;rememberedFocus=false;anchored=null;window.scrollTo(0,0);
+      cancelDrag();dismiss(true);owner=state.owner;input.value=state.draft;rememberedFocus=false;anchored=null;window.scrollTo(0,0);
       document.documentElement.dataset.owner=owner;
     }
     const incoming=state.sites.map(site=>site.id);

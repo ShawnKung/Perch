@@ -221,6 +221,7 @@ struct AIConversationArchive: Codable {
     var newChatModel: AIModelSelection?
     var modelReasoningEfforts: [UUID: [String: String]]?
     var directoryPreferences: [AIDirectoryPreference]?
+    var historySectionOrder: [String]?
 }
 
 struct AIDirectoryPreference: Codable, Equatable {

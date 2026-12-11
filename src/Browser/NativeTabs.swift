@@ -421,7 +421,7 @@ final class TabCloseButton: NSButton {
     }
 }
 
-final class TabScrollView: NSScrollView {
+class TabScrollView: NSScrollView {
     static let bottomFadeHeight: CGFloat = 18
     var fadesBottom = false {
         didSet {

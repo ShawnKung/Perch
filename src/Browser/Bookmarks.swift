@@ -104,14 +104,19 @@ struct BookmarkEditorView: View {
                 }
                 GridRow {
                     Text("文件夹")
-                    Picker("文件夹", selection: $draft.folderID) {
-                        Text("个人书签").tag(Optional<UUID>.none)
+                    PerchDropdown(trigger: {
+                        HStack(spacing: 6) {
+                            Text(draft.folderID.map { draft.store.bookmarkFolderPath($0) } ?? "个人书签").lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Style.muted)
+                        }.padding(.vertical, 4)
+                    }) { dismiss in
+                        folderRow(nil, title: "个人书签", dismiss: dismiss)
                         ForEach(draft.store.bookmarkFolders.sorted {
                             draft.store.bookmarkFolderPath($0.id).localizedStandardCompare(draft.store.bookmarkFolderPath($1.id)) == .orderedAscending
                         }) { folder in
-                            Text(draft.store.bookmarkFolderPath(folder.id)).tag(Optional(folder.id))
+                            folderRow(folder.id, title: draft.store.bookmarkFolderPath(folder.id), dismiss: dismiss)
                         }
-                    }.labelsHidden().accessibilityIdentifier("bookmark-editor-folder")
+                    }.accessibilityLabel("文件夹").accessibilityIdentifier("bookmark-editor-folder")
                 }
             }
             Toggle("展示在首页", isOn: $draft.showOnHome)
@@ -128,6 +133,15 @@ struct BookmarkEditorView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Style.line).allowsHitTesting(false))
         .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
         .onAppear { nameFocused = true }
+    }
+
+    private func folderRow(_ id: UUID?, title: String, dismiss: @escaping () -> Void) -> some View {
+        PerchDropdownRow(action: { draft.folderID = id; dismiss() }) {
+            HStack {
+                Image(systemName: "checkmark").opacity(draft.folderID == id ? 1 : 0).accessibilityHidden(true)
+                Text(title)
+            }
+        }.accessibilityAddTraits(draft.folderID == id ? .isSelected : [])
     }
 }
 
@@ -175,7 +189,7 @@ final class BookmarkEditorController: NSObject, NSWindowDelegate {
             guard let self, let window = self.window else { return event }
             if event.type == .keyDown {
                 if event.window === window, event.keyCode == 53 { self.close(); return nil }
-            } else if let target = event.window, target !== window, target.level < .popUpMenu {
+            } else if let target = event.window, target !== window, target.parent !== window, target.level < .popUpMenu {
                 self.close()
             }
             return event
@@ -210,7 +224,10 @@ final class BookmarkEditorController: NSObject, NSWindowDelegate {
         if wasKey, parent?.isVisible == true { parent?.makeKeyAndOrderFront(nil) }
         return true
     }
-    func windowDidResignKey(_ notification: Notification) { close() }
+    func windowDidResignKey(_ notification: Notification) {
+        if window?.childWindows?.contains(where: { ($0 as? PerchDropdownWindow.Panel)?.acceptingInput == true }) == true { return }
+        close()
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === window else { return }

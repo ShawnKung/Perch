@@ -4,7 +4,8 @@
   const scroll = $('scroll'), messages = $('messages'), composer = $('composer');
   let state = null, revision = 0, composing = false, mention = null, mentionIndex = 0, focus = '';
   let droppingFiles = false;
-  let modelPane = 'root', pendingModelChoice = null, modelAnimation, paneAnimation, modelClosing=false;
+  let modelPane = 'root', pendingModelChoice = null, paneAnimation;
+  const popupOpen = window.perchPopupOpen, fadePopup = window.perchFadePopup;
   let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '', renderID = 0;
   let restoredLayout = '';
   const layoutSize = () => [scroll.clientWidth,scroll.clientHeight,messages.scrollHeight].join(':');
@@ -658,8 +659,9 @@
     mention = null; publish(); send('reference',{id:page.id}); renderMention(); composer.focus();
   }
   function renderMention() {
-    $('mentions').hidden = !mention;
-    if (!mention) return;
+    const open=!!mention&&!composing;
+    fadePopup($('mentions'),open);
+    if (!open) return;
     const choices = candidates(); mentionIndex = Math.max(0,Math.min(mentionIndex,choices.length-1));
     $('mention-list').replaceChildren(...choices.map((page,index) => {
       const b = button('',() => chooseReference(page)); b.onmousedown = event => event.preventDefault();
@@ -669,7 +671,7 @@
     if (!choices.length) $('mention-list').append(node('span','small muted','没有可引用的标签页'));
     $('mention-list').querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
   }
-  composer.addEventListener('compositionstart',() => {composing=true;$('mentions').hidden=true;updateSend();});
+  composer.addEventListener('compositionstart',() => {composing=true;renderMention();updateSend();});
   composer.addEventListener('compositionend',() => {composing=false;publish();updateMention();});
   composer.addEventListener('input',event => {if (!event.isComposing && !composing) {publish();updateMention();}});
   composer.addEventListener('click',updateMention);
@@ -730,35 +732,17 @@
   $('send').onclick = () => {if (!$('send').disabled) {publish('send');composer.focus();}};
   $('agent-directory').onclick = () => { if (!$('agent-directory').disabled) { publish('draft'); send('agentDirectory'); } };
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['cancel-edit','cancelEdit'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
-  $('search-source').onclick = () => {
-    const rect=$('search-source').getBoundingClientRect();
-    send('searchMenu',{x:rect.left,y:rect.top});
-  };
+  $('search-source').onchange = event => send('searchSource',{source:event.target.value});
   const agentModel = () => state?.agent ? (state.agentOptions||[]).find(o=>o.category==='model') : null;
   const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
   const choiceLabel = (option,choice) => option?.category==='thought_level'&&/^provider default$/i.test(choice?.name||'')?'Default':choice?.name||'';
   const selectedOption = option => choiceLabel(option,option?.options.find(o=>o.value===option.currentValue));
-  function closeModels(restoreFocus=false) {
-    if(!$('models').hidden&&!modelClosing)animateModels(false);
+  function closeModels(restoreFocus=false, immediate=false) {
+    const menu=$('models');
+    $('model-button').setAttribute('aria-expanded','false');
+    fadePopup(menu,false,{immediate});
     pendingModelChoice=null;
     if(restoreFocus)$('model-button').focus();
-  }
-  function animateModels(open) {
-    const menu=$('models'), wasHidden=menu.hidden;
-    const initial=wasHidden||(open&&!modelAnimation);
-    const opacity=initial?'0':getComputedStyle(menu).opacity;
-    const transform=initial?'translateY(7px) scale(.98)':getComputedStyle(menu).transform;
-    modelAnimation?.cancel();modelClosing=!open;
-    $('model-button').setAttribute('aria-expanded',String(open));
-    if(reducedMotion.matches){menu.hidden=!open;modelClosing=false;return;}
-    menu.hidden=false;
-    const animation=menu.animate([{opacity,transform},{opacity:open?1:0,transform:open?'none':'translateY(7px) scale(.98)'}],
-      {duration:open?180:140,easing:'cubic-bezier(.2,.8,.2,1)',fill:'both'});
-    modelAnimation=animation;
-    animation.finished.then(()=>{
-      if(modelAnimation!==animation)return;
-      menu.hidden=!open;modelClosing=false;animation.cancel();modelAnimation=null;
-    }).catch(()=>{});
   }
   function showModelPane(pane) {
     const previous=modelPane;
@@ -773,11 +757,12 @@
     selected?.scrollIntoView({block:'nearest'});target.focus();
   }
   $('model-button').onclick = () => {
-    if(!$('models').hidden&&!modelClosing){closeModels();return;}
-    $('models').hidden=false;showModelPane('root');animateModels(true);send('modelCapabilities');
+    if(popupOpen($('models'))){closeModels();return;}
+    $('model-button').setAttribute('aria-expanded','true');
+    fadePopup($('models'),true);showModelPane('root');send('modelCapabilities');
   };
   function returnToModelSettings() {
-    if($('models').hidden||modelClosing)return;
+    if(!popupOpen($('models')))return;
     const pane=modelPane;showModelPane('root');
     [...$('model-list').querySelectorAll('[data-model-pane]')].find(b=>b.dataset.modelPane===pane)?.focus();
   }
@@ -923,7 +908,7 @@
       ([...list.querySelectorAll('[data-model-pane]')].find(b=>b.dataset.modelPane===focusedPane)||
         list.querySelector('button:not(:disabled)'))?.focus();
     }
-    if(changed&&!menu.hidden&&!modelClosing&&!reducedMotion.matches) {
+    if(changed&&popupOpen(menu)&&!reducedMotion.matches) {
       const nextHeight=menu.getBoundingClientRect().height;
       if(Math.abs(height-nextHeight)>.5) {
         const animation=menu.animate([{height:height+'px'},{height:nextHeight+'px'}],
@@ -941,7 +926,7 @@
     if (!$('references').contains(event.target) && !event.target.closest('#more-references')) hideReferences();
   });
   document.addEventListener('keydown',event => {
-    if(!$('models').hidden && (event.target===$('model-button')||$('models').contains(event.target))) {
+    if(popupOpen($('models')) && (event.target===$('model-button')||$('models').contains(event.target))) {
       if(event.key==='Escape'||event.key==='ArrowLeft') {
         event.preventDefault();event.stopImmediatePropagation();
         if(modelPane!=='root')$('model-back').click();else closeModels(true);return;
@@ -959,12 +944,13 @@
         event.preventDefault();document.activeElement.click();return;
       }
     }
-    if (event.key === 'Escape' && (!$('models').hidden || !$('references').hidden)) {
+    if (event.key === 'Escape' && (popupOpen($('models')) || popupOpen($('references')))) {
       closeModels();hideReferences();composer.focus();
     }
   });
-  function hideReferences() {
-    $('references').hidden=true;$('more-references')?.setAttribute('aria-expanded','false');
+  function hideReferences(immediate=false) {
+    fadePopup($('references'),false,{immediate});
+    $('more-references')?.setAttribute('aria-expanded','false');
   }
   function referenceChip(ref, closed = false) {
     const row=node('div','chip'+(closed ? ' closed-reference' : ''));
@@ -995,14 +981,15 @@
         for (const ref of pages.slice(0,2)) refs.append(referenceChip(ref));
         if (pages.length > 2) {
           const more=button('+'+(pages.length-2),() => {
-            popup.hidden=!popup.hidden;more.setAttribute('aria-expanded',String(!popup.hidden));
+            const open=!popupOpen(popup);
+            fadePopup(popup,open);more.setAttribute('aria-expanded',String(open));
           },'chip');
           more.id='more-references';more.style.flex='none';
-          more.setAttribute('aria-label','查看全部引用');more.setAttribute('aria-expanded',String(!popup.hidden));
+          more.setAttribute('aria-label','查看全部引用');more.setAttribute('aria-expanded',String(popupOpen(popup)));
           refs.append(more);
           for (const ref of pages) popup.append(referenceChip(ref));
-        } else popup.hidden=true;
-      } else popup.hidden=true;
+        } else hideReferences(true);
+      } else hideReferences(true);
       const attachments=node('div','attachments');
       for (const file of state.files) {
         if (file.image) {
@@ -1036,10 +1023,11 @@
     if (changed) {
       finishReveals();
       window.closeQuotePopover?.();
-      hideReferences();
+      hideReferences(true);
       saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor;lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
-      $('models').hidden=true;composing=false;
+      closeModels(false,true);composing=false;
+      fadePopup($('mentions'),false,{immediate:true});
     }
     state=next;window.quoteEnabled=!state.archived;
     if (!canReveal()) finishReveals();
@@ -1070,14 +1058,36 @@
       if (current !== element) messages.insertBefore(element,current || null);
     });
     let status=$('chat-status');
-    if (!status) {status=node('div');status.id='chat-status';messages.append(status);}
-    const statusText=state.error || (state.messages.length ? '' : '总结网页、引用选中文字，或添加文件一起提问。');
-    preserve('statusValue',status,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
-      status.replaceChildren(node('span','',statusText));
-      status.className=state.error ? 'error detail' : 'muted detail';
+    if (!status) {
+      status=node('div');status.id='chat-status';messages.append(status);
+      const executor=node('select');executor.id='chat-executor';executor.setAttribute('aria-label','会话类型');
+      executor.onchange=()=>send('chatExecutor',executor.value ? {id:executor.value} : {mode:'chat'});
+      const picker=node('div','executor-picker');picker.append(executor,icon('chevron'));
+      const detail=node('div');detail.id='chat-status-detail';status.append(picker,detail);
+    }
+    const executor=$('chat-executor'), detail=$('chat-status-detail');
+    const agents=state.chatAgents||[];
+    const choices=state.agent&&!agents.some(p=>p.id===state.providerID)
+      ? [...agents,{id:state.providerID,name:state.provider,disabled:true}] : agents;
+    executor.hidden=!state.newConversation||state.archived||!choices.length;
+    executor.parentElement.hidden=executor.hidden;
+    executor.disabled=state.busy||state.agentConfiguring;
+    preserve('chatExecutors',executor,signature(choices),()=>{
+      const option=(title,id,disabled=false)=>{
+        const value=node('option','',title);value.value=id;value.disabled=disabled;return value;
+      };
+      executor.replaceChildren(option('Chat',''),...choices.map(p=>option(p.name,p.id,p.disabled)));
+    });
+    const selectedExecutor=state.agent?state.providerID:'';
+    if(executor.value!==selectedExecutor)executor.value=selectedExecutor;
+    const statusText=state.error || '';
+    detail.hidden=!statusText&&!state.retryConnection;
+    preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
+      detail.replaceChildren(node('span','',statusText));
+      detail.className=state.error ? 'error detail' : 'muted detail';
       if (state.retryConnection) {
         const retry=button(state.archived?'恢复并重试连接':'重试连接',()=>send('retryConnection'));
-        retry.id='retry-connection';retry.disabled=state.agentConfiguring;status.append(retry);
+        retry.id='retry-connection';retry.disabled=state.agentConfiguring;detail.append(retry);
       }
     });
     if (state.edit && state.edit !== edit) {followsBottom=false;anchor={messageID:state.edit,offset:0};}
@@ -1099,7 +1109,17 @@
     $('agent-directory').setAttribute('aria-label',$('agent-directory').title+'，点击选择目录');
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
     $('search-enabled').hidden=state.agent;$('search-source-control').hidden=state.agent;
-    $('search-source').title=state.searchSource==='automatic'?`自动 · ${state.automaticSearchTitle}`:
+    const searchSource=$('search-source');
+    preserve('searchChoices',searchSource,signature([state.searchSources,state.automaticSearchTitle]),()=>{
+      searchSource.replaceChildren(...state.searchSources.map(({id,title,enabled})=>{
+        const option=new Option(title,id);
+        option.disabled=!enabled;
+        if(id==='automatic') option.dataset.detail=state.automaticSearchTitle;
+        return option;
+      }));
+    });
+    searchSource.value=state.searchSource;
+    searchSource.title=state.searchSource==='automatic'?`自动 · ${state.automaticSearchTitle}`:
       state.searchSources.find(source=>source.id===state.searchSource)?.title||'选择联网方式';
     const model=agentModel();
     const current=model?.options.find(o=>o.value===model.currentValue);
@@ -1125,7 +1145,7 @@
       }));
     });
     text($('file-error'),state.fileError);text($('storage-error'),state.storageError);updateSend();renderMention();
-    if (!$('models').hidden) renderModels();
+    if (popupOpen($('models'))) renderModels();
     if (state.focus && state.focus !== focus) {
       focus=state.focus;composer.focus();if (!composing) composer.setSelectionRange(composer.value.length,composer.value.length);
     } else if (changed && (selections.get(state.owner) || state.selection)?.focused) composer.focus();

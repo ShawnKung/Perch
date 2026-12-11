@@ -37,6 +37,14 @@ enum InternalPage {
     static func install(_ name: String, handler: WKScriptMessageHandler, in configuration: WKWebViewConfiguration,
                         bridge: String = "perchInternal") {
         configuration.userContentController.add(Handler(handler), contentWorld: .defaultClient, name: bridge)
+        if name == "chat" || name == "settings" || name == "home" {
+            configuration.userContentController.addUserScript(WKUserScript(source: assets["popup.js"] ?? "",
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
+        if name == "chat" || name == "settings" {
+            configuration.userContentController.addUserScript(WKUserScript(source: assets["select.js"] ?? "",
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         configuration.userContentController.addUserScript(WKUserScript(source: assets["\(name).js"] ?? "",
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     }

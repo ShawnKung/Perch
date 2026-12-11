@@ -88,11 +88,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-current circle{fill:var(--perch-accent,#345a97);stroke:none}
 .ai-current path{stroke:white;stroke-width:1.7}
 .ai-add{position:relative;margin-top:12px;border-radius:8px;background:white;text-align:center}
-.ai-add summary{padding:10px;list-style:none}
-.ai-add summary::-webkit-details-marker,.settings-menu summary::-webkit-details-marker{display:none}
 .ai-add .controls{position:absolute;top:100%;left:50%;transform:translateX(-50%);z-index:2;display:grid;min-width:170px;gap:2px;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:white;box-shadow:0 3px 12px #0002}
 .ai-add .action{border:0;text-align:left;color:inherit;padding:4px 9px}
-.ai-add:hover,.settings-menu summary:hover{background:var(--perch-hover)}
+.ai-add:hover,.settings-menu>button:hover{background:var(--perch-hover)}
 .ai-add-trigger{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:38px;padding:10px;border:0;border-radius:8px;background:var(--settings-control);color:var(--perch-accent);font-weight:550;text-align:center;cursor:pointer}
 .ai-add-trigger:hover{background:var(--perch-hover)}
 .ai-panel .action,.ai-editor .action,.bookmark-manager .action{color:inherit;padding:3px 9px;border-radius:5px}
@@ -166,9 +164,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-item-name .desc{margin:1px 0 0;overflow:hidden;text-overflow:ellipsis;font-size:10px;font-weight:400}
 .bookmark-icon-action{display:grid;place-items:center;align-self:stretch;width:24px;flex:none;padding:0;border:0;border-radius:5px;background:transparent;cursor:pointer}
 .bookmark-icon-action svg{color:var(--muted);width:15px;height:15px}
-.bookmark-item :is(.bookmark-icon-action,.settings-menu summary){position:relative;isolation:isolate;background:transparent}
-.bookmark-item :is(.bookmark-icon-action,.settings-menu summary)::before{content:"";position:absolute;z-index:-1;inset:0;margin-block:auto;height:24px;border-radius:5px;pointer-events:none;transition:background-color .16s ease}
-.bookmark-item :is(.bookmark-icon-action,.settings-menu summary):hover::before{background:var(--perch-hover)}
+.bookmark-item :is(.bookmark-icon-action,.settings-menu>button){position:relative;isolation:isolate;background:transparent}
+.bookmark-item :is(.bookmark-icon-action,.settings-menu>button)::before{content:"";position:absolute;z-index:-1;inset:0;margin-block:auto;height:24px;border-radius:5px;pointer-events:none;transition:background-color .16s ease}
+.bookmark-item :is(.bookmark-icon-action,.settings-menu>button):hover::before{background:var(--perch-hover)}
 .bookmark-on-home svg{color:var(--perch-accent,#345a97);fill:currentColor}
 .bookmark-children{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:0fr;margin-left:14px;transition:grid-template-rows .20s ease}
 .bookmark-children .bookmark-children .bookmark-children .bookmark-children{margin-left:0}
@@ -179,10 +177,8 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .bookmark-disclosure{position:absolute;left:0;top:0;bottom:0;width:42px;justify-content:center;padding:0}
 .bookmark-disclosure:disabled{visibility:hidden}
 .bookmark-item .folder-glyph{color:var(--ink,#202124);stroke-width:1.1;stroke-linecap:round}
-.settings-menu summary{padding:4px 8px;border-radius:5px;list-style:none;min-height:24px;background:var(--settings-control)}
+.settings-menu>button{display:block;padding:4px 8px;border-radius:5px;min-height:24px;background:var(--settings-control)}
 .settings-menu-items{position:fixed;z-index:2;display:grid;gap:2px;min-width:max-content;max-height:calc(100dvh - 16px);overflow:auto;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:#fff;box-shadow:0 3px 12px #0002}
-.settings-menu-items:not([style]){visibility:hidden}
-.settings-menu[open] .settings-menu-items{animation:settings-in .12s ease-out}
 .settings-menu-items .action,.ai-add .controls .action{border:0;text-align:left;white-space:nowrap;background:transparent}
 .settings-menu-items .action-danger,.ai-add .controls .action-danger{color:var(--settings-danger)}
 .settings-menu-items .action:not(:disabled):is(:hover,:focus-visible),.ai-add .controls .action:not(:disabled):is(:hover,:focus-visible){background:var(--perch-hover)}
