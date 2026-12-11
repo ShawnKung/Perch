@@ -42,13 +42,18 @@ enum DirectoryIcon {
 }
 
 extension NSView {
-    func dragPreview(size: NSSize? = nil, radius: CGFloat, background: NSColor? = nil) -> NSImage? {
+    func dragSnapshot() -> NSImage? {
         layoutSubtreeIfNeeded()
         guard let bitmap = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
         cacheDisplay(in: bounds, to: bitmap)
         let snapshot = NSImage(size: bounds.size)
         snapshot.addRepresentation(bitmap)
-        let size = size ?? bounds.size
+        return snapshot
+    }
+
+    func dragPreview(size: NSSize? = nil, radius: CGFloat, background: NSColor? = nil) -> NSImage? {
+        guard let snapshot = dragSnapshot() else { return nil }
+        let size = size ?? snapshot.size
         let card = NSImage(size: size, flipped: isFlipped) { rect in
             background?.setFill()
             if background != nil { rect.fill() }
@@ -56,12 +61,18 @@ extension NSView {
                           respectFlipped: true, hints: nil)
             return true
         }
+        return card.roundedDragPreview(radius: radius, flipped: isFlipped)
+    }
+}
+
+extension NSImage {
+    func roundedDragPreview(radius: CGFloat, flipped: Bool) -> NSImage {
         let accent = PerchTheme.shared.selection.accent
-        return NSImage(size: size, flipped: isFlipped) { rect in
+        return NSImage(size: size, flipped: flipped) { rect in
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).addClip()
             // Apply opacity once to the complete card, including its background.
-            card.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.88,
+            self.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.88,
                       respectFlipped: true, hints: nil)
             accent.withAlphaComponent(0.38).setStroke()
             NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5),

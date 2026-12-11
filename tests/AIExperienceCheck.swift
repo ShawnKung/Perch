@@ -55,7 +55,7 @@ extension AISelfCheck {
         }
         if coordinator.rows[row].more {
             let cell = hitCell(at: point, window: window)
-            print("History click routed: row=\(row), cell=\(cell?.textField?.stringValue ?? "none"), expanded=\(coordinator.expandedLists.contains(coordinator.rows[row].origin))")
+            print("History click routed: row=\(row), cell=\(cell?.textField?.stringValue ?? "none")")
         }
     }
     private static func hitCell(at point: NSPoint, window: NSWindow) -> AIHistoryCell? {
@@ -70,11 +70,13 @@ extension AISelfCheck {
     static func loadHistory(_ group: AIHistoryGroup, table: AIHistoryTable) async throws {
         let coordinator = table.delegate as! AIHistoryList.Coordinator
         guard let row = coordinator.rows.firstIndex(where: { $0.origin == group && $0.more }) else { return }
+        func count() -> Int { coordinator.rows.filter { $0.origin == group && $0.session != nil }.count }
+        let previous = count()
         print("History load-more event: \(group.rawValue), row=\(row), visible=\(table.visibleRect)")
         try await clickHistoryRow(row, table: table)
-        do { try await wait { !coordinator.rows.contains { $0.origin == group && $0.more } } }
+        do { try await wait { !coordinator.isAnimatingDisclosure && count() > previous } }
         catch {
-            throw PerchError("History load-more event failed: \(group.rawValue), expanded=\(coordinator.expandedLists.contains(group)), rows=\(coordinator.rows.count), originalRow=\(row), currentRow=\(coordinator.rows.firstIndex { $0.origin == group && $0.more }.map(String.init) ?? "none")")
+            throw PerchError("History load-more event failed: \(group.rawValue), before=\(previous), after=\(count()), originalRow=\(row)")
         }
     }
     static func historyDirectoryPaginationUI() async throws {
@@ -105,7 +107,7 @@ extension AISelfCheck {
         var opened: UUID?, created: AIHistoryGroup?
         let list = AIHistoryList(conversations: Array(sessions.reversed()), active: sessions[0].id,
             open: { opened = $0 }, delete: { _ in }, fork: { _ in },
-            newChatInGroup: { created = $0 }, providers: [provider])
+            newChatInGroup: { created = $0 }, providers: [provider], pageSize: .all)
         let host = NSHostingView(rootView: list)
         let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 300, height: 650),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -178,7 +180,7 @@ extension AISelfCheck {
             !coordinator.isAnimatingDisclosure && ids(personalGroup).count == 5 &&
                 coordinator.rows.contains { $0.origin == personalGroup && $0.more }
         }
-        guard !coordinator.expandedLists.contains(personalGroup),
+        guard coordinator.pageLimits[personalGroup] == nil,
               coordinator.lastDisclosure[personalGroup]!.timeIntervalSinceNow > -2,
               ids(workGroup).count == 3 else {
             throw PerchError("Expired disclosure failed to restore five rows after a rapid reversal")
@@ -218,7 +220,7 @@ extension AISelfCheck {
         coordinator.parent.providers[0].agent?.directory = "/synthetic/changed"
         coordinator.parent.providers[0].name = "Renamed directory fixture"
         coordinator.refresh()
-        guard ids(personalGroup).count == 7, coordinator.expandedLists.contains(personalGroup),
+        guard ids(personalGroup).count == 7, coordinator.pageLimits[personalGroup] != nil,
               coordinator.rows[header(personalGroup)].origin == personalGroup else {
             throw PerchError("Provider updates moved bound history or reset list expansion")
         }
@@ -234,7 +236,7 @@ extension AISelfCheck {
         }
         coordinator.parent.reorderDirectories([workGroup, personalGroup])
         guard moved == [workGroup, personalGroup], header(workGroup) < header(personalGroup),
-              coordinator.expandedLists.contains(personalGroup), ids(personalGroup).count == 7 else {
+              coordinator.pageLimits[personalGroup] != nil, ids(personalGroup).count == 7 else {
             throw PerchError("Directory preference order reset history expansion")
         }
         try await wait { !coordinator.isAnimatingDisclosure }
@@ -289,7 +291,7 @@ extension AISelfCheck {
         }
         coordinator.parent = AIHistoryList(conversations: sessions, active: nil, open: { _ in },
             delete: { _ in }, fork: { _ in }, archived: true, providers: [provider])
-        coordinator.expandedLists = []; coordinator.refresh()
+        coordinator.pageLimits.removeAll(); coordinator.refresh()
         guard ids(.chat).count == 5, ids(personalGroup).count == 5,
               !coordinator.rows.contains(where: { $0.origin == .recent }) else {
             throw PerchError("Archived history did not use the same directory and pagination rules")
@@ -313,12 +315,14 @@ extension AISelfCheck {
             throw PerchError("Directory drafts did not preserve their path, reuse or default new-chat semantics")
         }
         ai.reorderDirectories([workGroup, personalGroup])
+        ai.reorderHistorySections([.agent(provider.id), .chat, .web, .recent])
         ai.setDirectoryPreference(personalGroup, pinned: true, hidden: true)
         let restored = AIController(defaults: defaults, conversationDirectory: directory)
         defer { restored.shutdown() }
         guard restored.directoryPreferences.map(\.group) == [workGroup, personalGroup],
               restored.directoryPreferences.last?.pinned == true,
               restored.directoryPreferences.last?.hidden == true,
+              restored.historySectionOrder == [AIHistoryGroup.agent(provider.id), .chat, .web, .recent].map(\.rawValue),
               restored.drafts[previous] == "Synthetic draft" else {
             throw PerchError("Directory ordering, pin, removal or drafts did not survive reopening")
         }
@@ -355,7 +359,19 @@ extension AISelfCheck {
         }
         try await wait { window.isKeyWindow && find(host)?.numberOfRows == 21 }
         let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
-        for group in [AIHistoryGroup.chat, .web, .recent] { try await loadHistory(group, table: table) }
+        func count(_ group: AIHistoryGroup) -> Int {
+            coordinator.rows.filter { $0.origin == group && $0.session != nil }.count
+        }
+        for (size, expected) in [(AIHistoryPageSize.ten, 15), (.ten, 25), (.twenty, 45), (.all, 60)] {
+            coordinator.parent.pageSize = size
+            try await loadHistory(.recent, table: table)
+            guard count(.recent) == expected, count(.chat) == 5, count(.web) == 5,
+                  coordinator.rows.contains(where: { $0.origin == .recent && $0.more }) == (expected < 60) else {
+                throw PerchError("History page \(size.rawValue) did not append to \(expected) without changing other groups")
+            }
+        }
+        for group in [AIHistoryGroup.chat, .web] { try await loadHistory(group, table: table) }
+        print("PASS: native load more adds 10, 10, 20 and the remainder, independently of other groups")
         guard table.numberOfRows == 123 else { throw PerchError("Load more did not expose complete sticky fixtures") }
         func header(_ group: AIHistoryGroup) -> Int {
             coordinator.rows.firstIndex { $0.session == nil && $0.origin == group }!
@@ -546,7 +562,7 @@ extension AISelfCheck {
             }
             let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: nil,
                 open: { _ in }, delete: { _ in }, fork: { _ in }, archived: group != .recent,
-                providers: agent ? [provider] : []))
+                providers: agent ? [provider] : [], pageSize: .all))
             let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 300),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = host; window.makeKeyAndOrderFront(nil)
@@ -657,7 +673,7 @@ extension AISelfCheck {
             var opened: UUID?
             let active = group == .web ? sessions.last!.id : sessions[0].id
             let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: active,
-                open: { opened = $0 }, delete: { _ in }, fork: { _ in }, archived: group == .web))
+                open: { opened = $0 }, delete: { _ in }, fork: { _ in }, archived: group == .web, pageSize: .all))
             let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: height),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = host; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -738,7 +754,7 @@ extension AISelfCheck {
     static func historyDisclosureUI() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
-            historyFloatingHeadersUI, historyDirectoryPaginationUI
+            historySectionDragUI, historyFloatingHeadersUI, historyDirectoryPaginationUI
         ]
         var failures: [String] = []
         for check in checks {
@@ -761,7 +777,7 @@ extension AISelfCheck {
                 return session
             }
             let host = NSHostingView(rootView: AIHistoryList(conversations: sessions, active: sessions[8].id,
-                open: { _ in }, delete: { _ in }, fork: { _ in }))
+                open: { _ in }, delete: { _ in }, fork: { _ in }, pageSize: .all))
             let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 500),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = host; window.makeKeyAndOrderFront(nil)
@@ -773,9 +789,9 @@ extension AISelfCheck {
             try await wait { NSApp.isActive && window.isKeyWindow && find(host)?.conversationIDs.contains(sessions[8].id) == true }
             let table = find(host)!
             func pressHeader(_ title: String = "网页对话", fraction: CGFloat = 0.5) throws {
-                let header = (0..<table.numberOfRows).first {
+                guard let header = (0..<table.numberOfRows).first(where: {
                     (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell)?.textField?.stringValue == title
-                }!
+                }) else { throw PerchError("History header was missing: \(title)") }
                 if !table.visibleRect.contains(table.rect(ofRow: header)) { table.scrollRowToVisible(header) }
                 table.layoutSubtreeIfNeeded()
                 let headerView = table.rowView(atRow: header, makeIfNecessary: true)!
@@ -802,9 +818,11 @@ extension AISelfCheck {
                       hit?.isDescendant(of: table) == true || hit?.isDescendant(of: headerView) == true else {
                     throw PerchError("History disclosure was blocked in the native window event path: title=\(title), hit=\(String(describing: hit)), header=\(headerView.frame), point=\(location)")
                 }
-                SelfTests.click(location, in: window)
-                while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                    NSApp.sendEvent(release)
+                let time = ProcessInfo.processInfo.systemUptime
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                        timestamp: time + (type == .leftMouseUp ? 0.04 : 0), windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
                 }
             }
             func animatedLayers(_ layer: CALayer?) -> [CALayer] {
@@ -976,9 +994,14 @@ extension AISelfCheck {
             }
         }
         print("PASS: native history disclosure event path, visible collapse/expand frames, full-row clicks and content refreshes")
+    }
+
+    static func historySectionDragUI() async throws {
         var firstAgent = AIConfiguration(provider: .custom)
-        firstAgent.name = "Fixture Agent A"; firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default")
+        firstAgent.name = "Fixture Agent A"
+        firstAgent.agent = ACPConfiguration(executable: "/synthetic/agent", directory: "/synthetic/default", enabled: true)
         var secondAgent = firstAgent; secondAgent.id = UUID(); secondAgent.name = "Fixture Agent B"
+        secondAgent.agent?.enabled = false
         var direct = AISession(), first = AISession(), second = AISession()
         direct.summaryTitle = "Direct fixture"
         first.providerID = firstAgent.id; first.origin = .web; first.summaryTitle = "Agent A fixture"
@@ -1022,12 +1045,36 @@ extension AISelfCheck {
         }
         print("PASS: named Agent history groups, webpage isolation, native independent disclosure and rename identity")
         let headers = coordinator.rows.filter { $0.isHeader && $0.origin.depth == 0 }.map(\.origin)
-        guard headers == [.chat, .web, .agent(secondAgent.id), .agent(firstAgent.id), .recent],
-              (table.rowView(atRow: coordinator.rows.firstIndex { $0.origin == .agent(secondAgent.id) && $0.session == nil }!,
-                  makeIfNecessary: true) as? AIHistoryRow)?.separatesAgents == true,
-              (table.rowView(atRow: coordinator.rows.firstIndex { $0.origin == .web && $0.session == nil }!,
-                  makeIfNecessary: true) as? AIHistoryRow)?.separatesAgents == false else {
-            throw PerchError("History group order does not separate built-in and external conversations")
+        guard headers == [.chat, .web, .agent(secondAgent.id), .agent(firstAgent.id), .recent] else {
+            throw PerchError("Default history section order changed")
+        }
+        let group = AIHistoryGroup.agent(firstAgent.id)
+        let source = coordinator.rows.firstIndex { $0.isHeader && $0.origin == group }!
+        let expandedSource = coordinator.rows.firstIndex { $0.isHeader && $0.origin == .agent(secondAgent.id) }!
+        guard let collapsedPreview = table.directoryDragPreview(source),
+              let expandedPreview = table.directoryDragPreview(expandedSource),
+              abs(collapsedPreview.frame.height - table.rect(ofRow: source).height) < 1,
+              expandedPreview.frame.maxY >= table.rect(ofRow: expandedSource + 2).maxY - 1,
+              expandedPreview.image.tiffRepresentation != nil else {
+            throw PerchError("Drag preview must include the title, directory and visible conversation rows together")
+        }
+        let board = NSPasteboard(name: .init("history-\(UUID())"))
+        defer { board.releaseGlobally() }
+        guard let writer = coordinator.tableView(table, pasteboardWriterForRow: source) else {
+            throw PerchError("Top-level header is not a drag source")
+        }
+        board.writeObjects([writer])
+        let drag = BookmarkTestDrag(board: board, table: table)
+        drag.draggingLocation = table.convert(NSPoint(x: 20, y: table.rect(ofRow: 0).minY + 2), to: nil)
+        coordinator.parent.reorderSections = { [weak coordinator] in coordinator?.parent.sectionOrder = $0.map(\.rawValue) }
+        coordinator.beginDirectoryDrag(source)
+        guard table.draggingUpdated(drag) == .move, coordinator.rows.first?.origin == group,
+              coordinator.collapsed.contains(group), table.performDragOperation(drag) else {
+            throw PerchError("Top-level drag did not preview and drop a collapsed section in place")
+        }
+        coordinator.endDirectoryDrag(.move)
+        guard coordinator.rows.first?.origin == group && coordinator.collapsed.contains(group) else {
+            throw PerchError("Top-level drop lost the committed order or reopened the section")
         }
         let suite = "dev.perch.history-group.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
@@ -1036,6 +1083,18 @@ extension AISelfCheck {
         directProvider.name = "Direct fixture"; directProvider.models = ["fixture"]; directProvider.model = "fixture"
         defaults.set(try JSONEncoder().encode([directProvider, firstAgent, secondAgent]), forKey: "aiProviders")
         let ai = AIController(defaults: defaults)
+        let agentDraft = ai.newChatOwner(context: UUID(), previous: UUID())
+        ai.selectNewChatExecutor(firstAgent.id, tab: agentDraft)
+        ai.updateUserDraft("Carry this draft", owner: agentDraft)
+        let freshChat = ai.newChatOwner(context: UUID(), previous: agentDraft)
+        guard ai.provider(for: agentDraft).id == firstAgent.id, ai.provider(for: freshChat).id == directProvider.id,
+              ai.drafts[freshChat] == "Carry this draft" else {
+            throw PerchError("Choosing an Agent must not change the default Chat executor or discard the draft")
+        }
+        ai.selectNewChatExecutor(nil, tab: agentDraft)
+        guard ai.provider(for: agentDraft).id == directProvider.id, ai.drafts[agentDraft] == "Carry this draft" else {
+            throw PerchError("Switching an empty draft back to Chat lost its input")
+        }
         let previous = ai.newChatOwner(context: AIController.homeID, previous: UUID())
         ai.drafts[previous] = "Keep this draft"
         ai.composerSelections[previous] = (2, 5, 10, true)

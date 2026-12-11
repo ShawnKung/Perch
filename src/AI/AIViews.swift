@@ -9,7 +9,6 @@ struct AISearchMenu: View {
     var body: some View {
         let resolved = ai.provider(for: tab).resolved(for: ai.model(for: tab), searching: true)
         let native = resolved.nativeSearch.definition(protocol: resolved.apiProtocol) != nil
-        let choice = ai.searchChoice(for: tab)
         let enabled = ai.searchEnabled(for: tab)
         HStack(spacing: 2) {
             Button {
@@ -28,25 +27,30 @@ struct AISearchMenu: View {
                 .accessibilityLabel("联网搜索")
                 .accessibilityValue(enabled ? "开启" : "关闭")
                 .help(enabled ? "联网已开启 · 点击关闭" : "联网已关闭 · 点击开启")
-            Menu {
-                Picker("联网方式", selection: Binding(get: { choice }, set: { ai.setSearchSource($0, tab: tab) })) {
-                    (Text("自动") + Text("    \(ai.automaticSearchTitle(for: tab))").foregroundColor(.secondary))
-                        .tag(AISearchChoice.automatic)
-                    Text(native ? "模型原生搜索" : "模型原生搜索（未启用）")
-                        .tag(AISearchChoice.native).disabled(!native)
-                    if let search = ai.searchConfiguration {
-                        Text("独立搜索 · \(search.name)").tag(AISearchChoice.deepSeek).disabled(!ai.searchHasKey)
-                    } else if choice == .deepSeek {
-                        Text("独立搜索（未配置）").tag(AISearchChoice.deepSeek).disabled(true)
-                    }
-                }.pickerStyle(.inline).labelsHidden()
-            } label: {
+            PerchDropdown(trigger: {
                 Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.gray).frame(width: 18, height: 28).contentShape(Rectangle())
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }) { dismiss in
+                searchRow(.automatic, title: "自动", detail: ai.automaticSearchTitle(for: tab), dismiss: dismiss)
+                searchRow(.native, title: native ? "模型原生搜索" : "模型原生搜索（未启用）", dismiss: dismiss)
+                    .disabled(!native)
+                searchRow(.deepSeek, title: ai.searchConfiguration.map { "独立搜索 · \($0.name)" } ?? "独立搜索（未配置）",
+                          dismiss: dismiss).disabled(!ai.searchHasKey)
+            }.fixedSize()
                 .accessibilityLabel("选择联网方式")
                 .help("选择自动、模型原生搜索或独立搜索供应商")
         }
+    }
+
+    private func searchRow(_ choice: AISearchChoice, title: String, detail: String? = nil, dismiss: @escaping () -> Void) -> some View {
+        let selected = ai.searchChoice(for: tab) == choice
+        return PerchDropdownRow(action: { ai.setSearchSource(choice, tab: tab); dismiss() }) {
+            HStack {
+                Image(systemName: "checkmark").opacity(selected ? 1 : 0).accessibilityHidden(true)
+                Text(title)
+                if let detail { Spacer(); Text(detail).font(.caption).foregroundStyle(Style.muted) }
+            }
+        }.accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -450,23 +454,25 @@ struct AIChatSidebar: View {
                 if !fullPage {
                     Button(action: newChat) { Image(systemName: "square.and.pencil") }.help("新对话")
                         .accessibilityLabel("新对话")
-                    Menu {
+                    PerchDropdown(trigger: {
+                        Image(systemName: "clock").frame(width: 22, height: 24)
+                    }) { dismiss in
                         let records = ai.conversations(for: store.currentPageURL)
-                        if records.isEmpty { Text("此网页暂无历史对话") }
+                        if records.isEmpty { Text("此网页暂无历史对话").font(.caption).foregroundStyle(Style.muted).padding(8) }
                         ForEach(records) { record in
-                            Button {
+                            PerchDropdownRow(action: {
+                                dismiss()
                                 guard record.id != session.id else { return }
                                 store.openSidebarConversation(record.id)
-                            } label: {
+                            }) {
                                 if record.id == session.id { Label(record.title, systemImage: "checkmark") }
                                 else { Text(record.title) }
                             }
+                            .accessibilityAddTraits(record.id == session.id ? .isSelected : [])
                         }
                         Divider()
-                        Button("全部历史对话…") { store.openChat(owner: tab) }
-                    } label: { Image(systemName: "clock") }
-                        .menuStyle(.borderlessButton).fixedSize()
-                        .help("历史对话").accessibilityLabel("历史对话")
+                        PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab) }) { Text("全部历史对话…") }
+                    }.fixedSize().help("历史对话").accessibilityLabel("历史对话")
                 }
                 if !fullPage {
                     Button { store.openChat(owner: tab) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.help("打开完整 Chat")
@@ -515,7 +521,10 @@ struct AIChatSidebar: View {
                           directoryPreferences: ai.directoryPreferences,
                           pinDirectory: { ai.setDirectoryPreference($0, pinned: $1) },
                           removeDirectory: { ai.setDirectoryPreference($0, hidden: true) },
-                          reorderDirectories: { ai.reorderDirectories($0) })
+                          reorderDirectories: { ai.reorderDirectories($0) },
+                          sectionOrder: ai.historySectionOrder,
+                          reorderSections: { ai.reorderHistorySections($0) },
+                          pageSize: store.settings.aiHistoryPageSize)
                 .id(showArchived)
             HStack {
                 Button(showArchived ? "返回历史对话" : "已归档对话") { showArchived.toggle() }

@@ -1,10 +1,18 @@
 :root{color-scheme:light;--perch-accent:#3c5f9f;--perch-mint:#d4e0f5;--perch-sidebar:#fefeff;--perch-hover:#eff3fb;--perch-line:#cdd7ea;--perch-paper:#ffffff;--perch-ink:#292f40;--perch-muted:#5a6277;--paper:var(--perch-paper);--ink:var(--perch-ink);--muted:var(--perch-muted)}
 *{box-sizing:border-box}
+.perch-select-options{position:fixed;z-index:1000;width:max-content;max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--perch-line);border-radius:10px;background:var(--perch-paper);color:var(--perch-ink);box-shadow:0 5px 15px #18233d25;font:inherit;text-align:left;user-select:none}
+.perch-select-options>[role=option]{display:grid;grid-template-columns:14px minmax(0,1fr);align-items:center;column-gap:6px;min-height:30px;padding:4px 9px;border-radius:6px;overflow-wrap:anywhere;cursor:pointer}
+.perch-select-options>[role=option]::before{content:""}
+.perch-select-options>[aria-selected=true]::before{content:"✓";color:var(--perch-accent)}
+.perch-select-options>[aria-disabled=true]{opacity:.48;cursor:default}
+.perch-select-options>[aria-disabled=false]:hover{background:var(--perch-hover)}
+.perch-select-options>.active{background:var(--perch-mint)}
 html,body{margin:0;min-height:100%;background:var(--paper);color:var(--ink);font:13px -apple-system,BlinkMacSystemFont,sans-serif}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0}
 button:disabled{cursor:default;color:var(--muted)}
-input:focus-visible{outline:2px solid var(--perch-accent);outline-offset:3px}
+.perch-select-options .option-detail{color:var(--perch-muted);font-size:.92em;text-align:right;justify-self:end}
+.perch-select-options:has(.option-detail)>[role=option]{grid-template-columns:14px minmax(0,1fr) auto}
 button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [hidden]{display:none!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

@@ -428,7 +428,6 @@ struct PasswordFillButton: View {
     @ObservedObject var store: Store
     @ObservedObject var browser: Browser
     @ObservedObject var vault: PasswordVault
-    @State private var showing = false
     init(store: Store, browser: Browser) {
         self.store = store; self.browser = browser; self.vault = store.passwords
     }
@@ -439,28 +438,27 @@ struct PasswordFillButton: View {
     var body: some View {
         HStack(spacing: 0) {
             if !choices.isEmpty {
-                GlyphButton(symbol: "key", label: "填入已保存的密码", size: 26) {
-                    showing = true
-                }.popover(isPresented: $showing) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("选择账号填入").font(.headline)
-                        ForEach(choices) { item in
-                            Button(item.username.isEmpty ? "无用户名的账号" : item.username) {
-                                showing = false
-                                Task { @MainActor in
-                                    do { try await PasswordBridge.fill(item, in: browser.webView) }
-                                    catch { store.notice = error.localizedDescription }
-                                }
+                PerchDropdown(trigger: {
+                    Image(systemName: "key").font(.system(size: 14, weight: .medium)).frame(width: 26, height: 26)
+                }) { dismiss in
+                    Text("选择账号填入").font(.caption).foregroundStyle(Style.muted).padding(8)
+                    ForEach(choices) { item in
+                        PerchDropdownRow(action: {
+                            dismiss()
+                            guard choices.contains(item) else { return }
+                            Task { @MainActor in
+                                do { try await PasswordBridge.fill(item, in: browser.webView) }
+                                catch { store.notice = error.localizedDescription }
                             }
-                        }
-                        Divider()
-                        Button("管理密码") { showing = false; store.openSettings(.passwords) }
-                    }.padding(16).frame(minWidth: 220)
+                        }) { Text(item.username.isEmpty ? "无用户名的账号" : item.username) }
+                    }
+                    Divider()
+                    PerchDropdownRow(action: { dismiss(); store.openSettings(.passwords) }) { Text("管理密码") }
                 }
+                .foregroundStyle(Style.muted).help("填入已保存的密码").accessibilityLabel("填入已保存的密码")
+                .id(choices.map(\.id)).id(browser.address)
             }
         }
         .task { try? vault.load() }
-        .onChange(of: browser.address) { _ in showing = false }
-        .onChange(of: choices) { _ in showing = false }
     }
 }

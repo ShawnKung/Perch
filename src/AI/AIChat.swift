@@ -18,6 +18,8 @@ final class AIController: ObservableObject {
     private var readingPositions: [UUID: AIReadingPosition] = [:]
     @Published private(set) var conversations: [UUID: AISession] = [:]
     @Published private(set) var directoryPreferences: [AIDirectoryPreference] = []
+    @Published private(set) var historySectionOrder: [String] = []
+    private let unconfiguredChat = AIConfiguration()
     @Published private(set) var storageError: String?
     @Published var drafts: [UUID: String] = [:] { didSet { scheduleConversationSave() } }
     @Published var draftQuotes: [UUID: AIQuote] = [:] { didSet { scheduleConversationSave() } }
@@ -151,6 +153,7 @@ final class AIController: ObservableObject {
                     }
                     conversations = archive.conversations
                     directoryPreferences = archive.directoryPreferences ?? []
+                    historySectionOrder = archive.historySectionOrder ?? []
                     for id in Array(conversations.keys) { conversations[id]?.finishActivity(searchStatus: "搜索已中断") }
                     for (tab, id) in archive.tabs { sessions[tab] = conversations[id] }
                     for (owner, draft) in archive.drafts ?? [:] {
@@ -249,7 +252,7 @@ final class AIController: ObservableObject {
             let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
                                                 drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
                                                 modelReasoningEfforts: modelReasoningEfforts,
-                                                directoryPreferences: directoryPreferences)
+                                                directoryPreferences: directoryPreferences, historySectionOrder: historySectionOrder)
             let data = try JSONEncoder().encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
@@ -292,6 +295,14 @@ final class AIController: ObservableObject {
         }
         directoryPreferences.removeAll { groups.contains($0.group) }
         directoryPreferences.append(contentsOf: ordered)
+        saveConversations()
+    }
+    func reorderHistorySections(_ groups: [AIHistoryGroup]) {
+        guard groups.allSatisfy({ $0.depth == 0 }), Set(groups).count == groups.count else { return }
+        let order = groups.map(\.rawValue)
+        let updated = order + historySectionOrder.filter { !order.contains($0) }
+        guard historySectionOrder != updated else { return }
+        historySectionOrder = updated
         saveConversations()
     }
     func readingPosition(for id: UUID) -> AIReadingPosition? {
@@ -411,10 +422,21 @@ final class AIController: ObservableObject {
         configuration = value; hasKey = keyedProviders.contains(id)
         defaults.set(id.uuidString, forKey: "aiSelectedProvider")
     }
+    var defaultChatProvider: AIConfiguration {
+        providers.first { $0.id == newChatModel?.providerID && $0.agent == nil }
+            ?? (configuration.agent == nil ? configuration : providers.first { $0.agent == nil } ?? unconfiguredChat)
+    }
+    private func preferredChatModel(_ provider: AIConfiguration) -> String {
+        let preferred = newChatModel?.providerID == provider.id ? newChatModel?.model : nil
+        return preferred.flatMap { provider.models.contains($0) ? $0 : nil } ?? provider.model
+    }
     func provider(for tab: UUID) -> AIConfiguration {
         let session = sessions[tab]
-        let id = session?.providerID ?? (session?.messages.isEmpty != false ? newChatModel?.providerID : nil)
-        var provider = providers.first(where: { $0.id == id }) ?? configuration
+        let preferred = session?.providerID ?? (session?.messages.isEmpty != false ? newChatModel?.providerID : nil)
+        var provider = providers.first(where: {
+            $0.id == preferred && (session?.providerID != nil || $0.agent == nil)
+        }) ?? ((tab == Self.homeID || session?.providerID != nil) && session?.messages.isEmpty != false
+            ? defaultChatProvider : configuration)
         if var agent = provider.agent {
             agent.directory = session?.agentBinding?.configuration.directory ?? session?.agentDirectory ?? agent.directory
             provider.agent = agent
@@ -471,8 +493,23 @@ final class AIController: ObservableObject {
         return selected.flatMap { value.models.contains($0) ? $0 : nil } ?? value.model
     }
     func selectModel(_ model: String, provider id: UUID, tab: UUID) {
-        guard !isConfiguringAgent(for: tab),
-              let selectedProvider = providers.first(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
+        guard let selectedProvider = providers.first(where: { $0.id == id && ($0.agent != nil ? model.isEmpty : $0.models.contains(model)) }) else { return }
+        selectModel(model, using: selectedProvider, tab: tab)
+    }
+    func selectNewChatExecutor(_ id: UUID?, tab: UUID) {
+        guard sessions[tab]?.messages.isEmpty != false, sessions[tab]?.requestID == nil,
+              sessions[tab]?.isArchived != true else { return }
+        if let id {
+            guard let agent = providers.first(where: { $0.id == id && $0.agent?.enabled == true }) else { return }
+            selectModel("", using: agent, tab: tab)
+        } else {
+            let provider = defaultChatProvider
+            selectModel(preferredChatModel(provider), using: provider, tab: tab)
+        }
+    }
+    private func selectModel(_ model: String, using selectedProvider: AIConfiguration, tab: UUID) {
+        guard !isConfiguringAgent(for: tab) else { return }
+        let id = selectedProvider.id
         let previousProvider = provider(for: tab), previousModel = self.model(for: tab)
         let externalChange = previousProvider.id != id &&
             (previousProvider.agent != nil || selectedProvider.agent != nil)
@@ -492,7 +529,7 @@ final class AIController: ObservableObject {
         let unchanged = sessions[tab]?.providerID == id && sessions[tab]?.model == model
         let effort = resolvedReasoningEffort(provider: selectedProvider, model: model,
             saved: unchanged ? sessions[tab]?.reasoningEffort : nil)
-        if sessions[tab]?.messages.isEmpty == true {
+        if sessions[tab]?.messages.isEmpty == true, selectedProvider.agent == nil {
             newChatModel = AIModelSelection(providerID: id, model: model, reasoningEffort: effort)
         }
         updateConversations([sessions[tab]!.id]) { session in
@@ -547,7 +584,7 @@ final class AIController: ObservableObject {
             let provider: AIConfiguration?
             switch group {
             case .agent(let id), .directory(let id, _): provider = providers.first { $0.id == id && $0.agent != nil }
-            case .chat, .web: provider = providers.first { $0.agent == nil && $0.id == configuration.id } ?? providers.first { $0.agent == nil }
+            case .chat, .web: provider = defaultChatProvider
             case .pinned, .recent: provider = self.provider(for: previous)
             }
             guard let provider else { return previous }
@@ -582,9 +619,7 @@ final class AIController: ObservableObject {
                 return owner
             }
             let owner = UUID()
-            let selectedModel = newChatModel?.providerID == provider.id &&
-                provider.models.contains(newChatModel?.model ?? "") ? newChatModel?.model ?? provider.model : provider.model
-            let model = provider.agent == nil ? selectedModel : ""
+            let model = provider.agent == nil ? preferredChatModel(provider) : ""
             var session = AISession(origin: group == .web ? .web : .chat, isPinned: group == .pinned,
                 providerID: provider.id, model: model,
                 reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
@@ -602,16 +637,24 @@ final class AIController: ObservableObject {
             quote: draftQuotes[previous])
         let hasDraft = !draft.text.isEmpty || !draft.files.isEmpty || !draft.references.isEmpty ||
             !draft.closedReferences.isEmpty || draft.quote != nil
+        func hasInput(_ owner: UUID) -> Bool {
+            drafts[owner]?.isEmpty == false || draftFiles[owner]?.isEmpty == false ||
+                draftReferences[owner]?.isEmpty == false || draftClosedReferences[owner]?.isEmpty == false || draftQuotes[owner] != nil
+        }
         let savedOwner = newChatOwners[context].flatMap {
-            sessions[$0]?.messages.isEmpty == true && sessions[$0]?.isArchived != true ? $0 : nil
+            sessions[$0]?.messages.isEmpty == true && sessions[$0]?.requestID == nil && sessions[$0]?.isArchived != true &&
+                provider(for: $0).agent == nil && sessions[$0]?.origin != .web && sessions[$0]?.isPinned != true ? $0 : nil
         }
-        let owner = savedOwner ?? (sessions[previous]?.messages.isEmpty != false &&
-            sessions[previous]?.isArchived != true ? previous : UUID())
+        let owner = savedOwner ?? (sessions[previous]?.messages.isEmpty != false && sessions[previous]?.requestID == nil &&
+            sessions[previous]?.isArchived != true && provider(for: previous).agent == nil &&
+            sessions[previous]?.origin != .web && sessions[previous]?.isPinned != true ? previous : UUID())
         if sessions[owner] == nil {
-            sessions[owner] = AISession(providerID: provider(for: owner).id, model: model(for: owner),
-                                        reasoningEffort: reasoningEffort(for: owner))
+            let provider = defaultChatProvider
+            let model = preferredChatModel(provider)
+            sessions[owner] = AISession(providerID: provider.id, model: model,
+                                        reasoningEffort: resolvedReasoningEffort(provider: provider, model: model))
         }
-        if hasDraft && owner != previous && savedOwner == nil {
+        if hasDraft && owner != previous && !hasInput(owner) {
             drafts[owner] = draft.text; draftFiles[owner] = draft.files
             draftReferences[owner] = draft.references; draftClosedReferences[owner] = draft.closedReferences
             draftQuotes[owner] = draft.quote

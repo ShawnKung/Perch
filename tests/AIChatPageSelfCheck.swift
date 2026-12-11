@@ -601,7 +601,7 @@ enum AIChatPageSelfCheck {
             (()=>{const control=document.getElementById('search-source-control'),button=document.getElementById('search-source'),
                 r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect(),
                 highlight=getComputedStyle(control,'::before');
-                return button.tagName==='BUTTON' && button.getAttribute('aria-haspopup')==='menu' &&
+                return button.tagName==='SELECT' && getComputedStyle(button).outlineStyle==='none' &&
                     button===document.activeElement && button.matches(':focus-visible') &&
                     Math.abs(r.x+r.width/2-icon.x-icon.width/2)<.01 &&
                     Math.abs(r.y+r.height/2-icon.y-icon.height/2)<.01 &&
@@ -617,17 +617,19 @@ enum AIChatPageSelfCheck {
                     to: URL(fileURLWithPath: path).appendingPathComponent("search-source-centered.png"))
             }
         }
-        let searchMenu = web.controller!.searchMenu()
-        precondition(searchMenu.items.count == 3)
-        let automaticTitle = searchMenu.items[0].attributedTitle!
-        precondition(automaticTitle.string == "自动\t" + store.ai.automaticSearchTitle(for: web.controller!.owner))
-        precondition(automaticTitle.attribute(.foregroundColor, at: automaticTitle.length - 1, effectiveRange: nil) as? NSColor == .secondaryLabelColor)
-        let paragraph = automaticTitle.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as! NSParagraphStyle
-        precondition(paragraph.tabStops.first?.alignment == .right)
-        let detailFont = automaticTitle.attribute(.font, at: automaticTitle.length - 1, effectiveRange: nil) as! NSFont
-        precondition(detailFont.pointSize == searchMenu.font.pointSize - 1)
-        precondition(automaticTitle.attribute(.baselineOffset, at: automaticTitle.length - 1, effectiveRange: nil) is CGFloat)
-        print("PASS: native Tab focuses search menu; icon/highlight centers, hit area and automatic route subtitle align")
+        try await fixture.key(125, "\u{F701}")
+        try await check(web, """
+            (()=>{ const list=document.getElementById('perch-select-options'), items=list?.children;
+                const title=items?.[0]?.firstElementChild, detail=items?.[0]?.querySelector('.option-detail');
+                if(items?.length!==3 || title?.textContent!=='自动' || detail?.textContent!==expected)return false;
+                const a=title.getBoundingClientRect(),b=detail.getBoundingClientRect();
+                return b.left>a.left && Math.abs(a.top+a.height/2-b.top-b.height/2)<1;
+            })()
+            """, "联网方式下拉列表没有显示且对齐自动选择的说明",
+                       arguments: ["expected": store.ai.automaticSearchTitle(for: web.controller!.owner)])
+        try await fixture.key(53, "\u{1b}")
+        try await waitFor(web, "!document.querySelector('.perch-select-options')")
+        print("PASS: Tab and arrow keys open the borderless search dropdown; route subtitle aligns")
         try await toolbarCursor(fixture: fixture, web: web)
         try await fixture.click("#model-button", web: web)
         try await fixture.click("[data-model-pane='model']", web: web)
@@ -939,7 +941,8 @@ enum AIChatPageSelfCheck {
         try await AISelfCheck.wait { store.ai.draftReferences[owner]?.count == 3 }
         try await waitFor(web, "document.querySelectorAll('#references .chip').length===3")
         try await fixture.key(53, "\u{1b}")
-        try await check(web, "document.getElementById('references').hidden", "Escape 没有收起网页引用")
+        try await check(web, "document.getElementById('references').inert", "Escape 后网页引用仍可操作")
+        try await waitFor(web, "document.getElementById('references').hidden")
         store.ai.draftReferences[owner] = []
         try await waitFor(web, "document.getElementById('draft-items').children.length===0")
         print("PASS: two visible webpage chips, +N expansion, native remove/Escape and empty draft spacing")

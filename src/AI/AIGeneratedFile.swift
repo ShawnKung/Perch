@@ -126,22 +126,35 @@ struct AIGeneratedFileCard: View {
                         complete(.success(try file.download(to: directory)))
                     } catch { complete(.failure(error)) }
                 }.help("保存到下载文件夹")
-                Menu {
-                    Button("另存为…") { file.saveAs(window: NSApp.keyWindow, completion: complete) }
-                    Button("复制源码") {
+                PerchDropdown(trigger: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }) { dismiss in
+                    PerchDropdownRow(action: { dismiss(); file.saveAs(window: NSApp.mainWindow, completion: complete) }) {
+                        Text("另存为…")
+                    }
+                    PerchDropdownRow(action: {
+                        dismiss()
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(file.content, forType: .string)
-                    }
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("文件操作")
+                    }) { Text("复制源码") }
+                }.fixedSize().accessibilityLabel("文件操作")
             }
             if versions.count > 1 {
                 HStack {
-                    Picker("版本", selection: Binding(get: { selected.id }, set: { selectedID = $0 })) {
-                        ForEach(Array(versions.enumerated()), id: \.element.id) { index, value in
-                            Text("v\(index + 1)" + (value.id == self.file.id ? " · 此轮" : "")).tag(value.id)
+                    Text("版本")
+                    PerchDropdown(trigger: {
+                        HStack(spacing: 5) {
+                            Text(versionTitle(selected))
+                            Image(systemName: "chevron.down").font(.caption2)
                         }
-                    }.frame(maxWidth: 170)
+                    }) { dismiss in
+                        ForEach(versions) { value in
+                            PerchDropdownRow(action: { selectedID = value.id; dismiss() }) {
+                                HStack {
+                                    Image(systemName: "checkmark").opacity(selected.id == value.id ? 1 : 0).accessibilityHidden(true)
+                                    Text(versionTitle(value))
+                                }
+                            }.accessibilityAddTraits(selected.id == value.id ? .isSelected : [])
+                        }
+                    }.accessibilityLabel("版本").frame(maxWidth: 130)
                     Toggle("显示变更", isOn: $showChanges).toggleStyle(.checkbox)
                         .disabled(file.id == versions.first?.id)
                 }.font(.system(size: theme.chatFontSize(relativeTo: 10)))
@@ -173,6 +186,9 @@ struct AIGeneratedFileCard: View {
         }.buttonStyle(.plain).font(.system(size: theme.chatFontSize)).padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
             .onChange(of: file.content) { _ in savedURL = nil; error = nil }
+    }
+    private func versionTitle(_ value: AIGeneratedFile) -> String {
+        "v\((versions.firstIndex { $0.id == value.id } ?? 0) + 1)" + (value.id == file.id ? " · 此轮" : "")
     }
     private func source(_ file: AIGeneratedFile) -> some View {
                 ScrollView([.horizontal, .vertical]) {

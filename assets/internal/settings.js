@@ -128,32 +128,51 @@
     button.classList.add('settings-back');button.prepend(icon);return button;
   }
   let openMenu;
+  function dropdown(node, trigger, panel, position) {
+    const popup={node, trigger, panel, setOpen};
+    panel.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    trigger.addEventListener('click',()=>setOpen(openMenu!==popup));
+    node.append(trigger,panel);
+    function setOpen(open, immediate=false) {
+      if(open) {
+        if(openMenu!==popup)openMenu?.setOpen(false);
+        openMenu=popup;
+      } else if(openMenu===popup)openMenu=null;
+      trigger.setAttribute('aria-expanded',String(open));
+      window.perchFadePopup(panel,open,{immediate});
+      if(open)position?.();
+    }
+    return popup;
+  }
   function menu(title, label, ...items) {
-    const node=make('details','','settings-menu'), summary=make('summary',title), actions=make('div','','settings-menu-items');
-    summary.setAttribute('aria-label',label);
-    actions.append(...items); node.append(summary,actions);
-    node.addEventListener('toggle',()=>{
-      if(!node.open){actions.removeAttribute('style');if(openMenu===node)openMenu=null;return;}
-      if(openMenu&&openMenu!==node)openMenu.open=false;
-      openMenu=node;
-      const anchor=summary.getBoundingClientRect(), size=actions.getBoundingClientRect();
+    const node=make('div','','settings-menu'), trigger=make('button',title), actions=make('div','','settings-menu-items');
+    trigger.type='button';
+    trigger.setAttribute('aria-label',label);
+    actions.append(...items);
+    return dropdown(node,trigger,actions,()=>{
+      const anchor=trigger.getBoundingClientRect(), size=actions.getBoundingClientRect();
       actions.style.right=`${Math.max(8,innerWidth-anchor.right)}px`;
       const top=anchor.bottom+size.height+8<=innerHeight?anchor.bottom:anchor.top-size.height;
       actions.style.top=`${Math.max(8,top)}px`;
     });
-    return node;
   }
   document.addEventListener('click',event=>{
-    if(!openMenu)return;
-    if(!openMenu.contains(event.target)||event.target.closest('.settings-menu-items button'))openMenu.open=false;
+    if(!openMenu||event.target.closest('.perch-select-options'))return;
+    if(!openMenu.node.contains(event.target))openMenu.setOpen(false);
+    else if(openMenu.panel.contains(event.target)&&event.target.closest('button')) {
+      if(openMenu.panel.contains(document.activeElement))openMenu.trigger.focus({preventScroll:true});
+      openMenu.setOpen(false);
+    }
   });
   document.addEventListener('keydown',event=>{
-    if(!openMenu?.open||event.key!=='Escape')return;
+    if(!openMenu||event.key!=='Escape')return;
     event.preventDefault();
-    openMenu.open=false;openMenu.firstChild.focus({preventScroll:true});
+    const {trigger,setOpen}=openMenu;
+    setOpen(false);trigger.focus({preventScroll:true});
   });
   document.addEventListener('scroll',event=>{
-    if(openMenu&&!event.target.closest?.('.settings-menu-items'))openMenu.open=false;
+    if(openMenu&&!openMenu.panel.contains(event.target))openMenu.setOpen(false);
   },true);
   // WebKit does not preserve the order of keys in dictionaries from Swift.
   const snapshotKey = value => JSON.stringify(value, (_, item) =>
@@ -236,22 +255,22 @@
       const heading=make('div','','ai-editor-heading ai-page-heading');
       heading.append(backButton('返回 AI',back),make('h2',title));return heading;
     }
-    const providers=block('模型供应商'), cards=make('div','','ai-providers'), add=make('details','','ai-add');
-    add.append(make('summary','＋ 添加模型供应商','ai-add-trigger'),group(...state.ai.types.map(kind=>act(kind,()=>{
-      add.open=false;
+    const providers=block('模型供应商'), cards=make('div','','ai-providers'), add=make('div','','ai-add');
+    const addTrigger=make('button','＋ 添加模型供应商','ai-add-trigger');
+    addTrigger.type='button';
+    const addMenu=dropdown(add,addTrigger,group(...state.ai.types.map(kind=>act(kind,()=>{
       command('addProvider',{kind},()=>{
         const p=state.ai.draftProvider;
         if(p)openEditor(p);
       });
     }))));
     providers.append(cards,add);
-    document.addEventListener('click',e=>{if(!add.contains(e.target))add.open=false;});
-    add.addEventListener('keydown',e=>{
-      if(e.key==='Escape'&&add.open){add.open=false;add.firstChild.focus();}
-    });
     const reset=act('重置 AI 配置',()=>{if(confirm('重置无法读取的 AI 配置？'))send('reset');},'danger');
     providers.append(reset);
-    bind(()=>{reset.hidden=!state.ai.needsReset; add.hidden=state.ai.needsReset;});
+    bind(()=>{
+      reset.hidden=!state.ai.needsReset;add.hidden=state.ai.needsReset;
+      if(add.hidden&&openMenu===addMenu)addMenu.setOpen(false,true);
+    });
     replaceIfChanged(cards,()=>state.ai.providers.filter(p=>!p.agent),items=>items.map(p=>{
       const card=panel(p.name,`${p.automaticProtocol?'自动适配':p.protocol} · ${p.models.length} 个模型`,
         act('编辑',()=>openEditor(p)),act('删除',()=>{if(confirm('删除此模型供应商？'))send('deleteProvider',{id:p.id});},'danger'));
@@ -291,6 +310,9 @@
     bind(()=>{senderLabel.textContent=state.values.aiSendWithCommand?'⌘⏎':'⏎';});
     const general=make('div','','ai-panel');
     general.append(make('strong','发送消息按键'),senderPicker); block('常规').append(general);
+    const historyPageSize=select('aiHistoryPageSize',[['10','10 个'],['20','20 个'],['all','全部']]);
+    historyPageSize.setAttribute('aria-label','每次加载的会话数量');
+    block('历史对话').append(panel('每次加载的会话数量','',historyPageSize));
     block('流式动画').append(
       panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
       panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
@@ -548,7 +570,7 @@
         const name=make('span',label);name.title=label;
         row.append(name,menu('⋯',`${label}的操作`,act('查看',()=>send('reveal',{id:p.id})),
           act('复制',()=>send('copy',{id:p.id})), act('修改',()=>edit(p)),
-          act('删除',()=>{if(confirm('删除这个保存的密码？'))send('delete',{id:p.id});},'danger')));
+          act('删除',()=>{if(confirm('删除这个保存的密码？'))send('delete',{id:p.id});},'danger')).node);
         return row;
       }));
       if (!items.length) list.append(make('p','没有匹配的账号'));
@@ -747,7 +769,7 @@
       add.style.visibility=addFolder.style.visibility=selectionBar.style.visibility=g?'hidden':'';
       back.hidden=!folder;heading.classList.toggle('bookmark-subheading',Boolean(folder));
       heading.replaceChildren(back,make('strong',title),group(
-        ...(g?[menu('⋯',`${title}的操作`,...groupActions(g))]:[])));
+        ...(g?[menu('⋯',`${title}的操作`,...groupActions(g)).node]:[])));
       currentRows=[];
       const order=lib.sites.map(s=>s.id), sitesByFolder=new Map(), foldersByParent=new Map();
       for(const [items, key, map] of [[lib.sites,'folder',sitesByFolder],[lib.folders,'parent',foldersByParent]]){
@@ -781,10 +803,10 @@
         node.append(label,...inline,openRow);
         if(actions.length){
           const actionsMenu=menu('⋯',`${item.title}的操作`,...actions);
-          node.append(actionsMenu);
+          node.append(actionsMenu.node);
           node.addEventListener('contextmenu',e=>{
             e.preventDefault();
-            actionsMenu.open=true;actionsMenu.firstChild.focus();
+            actionsMenu.setOpen(true);actionsMenu.trigger.focus();
           });
         }
         return node;
@@ -882,7 +904,7 @@
       const total=items=>items.reduce((n,item)=>n+(item.children?total(item.children):1),0);
       const bookmarkCount=lib.sites.length+Object.values(lib.imported).reduce((n,items)=>n+total(items),0);
       footer.replaceChildren(...(g?[make('span'),make('small',`${g.hidden?'已隐藏':'已打开'} · ${tabs.length} 个标签`,'desc')]:
-        [group(open,remove,moveMenu,clipboard),make('small',`${bookmarkCount} 个书签`,'desc')]));
+        [group(open,remove,moveMenu.node,clipboard.node),make('small',`${bookmarkCount} 个书签`,'desc')]));
       syncSelection();
     }
     let dragging=[];
@@ -1080,9 +1102,7 @@
       old.titleHidden = $('title').hidden;
       old.focus = old.content.contains(document.activeElement) ? document.activeElement : null;
       old.leave?.();
-      if (openMenu) { openMenu.open = false; openMenu = null; }
-      const add = old.content.querySelector('.ai-add[open]');
-      if (add) add.open = false;
+      openMenu?.setOpen(false,true);
       window.perchClearSettingsSecrets();
       old.link.removeAttribute('aria-current');
       old.content.replaceWith(page.content);

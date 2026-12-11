@@ -2155,6 +2155,13 @@ final class LayoutSelfCheck {
         if let text = popup.firstResponder as? NSTextView {
             text.insertText("首页菜单合成书签", replacementRange: NSRange(location: 0, length: text.string.utf16.count))
         } else { check(false, "Name must receive native editing focus") }
+        await click("bookmark-editor-folder", window: popup)
+        if let dropdown = popup.childWindows?.first(where: { $0 is PerchDropdownWindow.Panel }) {
+            await click(editorFolder.title, window: dropdown)
+            check(store.bookmarkEditor.draft?.folderID == editorFolder.id && store.bookmarkEditor.window === popup,
+                  "Choosing a folder must update the draft without closing the bookmark editor")
+            store.bookmarkEditor.draft?.folderID = nil
+        } else { check(false, "Folder dropdown must open as a child without dismissing the editor") }
         await click("展示在首页", window: popup)
         await click("完成", window: popup)
         for _ in 0..<10 where store.bookmarkEditor.window != nil { await settle() }

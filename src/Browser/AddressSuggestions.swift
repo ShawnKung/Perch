@@ -190,6 +190,7 @@ struct AddressTextField: NSViewRepresentable {
 
 struct AddressEntry: View {
     @ObservedObject private var theme = PerchTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: Store
     var currentAddress = ""
     var focusShortcut = true
@@ -216,6 +217,7 @@ struct AddressEntry: View {
         suggestionRevision = store.suggestionRevision
     }
     private var request: Request { Request(text: text, revision: suggestionRevision, active: focused && editing) }
+    private var showsSuggestions: Bool { focused && editing && !items.isEmpty }
     var body: some View {
         AddressTextField(text: $text, focused: $focused, placeholder: "输入网址或搜索", focusShortcut: focusShortcut,
                          ownerTab: ownerTab,
@@ -229,26 +231,33 @@ struct AddressEntry: View {
                          }, command: handle)
             .frame(height: 22).padding(.horizontal, 8).padding(.vertical, 2)
             .overlay(alignment: .topLeading) {
-                if focused && editing && !items.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            Button { navigate(item.address) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: item.bookmark ? "bookmark.fill" : "clock").frame(width: 16)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.title.isEmpty ? item.address : item.title).font(.system(size: 12, weight: .medium))
-                                        Text(item.address).font(.system(size: 10)).foregroundStyle(Style.muted)
-                                    }.lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(index == selected ? Style.mint : Style.paper)
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }.background(Style.paper).clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
-                        .shadow(color: .black.opacity(0.12), radius: 8, y: 4).offset(y: 30)
+                ZStack(alignment: .topLeading) {
+                    if showsSuggestions {
+                        VStack(spacing: 0) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                Button { navigate(item.address) } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: item.bookmark ? "bookmark.fill" : "clock").frame(width: 16)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.title.isEmpty ? item.address : item.title).font(.system(size: 12, weight: .medium))
+                                            Text(item.address).font(.system(size: 10)).foregroundStyle(Style.muted)
+                                        }.lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(index == selected ? Style.mint : Style.paper)
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                        }.background(Style.paper).clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
+                            .shadow(color: .black.opacity(0.12), radius: 8, y: 4).offset(y: 30)
+                            .transition(.opacity)
+                    }
                 }
+                .allowsHitTesting(showsSuggestions)
+                .accessibilityHidden(!showsSuggestions)
+                .animation(reduceMotion ? nil : showsSuggestions ? .easeOut(duration: 0.16) : .easeIn(duration: 0.14),
+                           value: showsSuggestions)
             }
             .onAppear { text = homeTab.flatMap { store.homeAddressDrafts[$0]?[focusShortcut] } ?? currentAddress }
             .onChange(of: currentAddress) { value in if !focused { text = value } }
