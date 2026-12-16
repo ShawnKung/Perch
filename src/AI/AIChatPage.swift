@@ -60,6 +60,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var mermaidLoaded = false
     private var focusRequest: UUID?
     private var draftRevision = 0
+    private var childID: UUID?
+    private var childParent: UUID?
     private var thumbnails: [UUID: String] = [:]
     private var savedFiles: [UUID: URL] = [:]
     var openLocalFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
@@ -81,6 +83,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         if self.owner != owner {
             cancelFiles(); fileError = nil
             draftRevision = 0; focusRequest = nil
+            childID = nil; childParent = nil
         }
         self.store = store; controllerAI = ai; self.owner = owner; self.fullPage = fullPage
         guard web == nil else { return }
@@ -114,21 +117,49 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     func update() {
         guard ready, let store, let web, web.window != nil else { return }
         PerchTheme.shared.update(web)
-        let value = session
+        let parent = session
+        let acpChildren = parent.acpChildren ?? []
+        if childParent != parent.id || childID.map({ id in
+            acpChildren.contains { $0.id == id } || ai.subagent(id, owner: owner) != nil
+        }) != true {
+            childID = nil
+        }
+        childParent = parent.id
+        let child = childID.flatMap { ai.subagent($0, owner: owner) }
+        let acpChild = acpChildren.first { $0.id == childID }
+        let thread = child?.thread
+        let continuing = thread.map { ai.subagentBusy($0.id, owner: owner) } ?? false
+        var value = parent
+        if let thread {
+            value = AISession(id: thread.id, messages: thread.messages, error: thread.error,
+                              isArchived: parent.isArchived)
+            if continuing || child?.status == "running" { value.requestID = thread.id; value.phase = thread.phase }
+        } else if let acpChild {
+            value = AISession(id: acpChild.id, messages: acpChild.messages, isArchived: parent.isArchived)
+            if acpChild.status == "running" || acpChild.status == "requires_action" {
+                value.requestID = acpChild.id; value.phase = acpChild.phase
+            }
+        }
         let provider = ai.provider(for: owner)
         let messages: [[String: Any]] = value.messages.map { message in
             var result: [String: Any] = [
                 "id": message.id.uuidString, "role": message.role, "text": message.text,
-                "providerName": message.providerName ?? provider.name, "quote": encoded(message.quote),
+                "providerName": message.providerName ?? acpChild?.displayTitle ?? provider.name, "quote": encoded(message.quote),
                 "references": encoded(message.references), "source": message.source ?? "",
                 "sourceURL": message.sourceURL?.absoluteString ?? "", "reasoning": message.reasoning ?? "",
-                "researchTasks": encoded(message.displayedResearchTasks),
+                "researchTasks": message.displayedResearchTasks.map { task -> [String: Any] in
+                    var data: [String: Any] = ["title": task.title, "status": task.status, "findings": task.findings ?? "",
+                                               "events": encoded(task.events ?? [])]
+                    if let id = task.thread?.id { data["childID"] = id.uuidString }
+                    return data
+                },
                 "searchSources": encoded(message.searchSources ?? []), "searchStatus": message.searchStatus ?? "",
                 "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []
             ]
             result["agentTools"] = encoded(message.agentTools ?? [])
             result["agentBlocks"] = encoded(message.agentBlocks)
+            result["acpDirected"] = encoded(message.acpDirected)
             result["agentPlan"] = encoded(message.agentPlan ?? [])
             result["agentNotice"] = message.agentNotice ?? ""
             result["agentStopReason"] = message.agentStopReason ?? ""
@@ -255,6 +286,58 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["searchSources"] = sources
         state["automaticSearchTitle"] = ai.automaticSearchTitle(for: owner)
         state["colors"] = PerchTheme.shared.selection.webColors
+        state["parentConversation"] = parent.id.uuidString
+        state["parentTitle"] = parent.messages.isEmpty ? "" : parent.title
+        let tasks = childID.map { id in
+            parent.messages.first { $0.researchTasks?.contains { $0.thread?.id == id } == true }?.researchTasks ?? []
+        } ?? parent.messages.flatMap { $0.researchTasks ?? [] }
+        var children = tasks.compactMap { task -> [String: String]? in
+            task.thread.map { ["id": $0.id.uuidString, "title": task.title, "status": $0.phase != nil ? "running" : task.status] }
+        }
+        if child == nil {
+            children += acpChildren.filter { $0.parentID == acpChild?.parentID || (acpChild != nil && $0.parentID == acpChild?.id) }.map {
+                ["id": $0.id.uuidString, "title": $0.displayTitle,
+                 "status": ai.acpChildPermission($0.id, owner: owner) != nil ? "requires_action" : ($0.status ?? "unknown"),
+                 "nested": $0.parentID != nil && $0.parentID == acpChild?.id ? "true" : ""]
+            }
+        }
+        state["children"] = children
+        if let thread, let child {
+            state["child"] = thread.id.uuidString
+            state["childTitle"] = child.title
+            state["childStatus"] = child.status
+            state["childCanSend"] = child.status != "running" && !continuing
+            state["childCanStop"] = continuing || child.status == "running"
+            state["ready"] = true
+            state["draft"] = thread.draft
+            state["reading"] = encoded(thread.reading)
+            state["files"] = []; state["pages"] = []; state["references"] = []; state["closedReferences"] = []
+            state["queue"] = []; state["quote"] = NSNull(); state["selection"] = NSNull()
+            state["edit"] = ""; state["focus"] = ""; state["fileError"] = ""; state["loadingFiles"] = false
+            state["permission"] = NSNull(); state["retryConnection"] = false
+        } else if let acpChild {
+            let permission = ai.acpChildPermission(acpChild.id, owner: owner)
+            state["child"] = acpChild.id.uuidString
+            state["childTitle"] = acpChild.displayTitle
+            state["childStatus"] = permission != nil ? "requires_action" : (acpChild.status ?? "unknown")
+            state["childCanSend"] = false
+            state["childCanStop"] = parent.isArchived != true && acpChild.canCancel &&
+                (acpChild.status == "running" || acpChild.status == "requires_action" || permission != nil)
+            state["acpChild"] = true
+            state["childModelLabel"] = acpChild.modelLabel ?? ""
+            state["ready"] = true; state["draft"] = ""; state["reading"] = encoded(acpChild.reading)
+            state["files"] = []; state["pages"] = []; state["references"] = []; state["closedReferences"] = []
+            state["queue"] = []; state["quote"] = NSNull(); state["selection"] = NSNull()
+            state["edit"] = ""; state["focus"] = ""; state["fileError"] = ""; state["loadingFiles"] = false
+            state["permission"] = encoded(permission); state["retryConnection"] = false
+            var parents: [[String: String]] = [], seen: Set<UUID> = [acpChild.id]
+            var ancestor = acpChild.parentID
+            while let id = ancestor, seen.insert(id).inserted, let entry = acpChildren.first(where: { $0.id == id }) {
+                parents.append(["id": id.uuidString, "title": entry.displayTitle])
+                ancestor = entry.parentID
+            }
+            state["childAncestors"] = Array(parents.reversed())
+        }
         InternalPage.update(state, web: web)
     }
     private func focus() { focusRequest = UUID() }
@@ -284,6 +367,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         if let id {
             guard let value = ai.sessions.values.first(where: { $0.id == id }) ?? ai.conversations[id] else { return }
             selected = value
+        } else if let childID, let child = session.acpChildren?.first(where: { $0.id == childID }) {
+            selected = AISession(id: child.id, messages: child.messages, summaryTitle: child.displayTitle)
+        } else if let childID, let child = ai.subagent(childID, owner: owner), let thread = child.thread {
+            selected = AISession(id: thread.id, messages: thread.messages, summaryTitle: child.title)
         } else { selected = session }
         guard !selected.messages.isEmpty else { return }
         let value = selected.markdown, panel = NSSavePanel()
@@ -398,7 +485,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard InternalPage.accepts(message, web: web, matches: { $0 == AIChatScheme.url }),
+        guard InternalPage.accepts(message, web: web, matches: Self.matchesChatURL),
               let body = message.body as? [String: Any], let action = body["action"] as? String, let store else { return }
         if action == "ready" {
             ready = true
@@ -406,9 +493,78 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                                     in: nil, in: .defaultClient, completionHandler: nil)
             update(); return
         }
-        guard body["owner"] as? String == owner.uuidString,
-              body["conversation"] as? String == session.id.uuidString else { return }
+        guard body["owner"] as? String == owner.uuidString else { return }
         let id = (body["id"] as? String).flatMap(UUID.init(uuidString:))
+        if action == "conversationPath" {
+            guard web.window != nil, body["parent"] as? String == session.id.uuidString else { return }
+            if body["id"] != nil {
+                guard let id, ai.subagent(id, owner: owner) != nil ||
+                    session.acpChildren?.contains(where: { $0.id == id }) == true else { return }
+            }
+            if childID != id {
+                if childID != nil { markdown.citationPreview.close() }
+                childID = id; childParent = session.id; draftRevision = 0
+            }
+            update()
+            return
+        }
+        let child = childID.flatMap { ai.subagent($0, owner: owner)?.thread }
+        if let acpChild = session.acpChildren?.first(where: { $0.id == childID }) {
+            guard body["conversation"] as? String == acpChild.id.uuidString else { return }
+            switch action {
+            case "reading":
+                guard let id, acpChild.messages.contains(where: { $0.id == id }),
+                      let offset = body["offset"] as? Double, offset.isFinite else { return }
+                ai.rememberACPChild(acpChild.id, owner: owner, reading: AIReadingPosition(messageID: id, offset: offset))
+            case "stop":
+                guard web.window != nil else { return }
+                ai.stopSubagent(acpChild.id, owner: owner)
+            case "permission":
+                guard web.window != nil, let id, let option = body["option"] as? String else { return }
+                ai.answerACPChild(acpChild.id, owner: owner, permission: id, option: option)
+            case "copy":
+                guard let value = acpChild.messages.first(where: { $0.id == id })?.text else { return }
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
+            case "open":
+                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+            case "markdown":
+                if let payload = body["payload"] as? [String: Any] { markdown.handle(payload, web: web) }
+            default: break
+            }
+            return
+        }
+        guard body["conversation"] as? String == (child?.id ?? session.id).uuidString else { return }
+        if let child {
+            switch action {
+            case "reading":
+                guard let id, child.messages.contains(where: { $0.id == id }),
+                      let offset = body["offset"] as? Double, offset.isFinite else { return }
+                let position = AIReadingPosition(messageID: id, offset: offset)
+                guard child.reading != position else { return }
+                ai.updateSubagent(child.id, owner: owner) { $0.reading = position }
+            case "draft", "send":
+                guard web.window != nil, canEdit, let text = body["text"] as? String, text.utf8.count <= 256_000,
+                      let revision = body["revision"] as? Int, revision >= draftRevision else { return }
+                draftRevision = revision
+                ai.updateSubagent(child.id, owner: owner) { $0.draft = text }
+                if action == "send" { ai.sendSubagent(child.id, owner: owner) }
+                update()
+            case "stop":
+                ai.stopSubagent(child.id, owner: owner)
+            case "copy":
+                guard let value = child.messages.first(where: { $0.id == id })?.text else { return }
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
+            case "open":
+                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+            case "markdown":
+                if let payload = body["payload"] as? [String: Any] {
+                    if let selected = child.messages.first(where: { $0.id == id }) { markdown.sources = selected.searchSources ?? [] }
+                    markdown.handle(payload, web: web)
+                }
+            default: break
+            }
+            return
+        }
         if action == "inputState", let start = body["start"] as? Int, let end = body["end"] as? Int,
            let scroll = body["scroll"] as? Double, start >= 0, end >= start, scroll.isFinite {
             ai.composerSelections[owner] = (start, end, max(0, scroll), body["focused"] as? Bool == true)
@@ -603,10 +759,15 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame == true {
-            decisionHandler(action.request.url == AIChatScheme.url ? .allow : .cancel)
+            decisionHandler(Self.matchesChatURL(action.request.url) ? .allow : .cancel)
         } else {
             decisionHandler(action.navigationType == .other && action.request.url?.absoluteString == "about:srcdoc" ? .allow : .cancel)
         }
+    }
+    private static func matchesChatURL(_ url: URL?) -> Bool {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        parts.fragment = nil
+        return parts.url == AIChatScheme.url
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         ready = false; mermaidLoaded = false; markdown.citationPreview.close(); webView.reload()

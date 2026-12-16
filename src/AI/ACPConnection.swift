@@ -9,7 +9,7 @@ final class ACPConnection {
     private var readers: [Int32: DispatchSourceRead] = [:]
     private var buffer = Data()
     private var nextID = 0
-    private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var pending: [Int: (continuation: CheckedContinuation<[String: Any], Error>, onResult: (([String: Any]) -> Void)?)] = [:]
     private var timers: [Int: Task<Void, Never>] = [:]
     private(set) var closed = false
     var didClose: ((Error) -> Void)?
@@ -63,13 +63,14 @@ final class ACPConnection {
         source.resume()
     }
 
-    func call(_ method: String, _ params: [String: Any], timeout: UInt64? = 30) async throws -> [String: Any] {
+    func call(_ method: String, _ params: [String: Any], timeout: UInt64? = 30,
+              onResult: (([String: Any]) -> Void)? = nil) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard !closed else { throw PerchError("Agent 连接已关闭。") }
         nextID += 1
         let id = nextID
         return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
+            pending[id] = (continuation, onResult)
             if let timeout {
                 timers[id] = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: timeout * 1_000_000_000)
@@ -129,17 +130,18 @@ final class ACPConnection {
                 } else {
                     guard let number = json["id"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                           number.doubleValue == Double(number.intValue),
-                          let continuation = pending.removeValue(forKey: number.intValue) else {
+                          let reply = pending.removeValue(forKey: number.intValue) else {
                         throw PerchError("Agent 响应 ID 无效。")
                     }
                     timers.removeValue(forKey: number.intValue)?.cancel()
                     if let error = json["error"] as? [String: Any], json["result"] == nil {
                         // Do not surface raw server diagnostics: they can contain credentials.
-                        continuation.resume(throwing: PerchError("Agent 请求失败（代码 \(error["code"] as? Int ?? -32603)），请检查 Agent 的认证与会话配置。"))
+                        reply.continuation.resume(throwing: PerchError("Agent 请求失败（代码 \(error["code"] as? Int ?? -32603)），请检查 Agent 的认证与会话配置。"))
                     } else if let result = json["result"] as? [String: Any], json["error"] == nil {
-                        continuation.resume(returning: result)
+                        reply.onResult?(result)
+                        reply.continuation.resume(returning: result)
                     } else {
-                        continuation.resume(throwing: PerchError("Agent 响应格式无效。"))
+                        reply.continuation.resume(throwing: PerchError("Agent 响应格式无效。"))
                         throw PerchError("Agent 响应格式无效。")
                     }
                 }
@@ -153,7 +155,7 @@ final class ACPConnection {
         closed = true; buffer.removeAll(); notification = nil; request = nil
         for timer in timers.values { timer.cancel() }; timers.removeAll()
         let waiting = pending; pending.removeAll()
-        for continuation in waiting.values { continuation.resume(throwing: error) }
+        for reply in waiting.values { reply.continuation.resume(throwing: error) }
         try? input.fileHandleForWriting.close()
         if process.isRunning {
             process.terminate()

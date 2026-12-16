@@ -60,6 +60,8 @@ struct AIMessage: Identifiable, Codable {
     var agentNotice: String?
     var agentStopReason: String?
     var agentBlocks: [AIAgentBlock]?
+    var acpMessageID: String?
+    var acpDirected: ACPSessionMessage?
 
     var displayedResearchTasks: [AIResearchTaskSummary] {
         if let researchTasks { return researchTasks }
@@ -80,6 +82,39 @@ struct AIResearchTaskSummary: Codable {
     var status: String
     var findings: String? = nil
     var events: [AIResearchEvent]? = nil
+    var thread: AISubagentThread? = nil
+}
+
+struct AISubagentThread: Codable {
+    var id = UUID()
+    let providerID: UUID
+    let model: String
+    let effort: String?
+    let route: AISearchChoice
+    let searchID: UUID?
+    var messages: [AIMessage]
+    var draft = ""
+    var error: String?
+    var reading: AIReadingPosition?
+    var phase: AIResponsePhase?
+    enum CodingKeys: String, CodingKey { case id, providerID, model, effort, route, searchID, messages, draft, error, reading }
+}
+
+struct ACPChildSession: Codable, Identifiable {
+    var id = UUID()
+    let remoteID: String
+    let parentID: UUID?
+    var title: String?
+    var transcriptTitle: String?
+    var messages: [AIMessage] = []
+    var reading: AIReadingPosition?
+    var status: String?
+    var canCancel = false
+    var phase: AIResponsePhase?
+    var modelLabel: String?
+    var replyID: UUID?
+    var displayTitle: String { title ?? transcriptTitle ?? "子 Agent" }
+    enum CodingKeys: String, CodingKey { case id, remoteID, parentID, title, transcriptTitle, messages, reading }
 }
 
 struct AIResearchEvent: Codable, Equatable {
@@ -180,11 +215,12 @@ struct AISession: Codable, Identifiable {
     var reasoningEffort: String?
     var agentBinding: ACPSessionBinding?
     var agentDirectory: String?
+    var acpChildren: [ACPChildSession]?
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, let tasks = messages[index].researchTasks {

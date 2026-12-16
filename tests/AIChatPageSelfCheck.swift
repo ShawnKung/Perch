@@ -345,8 +345,13 @@ enum AIChatPageSelfCheck {
             AIPageReference(title: "无网址的来源", url: nil)
         ], researchTasks: [
             AIResearchTaskSummary(title: "官方限制", status: "completed", findings: "已核对公开资料。",
-                                  events: [AIResearchEvent(elapsed: 2, title: "已发起搜索", detail: "官方限制 查询")]),
-            AIResearchTaskSummary(title: "维护状态", status: "cancelled"),
+                events: [AIResearchEvent(elapsed: 2, title: "已发起搜索", detail: "官方限制 查询")],
+                thread: AISubagentThread(providerID: UUID(), model: "fixture", effort: nil, route: .off, searchID: nil,
+                    messages: [AIMessage(role: "user", text: "完整的派发指令", providerName: "主对话派发"),
+                               AIMessage(role: "assistant", text: "这里是完整回答。", reasoning: "先核对公开资料。")])),
+            AIResearchTaskSummary(title: "维护状态", status: "cancelled",
+                thread: AISubagentThread(providerID: UUID(), model: "fixture", effort: nil, route: .off, searchID: nil,
+                    messages: [AIMessage(role: "user", text: "另一条派发指令")])),
             AIResearchTaskSummary(title: "迁移成本", status: "running")
         ])
         store.newTab()
@@ -360,8 +365,8 @@ enum AIChatPageSelfCheck {
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
         try await check(web, "document.querySelectorAll('.research[open] .research-row[open]').length===0", "每路子任务应默认折叠")
-        try await fixture.click(".research-row[data-status=completed] > summary", web: web)
-        try await check(web, """
+        try await fixture.click(".research-row[data-status=completed] .research-name", web: web)
+        try await waitFor(web, """
             document.querySelector('.research[open] .research-row[open] .research-findings')?.textContent==='已核对公开资料。'
             && document.querySelector('.research-row[open] .research-time')?.textContent==='00:02'
             && document.querySelector('.research-row[open] .research-detail')?.textContent==='官方限制 查询'
@@ -369,11 +374,35 @@ enum AIChatPageSelfCheck {
             && document.querySelector('.research[open] [data-status="running"] .research-status')?.textContent==='执行中'
             && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
                 getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
-            """, "并行子任务应显示结果和各路状态")
+            """)
         try await fixture.click(".research:not([hidden]) > summary", web: web)
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应能再次收起")
         if CommandLine.arguments.contains("--chat-research-only") {
-            print("PASS: Chat research defaults collapsed, native clicks show timed events, and only running text shimmers")
+            let tabIDs = store.tabs.map(\.id)
+            let conversationIDs = Set(store.ai.recentConversations.map(\.id))
+            try await fixture.click(".research:not([hidden]) > summary", web: web)
+            try await fixture.click(".research-row[data-status=completed] .research-open", web: web)
+            try await waitFor(web, "document.querySelector('#chat-path').hasAttribute('data-child') && location.hash.startsWith('#subagent/')")
+            try await waitFor(web, """
+                document.querySelector('#messages').textContent.includes('完整的派发指令') &&
+                document.querySelector('#messages').textContent.includes('这里是完整回答。') &&
+                document.querySelector('.message.assistant .reasoning-text')?.textContent==='先核对公开资料。'
+                """)
+            try await fixture.click("#chat-child", web: web)
+            try await fixture.click("#chat-children button:not([aria-current])", web: web)
+            try await waitFor(web, "document.querySelector('#messages').textContent.includes('另一条派发指令')")
+            try await fixture.click("#chat-parent", web: web)
+            try await waitFor(web, "location.hash==='' && !document.querySelector('#chat-path').hasAttribute('data-child')")
+            try await fixture.click("#chat-child", web: web)
+            try await waitFor(web, "document.querySelectorAll('#chat-children > button').length===2")
+            try await fixture.click("#chat-children button:first-child", web: web)
+            try await waitFor(web, "document.querySelector('#messages').textContent.includes('完整的派发指令')")
+            _ = try await web.callAsyncJavaScript("history.back(); return true;", arguments: [:], in: nil, contentWorld: .defaultClient)
+            try await waitFor(web, "location.hash==='' && !document.querySelector('#chat-path').hasAttribute('data-child')")
+            guard store.tabs.map(\.id) == tabIDs, Set(store.ai.recentConversations.map(\.id)) == conversationIDs else {
+                throw PerchError("子 Agent 跳转增添了标签或历史条目")
+            }
+            print("PASS: research disclosures, title menu, sibling switching, and no new tab or conversation")
             return
         }
         guard fixture.toolbar().currentEditor() == nil else {

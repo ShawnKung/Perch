@@ -16,6 +16,18 @@ final class ACPRuntime {
     private(set) var options: [ACPConfigOption] = []
     var optionsChanged: (([ACPConfigOption]) -> Void)?
     private var providerName = ""
+    private var children: [String: ACPChildSession] = [:]
+    private var childOrder: [String] = []
+    private var previousChildren: [String: ACPChildSession] = [:]
+    private var openingSession: String?
+    private var childPermissions: [UUID: (rpcID: Any, value: AIAgentPermission)] = [:]
+    private var rootMessages: [String: ACPSessionMessage] = [:]
+    private var rootPhase: AIResponsePhase?
+    var savedChildren: (() -> [ACPChildSession])?
+    var childChanged: ((ACPChildSession) -> Void)?
+    var rootSessionMessage: ((ACPSessionMessage) -> Void)?
+    var childPermissionsChanged: (() -> Void)?
+    var announcedChildren: [ACPChildSession] { openingSession == nil ? childOrder.compactMap { children[$0] } : [] }
     private(set) var connectionState: ACPConnectionState = .idle {
         didSet { stateChanged?() }
     }
@@ -48,13 +60,14 @@ final class ACPRuntime {
             connection = try ACPConnection(configuration)
             guard let connection else { throw PerchError("无法启动 Agent。") }
             connection.didClose = { [weak self] error in
+                self?.detachChildren()
                 self?.connectionState = .failed((error as? PerchError)?.message ?? "Agent 连接已关闭。")
             }
             connection.notification = { [weak self] method, params in try self?.notification(method, params) }
             connection.request = { [weak self] id, method, params in try self?.request(id, method, params) }
             let result = try await connection.call("initialize", [
                 "protocolVersion": 1, "clientInfo": ["name": "Perch", "version": "1"],
-                "clientCapabilities": [:] as [String: Any]
+                "clientCapabilities": ["subagents": [:] as [String: Any]]
             ])
             guard result["protocolVersion"] as? Int == 1 else {
                 throw PerchError("此 Agent 不支持 ACP v1，请使用兼容的 ACP Agent。")
@@ -81,7 +94,22 @@ final class ACPRuntime {
             let previousEmit = emit
             emit = nil
             defer { emit = previousEmit }
-            let session = try await connection.call(method, params)
+            previousChildren = [:]
+            if binding != nil {
+                for var child in savedChildren?() ?? [] {
+                    child.status = nil; child.canCancel = false; child.phase = nil; child.replyID = nil; child.modelLabel = nil
+                    previousChildren[child.remoteID] = child
+                }
+            }
+            openingSession = method
+            let session = try await connection.call(method, params) { [weak self] result in
+                guard let self else { return }
+                // History stops at the response frame, not when the awaiting task resumes.
+                if method == "session/new" { self.sessionID = self.rpcID(result["sessionId"]) }
+                self.openingSession = nil
+                for child in self.announcedChildren { self.childChanged?(child) }
+                self.childPermissionsChanged?()
+            }
             if method == "session/new" {
                 guard let id = session["sessionId"] as? String, !id.isEmpty, id.utf8.count <= 4096 else {
                     throw PerchError("Agent 未返回有效的会话 ID。")
@@ -122,6 +150,7 @@ final class ACPRuntime {
     func run(_ input: AITurnInput, binding: ACPSessionBinding?, emit: @escaping (AIExecutionEvent) -> Void) async throws {
         guard !active else { throw PerchError("Agent 仍在停止上一轮，请稍后重试。") }
         assistant = input.assistant; self.emit = emit
+        rootPhase = .waiting
         assistant.agentBlocks = []
         providerName = input.configuration.name
         active = true
@@ -198,10 +227,32 @@ final class ACPRuntime {
     }
 
     private func notification(_ method: String, _ params: [String: Any]) throws {
-        guard method == "session/update" else { return }
-        guard params["sessionId"] as? String == sessionID else { return }
+        guard method == "session/update", let target = params["sessionId"] as? String,
+              target == sessionID || children[target] != nil else { return }
         guard let update = params["update"] as? [String: Any], let kind = update["sessionUpdate"] as? String else {
             throw PerchError("Agent 会话事件无效。")
+        }
+        if kind == "subagent_update" {
+            updateChild(update, parent: target)
+            return
+        }
+        if target != sessionID {
+            try childNotification(kind, update, target: target)
+            return
+        }
+        if kind == "session_message" || kind == "session_message_chunk" {
+            guard openingSession == nil, let id = rpcID(update["messageId"]),
+                  rootMessages.count < 1024 || rootMessages[id] != nil else { return }
+            let previous = rootMessages[id]
+            var entry = previous ?? ACPSessionMessage(remoteID: id)
+            try mergeSessionMessage(kind, update, target: target, into: &entry)
+            rootMessages[id] = entry
+            if active && emit != nil && (assistant.agentBlocks?.contains { $0.sessionMessage?.remoteID == id } == true ||
+                previous == nil) {
+                Self.recordSessionMessage(entry, in: &assistant)
+                emit?(.message(assistant, rootPhase))
+            } else { rootSessionMessage?(entry) }
+            return
         }
         if kind == "config_option_update" {
             try updateOptions(update["configOptions"])
@@ -209,11 +260,20 @@ final class ACPRuntime {
             return
         }
         guard active, let emit else { return }
+        var message = assistant
+        if let phase = try render(kind, update, in: &message) {
+            rootPhase = phase
+            assistant = message
+            emit(.message(assistant, phase))
+        }
+    }
+
+    private func render(_ kind: String, _ update: [String: Any], in assistant: inout AIMessage) throws -> AIResponsePhase? {
         switch kind {
         case "agent_message_chunk", "agent_thought_chunk":
             guard let content = update["content"] as? [String: Any] else { throw PerchError("Agent 内容块无效。") }
             let text = try contentText(content)
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty else { return nil }
             let thought = kind == "agent_thought_chunk"
             let start = thought ? (assistant.reasoning ?? "").utf16.count : assistant.text.utf16.count
             if kind == "agent_thought_chunk" {
@@ -223,12 +283,12 @@ final class ACPRuntime {
             if assistant.agentBlocks?.last?.kind == blockKind {
                 assistant.agentBlocks![assistant.agentBlocks!.count - 1].end = start + text.utf16.count
             } else {
-                try appendBlock(AIAgentBlock(kind: blockKind, start: start, end: start + text.utf16.count))
+                try appendBlock(AIAgentBlock(kind: blockKind, start: start, end: start + text.utf16.count), to: &assistant)
             }
             guard assistant.text.utf8.count <= 512000, (assistant.reasoning?.utf8.count ?? 0) <= 512000 else {
                 throw PerchError("Agent 输出已达到展示上限，内容已保留。")
             }
-            emit(.message(assistant, kind == "agent_thought_chunk" ? .thinking : .answering))
+            return thought ? .thinking : .answering
         case "tool_call", "tool_call_update":
             guard let id = update["toolCallId"] as? String, !id.isEmpty, id.count <= 4096 else {
                 throw PerchError("Agent 工具调用缺少 ID。")
@@ -250,6 +310,10 @@ final class ACPRuntime {
                 }
             }
             if let content = update["content"] as? [[String: Any]] {
+                tool.childLinks = Array(content.prefix(128).compactMap { item in
+                    guard item["type"] as? String == "session", let id = rpcID(item["sessionId"]) else { return nil }
+                    return children[id]?.id
+                })
                 if update["locations"] == nil {
                     let paths = content.filter { $0["type"] as? String == "diff" }.compactMap { $0["path"] as? String }
                     if !paths.isEmpty { tool.locations = try AIAgentFileLocation.parse(paths.map { ["path": $0] }) }
@@ -266,26 +330,153 @@ final class ACPRuntime {
             else {
                 guard tools.count < 128 else { throw PerchError("Agent 工具事件超过展示上限。") }
                 tools.append(tool)
-                try appendBlock(AIAgentBlock(kind: "tool", toolID: id))
+                try appendBlock(AIAgentBlock(kind: "tool", toolID: id), to: &assistant)
             }
             assistant.agentTools = tools
-            emit(.message(assistant, .tools))
+            return .tools
         case "plan":
             let entries = update["entries"] as? [[String: Any]] ?? []
             guard entries.count <= 100 else { throw PerchError("Agent 计划过长。") }
             assistant.agentPlan = entries.map { AIAgentPlanEntry(content: String(($0["content"] as? String ?? "").prefix(2000)), status: String(($0["status"] as? String ?? "").prefix(64))) }
             if assistant.agentBlocks?.contains(where: { $0.kind == "plan" }) != true {
-                try appendBlock(AIAgentBlock(kind: "plan"))
+                try appendBlock(AIAgentBlock(kind: "plan"), to: &assistant)
             }
-            emit(.message(assistant, .tools))
-        default: break // Optional session metadata is not an execution instruction.
+            return .tools
+        default: return nil
         }
     }
 
-    private func appendBlock(_ block: AIAgentBlock) throws {
+    private func appendBlock(_ block: AIAgentBlock, to assistant: inout AIMessage) throws {
         guard (assistant.agentBlocks?.count ?? 0) < 8192 else { throw PerchError("Agent 消息块过多，内容已保留。") }
         if assistant.agentBlocks == nil { assistant.agentBlocks = [] }
         assistant.agentBlocks!.append(block)
+    }
+
+    private func rpcID(_ value: Any?) -> String? {
+        guard let id = value as? String, !id.isEmpty, id.utf8.count <= 4096 else { return nil }
+        return id
+    }
+
+    private func updateChild(_ update: [String: Any], parent: String) {
+        guard let id = rpcID(update["sessionId"]), id != sessionID, id != parent,
+              children[id] != nil || children.count < 128 else { return }
+        let parentID = children[parent]?.id
+        var child = children[id] ?? previousChildren[id] ?? ACPChildSession(remoteID: id, parentID: parentID)
+        guard child.parentID == parentID else { return }
+        if let title = update["title"] { child.title = (title as? String).map { String($0.prefix(1000)) } }
+        if openingSession != "session/load" {
+            if let capabilities = update["capabilities"] {
+                child.canCancel = (capabilities as? [String: Any])?["cancel"] is [String: Any]
+            }
+            if let state = update["state"] {
+                let work = state as? [String: Any]
+                switch work?["state"] as? String {
+                case "running": child.status = "running"
+                case "requires_action": child.status = "requires_action"
+                case "idle":
+                    switch work?["stopReason"] as? String {
+                    case "end_turn": child.status = "completed"
+                    case "cancelled": child.status = "cancelled"
+                    case "error", "refusal": child.status = "failed"
+                    case "max_tokens", "max_turn_requests": child.status = "partial"
+                    default: child.status = "idle"
+                    }
+                    child.replyID = nil
+                default: child.status = nil
+                }
+                if child.status != "running" { child.phase = nil }
+            }
+        }
+        publish(child)
+    }
+
+    private func publish(_ child: ACPChildSession) {
+        if children[child.remoteID] == nil { childOrder.append(child.remoteID) }
+        children[child.remoteID] = child
+        if openingSession == nil { childChanged?(child) }
+    }
+
+    private func childNotification(_ kind: String, _ update: [String: Any], target: String) throws {
+        guard var child = children[target] else { return }
+        let replay = openingSession == "session/load"
+        // v1 replay can contain anonymous chunks. Keep the transcript we already recorded.
+        if replay, previousChildren[target]?.messages.isEmpty == false { return }
+        switch kind {
+        case "session_info_update":
+            guard let title = update["title"] else { return }
+            child.transcriptTitle = (title as? String).map { String($0.prefix(1000)) }
+        case "config_option_update":
+            guard !replay else { return }
+            child.modelLabel = try ACPConfigOption.parse(update["configOptions"]).first { $0.category == "model" }?.selectedLabel
+        case "session_message", "session_message_chunk", "user_message_chunk":
+            let directed = kind != "user_message_chunk"
+            guard !directed || rpcID(update["messageId"]) != nil else { return }
+            let id = rpcID(update["messageId"])
+            let index = id.flatMap { id in child.messages.firstIndex {
+                directed ? $0.acpDirected?.remoteID == id : $0.role == "user" && $0.acpMessageID == id
+            } }
+            guard index != nil || child.messages.count < 512 else { return }
+            var message = index.map { child.messages[$0] } ?? AIMessage(role: directed ? "session" : "user", text: "")
+            if directed, let id {
+                var entry = message.acpDirected ?? ACPSessionMessage(remoteID: id)
+                try mergeSessionMessage(kind, update, target: target, into: &entry)
+                message.acpDirected = entry
+                message.text = entry.text
+            } else if let content = update["content"] as? [String: Any] {
+                message.acpMessageID = id
+                message.text = String((message.text + (try contentText(content))).prefix(128000))
+            }
+            if let index { child.messages[index] = message }
+            else { child.messages.append(message); child.replyID = nil }
+        case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan":
+            let id = rpcID(update["messageId"])
+            let toolID = kind == "tool_call_update" ? rpcID(update["toolCallId"]) : nil
+            let toolIndex = toolID.flatMap { tool in
+                child.messages.lastIndex { $0.agentTools?.contains { $0.id == tool } == true }
+            }
+            let index = toolIndex ?? child.messages.lastIndex {
+                $0.role == "assistant" && (id != nil && $0.acpMessageID == id ||
+                    $0.id == child.replyID && (id == nil || $0.acpMessageID == nil))
+            }
+            guard index != nil || child.messages.count < 512 else { return }
+            var message = index.map { child.messages[$0] } ?? AIMessage(role: "assistant", text: "")
+            if let id, message.acpMessageID == nil { message.acpMessageID = id }
+            if let phase = try render(kind, update, in: &message) {
+                if let index { child.messages[index] = message }
+                else { child.messages.append(message) }
+                if kind != "tool_call_update" || index == nil { child.replyID = message.id }
+                if !replay { child.phase = phase }
+            }
+        default: return
+        }
+        publish(child)
+    }
+
+    private func mergeSessionMessage(_ kind: String, _ update: [String: Any], target: String,
+                                     into entry: inout ACPSessionMessage) throws {
+        if kind == "session_message_chunk", let block = update["content"] as? [String: Any] {
+            entry.text = String((entry.text + (try contentText(block))).prefix(128000))
+        } else if kind == "session_message" {
+            if let content = update["content"] {
+                let blocks = content as? [[String: Any]] ?? []
+                entry.text = String(try blocks.prefix(128).map(contentText).joined().prefix(128000))
+            }
+            if let sender = update["senderSessionId"] { entry.sender = rpcID(sender) }
+            if let recipient = update["recipientSessionId"] { entry.recipient = rpcID(recipient) }
+        }
+        let outgoing = entry.sender == target
+        let other = outgoing ? entry.recipient : entry.sender
+        let name = other.flatMap { id in id == sessionID ? "主会话" : children[id]?.displayTitle }
+        entry.label = name.map { (outgoing ? "发给 " : "来自 ") + $0 } ?? "会话间消息"
+        entry.childID = other.flatMap { children[$0]?.id }
+    }
+
+    static func recordSessionMessage(_ entry: ACPSessionMessage, in assistant: inout AIMessage) {
+        if let index = assistant.agentBlocks?.firstIndex(where: { $0.sessionMessage?.remoteID == entry.remoteID }) {
+            assistant.agentBlocks?[index].sessionMessage = entry
+        } else if (assistant.agentBlocks?.count ?? 0) < 8192 {
+            assistant.agentBlocks = (assistant.agentBlocks ?? []) + [AIAgentBlock(kind: "session", sessionMessage: entry)]
+        }
     }
 
     private func contentText(_ content: [String: Any]) throws -> String {
@@ -312,7 +503,11 @@ final class ACPRuntime {
         guard method == "session/request_permission" else {
             connection?.reject(id, code: -32601, message: "Method not found"); return
         }
-        guard active, emit != nil, params["sessionId"] as? String == sessionID, permission == nil else {
+        let target = params["sessionId"] as? String
+        let child = target.flatMap { children[$0] }
+        let root = target != nil && target == sessionID
+        guard (root && active && emit != nil && permission == nil) ||
+              (child.map { childPermissions[$0.id] == nil } == true && childChanged != nil) else {
             connection?.reply(id, result: ["outcome": ["outcome": "cancelled"]]); return
         }
         guard let tool = params["toolCall"] as? [String: Any],
@@ -321,7 +516,8 @@ final class ACPRuntime {
             throw PerchError("Agent 权限请求无效。")
         }
         let title = tool["title"] as? String ??
-            assistant.agentTools?.first(where: { $0.id == toolID })?.title ?? "工具调用"
+            (child.map { $0.messages.lazy.compactMap { $0.agentTools?.first { $0.id == toolID }?.title }.first }
+             ?? assistant.agentTools?.first(where: { $0.id == toolID })?.title) ?? "工具调用"
         let values = try options.map { option -> AIAgentPermission.Option in
             guard let id = option["optionId"] as? String, let name = option["name"] as? String,
                   let kind = option["kind"] as? String, !id.isEmpty, !name.isEmpty,
@@ -336,10 +532,51 @@ final class ACPRuntime {
             throw PerchError("Agent 权限请求过长或选项重复，未批准操作。")
         }
         let value = AIAgentPermission(title: title, detail: detail, options: values)
-        permission = (id, value)
-        emit?(.permission(value))
+        if let child {
+            childPermissions[child.id] = (id, value)
+            childPermissionsChanged?()
+        } else {
+            permission = (id, value)
+            emit?(.permission(value))
+        }
     }
 
+    func childPermission(_ id: UUID) -> AIAgentPermission? {
+        guard openingSession == nil else { return nil }
+        return childPermissions[id]?.value
+    }
+    func chooseChild(_ id: UUID, option: String, permissionID: UUID) {
+        guard openingSession == nil, let pending = childPermissions[id], pending.value.id == permissionID,
+              pending.value.options.contains(where: { $0.optionId == option }) else { return }
+        childPermissions[id] = nil
+        connection?.reply(pending.rpcID, result: ["outcome": ["outcome": "selected", "optionId": option]])
+        childPermissionsChanged?()
+    }
+    func cancelChild(_ id: UUID) {
+        guard openingSession == nil, let child = children.values.first(where: { $0.id == id }), child.canCancel,
+              child.status == "running" || child.status == "requires_action" || childPermissions[id] != nil else { return }
+        if let pending = childPermissions.removeValue(forKey: id) {
+            connection?.reply(pending.rpcID, result: ["outcome": ["outcome": "cancelled"]])
+            childPermissionsChanged?()
+        }
+        connection?.notify("session/cancel", ["sessionId": child.remoteID])
+    }
+    private func detachChildren() {
+        let wasOpening = openingSession != nil
+        openingSession = nil
+        if !wasOpening {
+            for var child in children.values {
+                child.status = nil; child.phase = nil; child.canCancel = false
+                childChanged?(child)
+            }
+        }
+        children = [:]; childOrder = []; previousChildren = [:]; rootMessages = [:]
+        for pending in childPermissions.values {
+            connection?.reply(pending.rpcID, result: ["outcome": ["outcome": "cancelled"]])
+        }
+        childPermissions = [:]
+        childPermissionsChanged?()
+    }
     func choose(_ optionID: String, permissionID: UUID) {
         guard permission?.value.id == permissionID,
               permission?.value.options.contains(where: { $0.optionId == optionID }) == true else { return }
@@ -365,7 +602,7 @@ final class ACPRuntime {
         }
     }
     func close() {
-        resolvePermission(nil); connection?.didClose = nil; connection?.close(); connection = nil
+        resolvePermission(nil); detachChildren(); connection?.didClose = nil; connection?.close(); connection = nil
         browser.close(); cancellation?.cancel(); cancellation = nil
         connectionState = .idle
     }

@@ -25,6 +25,7 @@ enum AIExecutionEvent {
 
 @MainActor
 final class AIModelRuntime {
+    private var delegatedRequests: [UUID: Task<ResearchResult, Never>] = [:]
     private let network: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -35,6 +36,12 @@ final class AIModelRuntime {
     func run(_ input: AITurnInput, emit: @escaping (AIExecutionEvent) -> Void) async throws {
         try await run(input, research: false, budget: SearchBudget(), emit: emit)
     }
+
+    func continueSubagent(_ input: AITurnInput, emit: @escaping (AIExecutionEvent) -> Void) async throws {
+        try await run(input, research: true, budget: SearchBudget(), emit: emit)
+    }
+
+    func cancelSubagent(_ id: UUID) { delegatedRequests[id]?.cancel() }
 
     @MainActor
     private final class SearchBudget {
@@ -73,7 +80,8 @@ final class AIModelRuntime {
     }
 
     private func research(_ task: ResearchTask, input: AITurnInput, budget: SearchBudget,
-                          progress: @escaping @MainActor (String, String?) -> Void) async -> ResearchResult {
+                          assistant: AIMessage, progress: @escaping @MainActor (String, String?) -> Void,
+                          emit: @escaping (AIExecutionEvent) -> Void) async -> ResearchResult {
         await withTaskGroup(of: ResearchResult.self) { group in
             group.addTask { @MainActor in
                 let ids = Set(task.referenceIDs ?? [])
@@ -83,12 +91,13 @@ final class AIModelRuntime {
                 defer { pages.invalidate() }
                 let child = AITurnInput(configuration: input.configuration, model: input.model, reasoningEffort: input.reasoningEffort,
                     key: input.key, search: input.search, searchKey: input.searchKey, route: input.route, history: [],
-                    content: task.instruction, attachments: [], pages: pages, assistant: AIMessage(role: "assistant", text: ""))
+                    content: task.instruction, attachments: [], pages: pages, assistant: assistant)
                 var message = child.assistant
                 var status = "completed"
                 do {
                     try await self.run(child, research: true, budget: budget, progress: progress) {
                         if case .message(let value, _) = $0 { message = value }
+                        emit($0)
                     }
                 } catch {
                     status = Task.isCancelled ? "cancelled" : message.text.isEmpty ? "failed" : "partial"
@@ -113,7 +122,7 @@ final class AIModelRuntime {
     }
 
     private func run(_ input: AITurnInput, research: Bool, budget: SearchBudget,
-                     progress: (@MainActor (String, String?) -> Void)? = nil,
+                     progress reportProgress: (@MainActor (String, String?) -> Void)? = nil,
                      emit: @escaping (AIExecutionEvent) -> Void) async throws {
         let configuration = input.configuration, model = input.model, key = input.key
         let content = input.content, attachments = input.attachments
@@ -121,6 +130,25 @@ final class AIModelRuntime {
         guard let endpoint = configuration.endpoint else { throw PerchError("模型 API 地址无效。") }
         var assistant = input.assistant
         var phase: AIResponsePhase? = .waiting
+        func appendBlock(_ kind: String, from: Int, through: Int) {
+            guard research, through > from else { return }
+            var blocks = assistant.agentBlocks ?? []
+            if let i = blocks.indices.last, blocks[i].kind == kind, blocks[i].end == from {
+                blocks[i].end = through
+            } else {
+                blocks.append(AIAgentBlock(kind: kind, start: from, end: through))
+            }
+            assistant.agentBlocks = blocks
+        }
+        let progress: ((String, String?) -> Void)? = research ? { title, detail in
+            reportProgress?(title, detail)
+            guard !["等待模型返回", "已将工具结果交给模型", "模型开始返回内容"].contains(title),
+                  (assistant.agentTools?.count ?? 0) < 72 else { return }
+            let id = UUID().uuidString
+            assistant.agentTools = (assistant.agentTools ?? []) + [AIAgentTool(id: id, title: title, status: "completed", detail: detail)]
+            assistant.agentBlocks = (assistant.agentBlocks ?? []) + [AIAgentBlock(kind: "tool", toolID: id)]
+            emit(.message(assistant, phase))
+        } : reportProgress
         defer { emit(.message(assistant, phase)) }
         var recent = input.history
         func historySize(_ messages: [AIMessage]) -> Int {
@@ -220,6 +248,8 @@ final class AIModelRuntime {
             guard assistant.text.count + pending.count <= 64000 else {
                 throw PerchError("回答已达到长度上限，可继续提问。")
             }
+            let textStart = assistant.text.utf16.count
+            let thoughtStart = assistant.reasoning?.utf16.count ?? 0
             assistant.text += pending
             assistant.responseText = roundText
             if !reasoning.text.isEmpty {
@@ -227,6 +257,8 @@ final class AIModelRuntime {
                 assistant.reasoning = joined.count > 64000
                     ? String(joined.prefix(63950)) + "\n\n（思考内容过长，后续仅继续生成回答。）" : joined
             }
+            appendBlock("thought", from: thoughtStart, through: assistant.reasoning?.utf16.count ?? 0)
+            appendBlock("text", from: textStart, through: assistant.text.utf16.count)
             if route == .native {
                 if collector.searched { assistant.searchStatus = "模型已调用联网搜索" }
                 var sources = assistant.searchSources ?? []
@@ -267,6 +299,7 @@ final class AIModelRuntime {
                 }
                 if route == .native, let progress, collector.searched,
                    collector.searchEvent != nil || !collector.searchQueries.isEmpty || nativeSteps.isEmpty {
+                    if research, collector.searchEvent != nil { try flush() }
                     for query in collector.searchQueries where nativeSteps.insert("query:\(query)").inserted {
                         progress("模型搜索", query)
                     }
@@ -351,7 +384,12 @@ final class AIModelRuntime {
                     let start = ProcessInfo.processInfo.systemUptime
                     var summaries = batch.tasks.map {
                         AIResearchTaskSummary(title: $0.title, status: "running",
-                            events: [AIResearchEvent(elapsed: 0, title: "已开始执行", detail: String($0.instruction.prefix(1000)))])
+                            events: [AIResearchEvent(elapsed: 0, title: "已开始执行", detail: String($0.instruction.prefix(1000)))],
+                            thread: AISubagentThread(providerID: configuration.id, model: model, effort: input.reasoningEffort,
+                                route: route, searchID: search?.id, messages: [
+                                    AIMessage(role: "user", text: $0.instruction, providerName: "主对话派发", timestamp: Date()),
+                                    AIMessage(role: "assistant", text: "", providerName: $0.title)
+                                ]))
                     }
                     @MainActor func record(_ index: Int, _ title: String, _ detail: String? = nil) {
                         guard !Task.isCancelled else { return }
@@ -369,10 +407,22 @@ final class AIModelRuntime {
                     emit(.message(assistant, .tools))
                     let outcomes = await withTaskGroup(of: (Int, ResearchResult).self) { group in
                         for (index, task) in batch.tasks.enumerated() {
+                            let thread = summaries[index].thread!, reply = thread.messages[1]
                             group.addTask { @MainActor in
-                                (index, await self.research(task, input: input, budget: budget) { title, detail in
-                                    record(index, title, detail)
-                                })
+                                let request = Task { @MainActor in
+                                    await self.research(task, input: input, budget: budget, assistant: reply, progress: { title, detail in
+                                        record(index, title, detail)
+                                    }, emit: { event in
+                                        guard !Task.isCancelled, case .message(let message, let phase) = event else { return }
+                                        summaries[index].thread?.messages[1] = message
+                                        summaries[index].thread?.phase = phase
+                                        assistant.researchTasks = summaries
+                                        emit(.message(assistant, .tools))
+                                    })
+                                }
+                                self.delegatedRequests[thread.id] = request
+                                defer { self.delegatedRequests[thread.id] = nil }
+                                return (index, await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() })
                             }
                         }
                         var values: [(Int, ResearchResult)] = []
@@ -380,6 +430,8 @@ final class AIModelRuntime {
                             guard !Task.isCancelled else { group.cancelAll(); break }
                             values.append((index, outcome))
                             summaries[index].status = outcome.status
+                            summaries[index].thread?.messages[1].timestamp = Date()
+                            summaries[index].thread?.phase = nil
                             summaries[index].findings = outcome.text.isEmpty ? nil : outcome.text
                             let status = ["completed": "已回传结果", "partial": "已回传部分结果", "timed_out": "子任务超时",
                                           "cancelled": "子任务已取消"]

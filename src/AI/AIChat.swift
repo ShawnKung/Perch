@@ -81,6 +81,7 @@ final class AIController: ObservableObject {
     @Published private(set) var configuringAgents: Set<UUID> = []
     @Published private(set) var permissions: [UUID: AIAgentPermission] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var subagentRequests: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var activeSearchRequests: [UUID: (request: UUID, provider: UUID)] = [:]
     private var pendingSave: Task<Void, Never>?
     private var damagedArchive = false
@@ -859,6 +860,38 @@ final class AIController: ObservableObject {
                 self.sessions[owner]?.agentOptions = options
             }
         }
+        guard let sessionID else { return }
+        runtime.savedChildren = { [weak self] in
+            self?.sessions.values.first { $0.id == sessionID }?.acpChildren ?? []
+        }
+        runtime.childChanged = { [weak self] value in
+            guard let self else { return }
+            for owner in Array(self.sessions.keys) where self.sessions[owner]?.id == sessionID {
+                var children = self.sessions[owner]?.acpChildren ?? []
+                if let index = children.firstIndex(where: { $0.id == value.id }) {
+                    var child = value
+                    child.reading = children[index].reading
+                    children[index] = child
+                } else { children.append(value) }
+                self.sessions[owner]?.acpChildren = children
+            }
+            self.scheduleConversationSave()
+        }
+        runtime.childPermissionsChanged = { [weak self] in self?.agentStateRevision += 1 }
+        runtime.rootSessionMessage = { [weak self] entry in
+            guard let self else { return }
+            for owner in Array(self.sessions.keys) {
+                guard let session = self.sessions[owner], session.id == sessionID, session.isArchived != true,
+                      let index = session.messages.lastIndex(where: {
+                          $0.agentBlocks?.contains { $0.sessionMessage?.remoteID == entry.remoteID } == true
+                      }) ?? session.messages.lastIndex(where: { $0.role == "assistant" }) else { continue }
+                var message = session.messages[index]
+                ACPRuntime.recordSessionMessage(entry, in: &message)
+                self.sessions[owner]?.messages[index] = message
+            }
+            self.scheduleConversationSave()
+        }
+        for child in runtime.announcedChildren { runtime.childChanged?(child) }
     }
     private func refreshAgents() {
         let enabled = providers.filter { $0.agent?.enabled == true }
@@ -1065,11 +1098,13 @@ final class AIController: ObservableObject {
         modelCapabilityTasks.removeAll()
         for owner in Array(agentConfigurationTasks.keys) { stop(owner) }
         for owner in Array(tasks.keys) { stop(owner) }
+        for owner in Array(subagentRequests.keys) { stopSubagents(owner) }
         for runtime in agents.values { runtime.close() }
         agents.removeAll(); permissions.removeAll()
         saveConversations()
     }
     func clear(_ tab: UUID) {
+        stopSubagents(tab)
         cancelEditing(tab); stop(tab)
         if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         draftQuotes.removeValue(forKey: tab)
@@ -1170,6 +1205,7 @@ final class AIController: ObservableObject {
         let ids = Set(ids.filter { conversations[$0]?.isArchived == true })
         for id in ids { agents.removeValue(forKey: id)?.close() }
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
+            stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
             tasks.removeValue(forKey: owner)?.cancel()
@@ -1205,6 +1241,7 @@ final class AIController: ObservableObject {
     func archiveConversations(_ ids: Set<UUID>) {
         for id in ids { agents.removeValue(forKey: id)?.close() }
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
+            stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
             tasks.removeValue(forKey: owner)?.cancel()
@@ -1286,6 +1323,106 @@ final class AIController: ObservableObject {
     func retainTabs(_ ids: Set<UUID>) {
         // Sessions and unsent drafts outlive their views; only live page references depend on tabs.
         draftReferences = draftReferences.mapValues { $0.filter { ids.contains($0) } }
+    }
+    func subagent(_ id: UUID, owner: UUID) -> AIResearchTaskSummary? {
+        sessions[owner]?.messages.lazy.compactMap { message in
+            message.researchTasks?.first { $0.thread?.id == id }
+        }.first
+    }
+    func acpChildPermission(_ id: UUID, owner: UUID) -> AIAgentPermission? {
+        guard let session = sessions[owner], session.isArchived != true else { return nil }
+        return agents[session.id]?.childPermission(id)
+    }
+    func answerACPChild(_ id: UUID, owner: UUID, permission: UUID, option: String) {
+        guard let session = sessions[owner], session.isArchived != true else { return }
+        agents[session.id]?.chooseChild(id, option: option, permissionID: permission)
+    }
+    func rememberACPChild(_ id: UUID, owner: UUID, reading: AIReadingPosition) {
+        guard let index = sessions[owner]?.acpChildren?.firstIndex(where: { $0.id == id }),
+              sessions[owner]?.acpChildren?[index].reading != reading else { return }
+        sessions[owner]?.acpChildren?[index].reading = reading
+        scheduleConversationSave()
+    }
+    func subagentBusy(_ id: UUID, owner: UUID) -> Bool { subagentRequests[owner]?[id] != nil }
+    func updateSubagent(_ id: UUID, owner: UUID, _ update: (inout AISubagentThread) -> Void) {
+        guard let session = sessions[owner],
+              let i = session.messages.firstIndex(where: { $0.researchTasks?.contains { $0.thread?.id == id } == true }),
+              let j = session.messages[i].researchTasks?.firstIndex(where: { $0.thread?.id == id }),
+              var thread = session.messages[i].researchTasks?[j].thread else { return }
+        update(&thread)
+        sessions[owner]?.messages[i].researchTasks?[j].thread = thread
+        scheduleConversationSave()
+    }
+    func stopSubagent(_ id: UUID, owner: UUID) {
+        if let session = sessions[owner], session.acpChildren?.contains(where: { $0.id == id }) == true {
+            if session.isArchived != true { agents[session.id]?.cancelChild(id) }
+            return
+        }
+        // Retain the cancelled request until it unwinds so late events cannot reach a new turn.
+        subagentRequests[owner]?[id]?.cancel()
+        if subagent(id, owner: owner)?.status == "running" { modelRuntime.cancelSubagent(id) }
+    }
+    private func stopSubagents(_ owner: UUID) {
+        for task in subagentRequests.removeValue(forKey: owner)?.values ?? [:].values { task.cancel() }
+    }
+    func sendSubagent(_ id: UUID, owner: UUID) {
+        guard let session = sessions[owner], session.isArchived != true,
+              let task = subagent(id, owner: owner), task.status != "running", let thread = task.thread,
+              !subagentBusy(id, owner: owner) else { return }
+        let question = thread.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, question.count <= 8000 else { return }
+        do {
+            guard var provider = providers.first(where: { $0.id == thread.providerID }), provider.agent == nil,
+                  provider.models.contains(thread.model), let account = provider.account,
+                  let key = try keys.read(account) else { throw PerchError("此子会话的模型已不可用，请检查 AI 设置。") }
+            provider.capabilities = provider.capabilities.filter { $0.value.credential == AIModelCapability.credentialID(key) }
+            let configuration = provider.resolved(for: thread.model, searching: thread.route == .native)
+            let search = searchProviders.first(where: { $0.id == thread.searchID })
+            let searchKey = thread.route == .deepSeek ? try search.flatMap { try keys.read($0.account) } : nil
+            if thread.route == .deepSeek && (search?.endpoint == nil || searchKey == nil) {
+                throw PerchError("此子会话的搜索供应商已不可用，请检查 AI 设置。")
+            }
+            if thread.route == .native && configuration.nativeSearch.definition(protocol: configuration.apiProtocol) == nil {
+                throw PerchError("此子会话的模型联网能力已不可用，请检查 AI 设置。")
+            }
+            let reply = AIMessage(role: "assistant", text: "", providerName: task.title)
+            updateSubagent(id, owner: owner) {
+                $0.messages.append(AIMessage(role: "user", text: question, timestamp: Date()))
+                $0.messages.append(reply); $0.draft = ""; $0.error = nil; $0.phase = .waiting
+            }
+            let input = AITurnInput(configuration: configuration, model: thread.model, reasoningEffort: thread.effort,
+                key: key, search: search, searchKey: searchKey, route: thread.route, history: thread.messages,
+                content: question, attachments: [], pages: AIBrowserAccess(references: [], referenceIDs: [], available: []),
+                assistant: reply)
+            subagentRequests[owner, default: [:]][id] = Task { [weak self] in
+                guard let self else { return }
+                @MainActor func apply(_ update: (inout AISubagentThread) -> Void) {
+                    guard self.sessions[owner]?.id == session.id,
+                          self.subagent(id, owner: owner)?.thread?.messages.last?.id == reply.id else { return }
+                    self.updateSubagent(id, owner: owner, update)
+                }
+                defer {
+                    input.pages.invalidate()
+                    if self.subagent(id, owner: owner)?.thread?.messages.last?.id == reply.id {
+                        self.subagentRequests[owner]?[id] = nil
+                        if self.subagentRequests[owner]?.isEmpty == true { self.subagentRequests[owner] = nil }
+                        apply { $0.messages[$0.messages.count - 1].timestamp = Date(); $0.phase = nil }
+                    }
+                }
+                do {
+                    try await self.modelRuntime.continueSubagent(input) { event in
+                        guard !Task.isCancelled, case .message(let value, let phase) = event else { return }
+                        apply { $0.messages[$0.messages.count - 1] = value; $0.phase = phase }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        apply { $0.error = (error as? PerchError)?.message ?? "连接 AI 服务失败，请重试。" }
+                    }
+                }
+            }
+        } catch {
+            updateSubagent(id, owner: owner) { $0.error = (error as? PerchError)?.message ?? "无法读取模型凭据，请检查 AI 设置。" }
+        }
     }
     func credential(for value: AIConfiguration, supplied: String) throws -> String {
         guard let account = value.account else { throw PerchError("请先填写有效的 API 地址。") }
@@ -1405,6 +1542,7 @@ final class AIController: ObservableObject {
         }
         if let edit = pendingEdits[tab] {
             guard let index = sessions[tab]?.messages.firstIndex(where: { $0.id == edit.messageID }) else { return false }
+            stopSubagents(tab)
             tasks.removeValue(forKey: tab)?.cancel()
             if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
             permissions.removeValue(forKey: tab)
@@ -1531,7 +1669,20 @@ final class AIController: ObservableObject {
                           let index = self.sessions[tab]?.messages.indices.last else { return }
                     switch event {
                     case .message(let message, let phase):
-                        self.sessions[tab]?.messages[index] = message
+                        var value = message
+                        let previous = self.sessions[tab]?.messages[index].researchTasks ?? []
+                        for i in value.researchTasks?.indices ?? 0..<0 {
+                            guard let id = value.researchTasks?[i].thread?.id,
+                                  let thread = previous.first(where: { $0.thread?.id == id })?.thread else { continue }
+                            value.researchTasks?[i].thread?.draft = thread.draft
+                            value.researchTasks?[i].thread?.reading = thread.reading
+                            value.researchTasks?[i].thread?.error = thread.error
+                            if thread.messages.count > 2 {
+                                value.researchTasks?[i].thread?.messages += thread.messages.dropFirst(2)
+                                value.researchTasks?[i].thread?.phase = thread.phase
+                            }
+                        }
+                        self.sessions[tab]?.messages[index] = value
                         self.sessions[tab]?.phase = phase
                     case .binding(let binding):
                         self.sessions[tab]?.agentBinding = binding

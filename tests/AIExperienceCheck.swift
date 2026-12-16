@@ -1638,6 +1638,23 @@ extension AISelfCheck {
               events.last?.title == "已回传结果"
         else { throw PerchError("Parallel research progress or parent result was incorrect") }
         let decoded = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(answer))
+        guard let child = decoded.displayedResearchTasks.first?.thread,
+              child.messages.first?.text == "Research worker Alpha",
+              let childReply = child.messages.last,
+              childReply.reasoning == "Child checks the source.",
+              childReply.agentBlocks?.contains(where: { $0.kind == "thought" }) == true,
+              childReply.agentBlocks?.contains(where: { $0.kind == "tool" }) == true,
+              childReply.text.contains("Alpha evidence") else { throw PerchError("Subagent transcript was not persisted") }
+        var continued: AIMessage?
+        try await runtime.continueSubagent(AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: "high",
+            key: "synthetic-key", search: nil, searchKey: nil, route: .native, history: child.messages,
+            content: "Alpha follow-up", attachments: [], pages: AIBrowserAccess(references: [], referenceIDs: [], available: []),
+            assistant: AIMessage(role: "assistant", text: ""))) {
+            if case .message(let message, _) = $0 { continued = message }
+        }
+        guard continued?.text == "Alpha follow-up answer", continued?.reasoning == "Child follows up." else {
+            throw PerchError("Subagent follow-up failed")
+        }
         let oldData = Data(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
             .replacingOccurrences(of: "\"delegate_tasks\"", with: "\"delegate_research\"").utf8)
         var legacy = try JSONDecoder().decode(AIMessage.self, from: oldData)

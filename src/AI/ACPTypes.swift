@@ -54,6 +54,7 @@ struct AIAgentTool: Codable, Identifiable {
     var detail: String?
     var input: String?
     var locations: [AIAgentFileLocation]?
+    var childLinks: [UUID]?
 }
 
 struct AIAgentFileLocation: Codable, Equatable {
@@ -80,6 +81,16 @@ struct AIAgentBlock: Codable, Identifiable {
     var start: Int = 0
     var end: Int = 0
     var toolID: String?
+    var sessionMessage: ACPSessionMessage?
+}
+
+struct ACPSessionMessage: Codable {
+    let remoteID: String
+    var text = ""
+    var sender: String?
+    var recipient: String?
+    var label: String?
+    var childID: UUID?
 }
 
 struct ACPConfigOption: Codable, Equatable, Identifiable {
