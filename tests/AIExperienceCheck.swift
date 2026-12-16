@@ -1638,7 +1638,9 @@ extension AISelfCheck {
               events.last?.title == "已回传结果"
         else { throw PerchError("Parallel research progress or parent result was incorrect") }
         let decoded = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(answer))
-        var legacy = decoded
+        let oldData = Data(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+            .replacingOccurrences(of: "\"delegate_tasks\"", with: "\"delegate_research\"").utf8)
+        var legacy = try JSONDecoder().decode(AIMessage.self, from: oldData)
         legacy.researchTasks = nil
         guard decoded.displayedResearchTasks.first?.findings == legacy.displayedResearchTasks.first?.findings,
               decoded.displayedResearchTasks.first?.events == events,

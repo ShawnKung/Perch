@@ -209,8 +209,8 @@ class Provider(BaseHTTPRequestHandler):
             if self.path == "/research/chat/completions":
                 self.research_reply(payload, content, tool_result)
                 return
-            if any(tool.get("function", tool).get("name") == "delegate_research" for tool in offered):
-                payload["tools"] = [tool for tool in offered if tool.get("function", tool).get("name") != "delegate_research"]
+            if any(tool.get("function", tool).get("name") == "delegate_tasks" for tool in offered):
+                payload["tools"] = [tool for tool in offered if tool.get("function", tool).get("name") != "delegate_tasks"]
                 if not payload["tools"]:
                     del payload["tools"]
             if payload.get("stream") and "--legacy-tools" not in sys.argv:
@@ -806,20 +806,21 @@ class Provider(BaseHTTPRequestHandler):
         tools = [tool.get("function", tool).get("name") for tool in payload.get("tools", [])]
         assert payload["reasoning_effort"] == "high" and payload["thinking"] == {"type": "enabled"}
         if content == "Parallel research fixture":
-            assert "delegate_research" in tools
-            tasks = [{"title": name, "question": "Research worker " + name} for name in ("Alpha", "Beta")]
+            assert "delegate_tasks" in tools
+            tasks = [{"title": "Alpha", "instruction": "Research worker Alpha"},
+                     {"title": "Beta", "instruction": "Review this supplied text: Beta beta"}]
             args = json.dumps({"tasks": tasks})
             events = [
                 {"reasoning_content": "exact "},
                 {"reasoning_content": "tool state"},
                 {"tool_calls": [{"index": 0, "id": "research-call", "function": {
-                    "name": "delegate_research", "arguments": args[:16]}}]},
+                    "name": "delegate_tasks", "arguments": args[:16]}}]},
                 {"tool_calls": [{"index": 0, "function": {"arguments": args[16:]}}]},
             ]
-        elif content in ("Research worker Alpha", "Research worker Beta"):
+        elif content in ("Research worker Alpha", "Review this supplied text: Beta beta"):
             assert payload["tools"] == [{"type": "deepseek_web_search"}] and len(payload["messages"]) == 3
             research_parallel.wait()
-            if content.endswith("Beta"):
+            if content.startswith("Review"):
                 self.send_error(429)
                 return
             time.sleep(0.12)
@@ -836,7 +837,7 @@ class Provider(BaseHTTPRequestHandler):
             assert "Alpha evidence" in rows[0]["findings"]
             assert [source["url"] for source in rows[0]["sources"]] == ["https://search.fixture.invalid/research"]
             if tool_result:
-                assert "delegate_research" not in tools
+                assert "delegate_tasks" not in tools
             events = [{"content": "Research verified"}]
         else:
             raise AssertionError("Unexpected research request")
