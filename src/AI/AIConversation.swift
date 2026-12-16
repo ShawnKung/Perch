@@ -60,6 +60,8 @@ struct AIMessage: Identifiable, Codable {
     var agentNotice: String?
     var agentStopReason: String?
     var agentBlocks: [AIAgentBlock]?
+    var acpMessageID: String?
+    var acpDirected: ACPSessionMessage?
 
     var displayedResearchTasks: [AIResearchTaskSummary] {
         if let researchTasks { return researchTasks }
@@ -80,6 +82,39 @@ struct AIResearchTaskSummary: Codable {
     var status: String
     var findings: String? = nil
     var events: [AIResearchEvent]? = nil
+    var thread: AISubagentThread? = nil
+}
+
+struct AISubagentThread: Codable {
+    var id = UUID()
+    let providerID: UUID
+    let model: String
+    let effort: String?
+    let route: AISearchChoice
+    let searchID: UUID?
+    var messages: [AIMessage]
+    var draft = ""
+    var error: String?
+    var reading: AIReadingPosition?
+    var phase: AIResponsePhase?
+    enum CodingKeys: String, CodingKey { case id, providerID, model, effort, route, searchID, messages, draft, error, reading }
+}
+
+struct ACPChildSession: Codable, Identifiable {
+    var id = UUID()
+    let remoteID: String
+    let parentID: UUID?
+    var title: String?
+    var transcriptTitle: String?
+    var messages: [AIMessage] = []
+    var reading: AIReadingPosition?
+    var status: String?
+    var canCancel = false
+    var phase: AIResponsePhase?
+    var modelLabel: String?
+    var replyID: UUID?
+    var displayTitle: String { title ?? transcriptTitle ?? "子 Agent" }
+    enum CodingKeys: String, CodingKey { case id, remoteID, parentID, title, transcriptTitle, messages, reading }
 }
 
 struct AIResearchEvent: Codable, Equatable {
@@ -180,11 +215,12 @@ struct AISession: Codable, Identifiable {
     var reasoningEffort: String?
     var agentBinding: ACPSessionBinding?
     var agentDirectory: String?
+    var acpChildren: [ACPChildSession]?
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, let tasks = messages[index].researchTasks {
@@ -209,12 +245,39 @@ struct AISession: Codable, Identifiable {
             messages[index].searchStatus = searchStatus
         }
     }
-    var markdown: String {
+    var markdown: String { markdown(includeAgentActivity: false) }
+
+    func markdown(includeAgentActivity: Bool, subagentLinks: [UUID: [String]] = [:],
+                  unplacedSubagentLinks: [String] = []) -> String {
+        func literal(_ value: String) -> String {
+            var fence = "```"
+            while value.contains(fence) { fence += "`" }
+            return "\(fence)text\n\(value)\n\(fence)"
+        }
+        func index(_ links: [String]) -> String {
+            "**子 Agent**\n\n" + links.map { "- " + $0 }.joined(separator: "\n")
+        }
         var sections = ["# " + (title.isEmpty ? "附件对话" : title).replacingOccurrences(of: "\n", with: " ")]
+        if !unplacedSubagentLinks.isEmpty { sections.append(index(unplacedSubagentLinks)) }
         for message in messages {
-            sections.append("## " + (message.role == "user" ? "你" : message.providerName ?? "AI"))
+            sections.append("## " + (message.acpDirected?.label ??
+                (message.role == "user" ? "你" : message.providerName ?? "AI")))
             if let reasoning = message.reasoning, !reasoning.isEmpty { sections.append("### 思考过程\n\n" + reasoning) }
+            if let links = subagentLinks[message.id] { sections.append(index(links)) }
             sections.append(message.text)
+            if includeAgentActivity {
+                for entry in (message.agentBlocks ?? []).compactMap(\.sessionMessage) {
+                    sections.append("### \(entry.label ?? "会话间消息")\n\n" + entry.text)
+                }
+                if let plan = message.agentPlan, !plan.isEmpty {
+                    sections.append("### 计划\n\n" + plan.map { "- \($0.content) (\($0.status))" }.joined(separator: "\n"))
+                }
+                for tool in message.agentTools ?? [] {
+                    sections.append("### 工具：\(tool.title)")
+                    if let input = tool.input, !input.isEmpty { sections.append("输入：\n\n" + literal(input)) }
+                    if let detail = tool.detail, !detail.isEmpty { sections.append("结果：\n\n" + literal(detail)) }
+                }
+            }
             sections.append(contentsOf: (message.generatedFiles ?? []).map(\.markdown))
             if let clarification = message.clarification {
                 for (index, question) in clarification.questions.enumerated() {
@@ -248,6 +311,105 @@ struct AISession: Codable, Identifiable {
             }
         }
         return sections.joined(separator: "\n\n") + "\n"
+    }
+}
+
+struct AIConversationMarkdownExport {
+    private struct Child {
+        let session: AISession
+        let parent: UUID
+    }
+    private let session: AISession
+    private var children: [Child] = []
+    var isDirectory: Bool { !children.isEmpty }
+    var name: String {
+        let name = session.title.components(separatedBy: CharacterSet(charactersIn: "/:\\")
+            .union(.controlCharacters)).joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["", ".", ".."].contains(name) ? "Chat" : name
+    }
+
+    init(_ session: AISession, includeSubagents: Bool) {
+        self.session = session
+        guard includeSubagents else { return }
+        let external = session.acpChildren ?? []
+        let rootIsChild = external.contains { $0.id == session.id }
+        var seen: Set<UUID> = [session.id]
+        func collect(_ value: AISession, includeExternal: Bool, parentID: UUID?) {
+            for message in value.messages {
+                for task in message.researchTasks ?? [] {
+                    guard let thread = task.thread, seen.insert(thread.id).inserted else { continue }
+                    let child = AISession(id: thread.id, messages: thread.messages, summaryTitle: task.title)
+                    children.append(Child(session: child, parent: value.id))
+                    collect(child, includeExternal: false, parentID: nil)
+                }
+            }
+            if includeExternal {
+                for item in external where item.parentID == parentID {
+                    guard seen.insert(item.id).inserted else { continue }
+                    let child = AISession(id: item.id, messages: item.messages, summaryTitle: item.displayTitle)
+                    children.append(Child(session: child, parent: value.id))
+                    collect(child, includeExternal: true, parentID: item.id)
+                }
+            }
+        }
+        collect(session, includeExternal: true, parentID: rootIsChild ? session.id : nil)
+    }
+
+    private func link(_ title: String, _ path: String) -> String {
+        let label = title.components(separatedBy: .newlines).joined(separator: " ")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        return "[\(label)](\(path))"
+    }
+
+    private func document(_ session: AISession, childPathPrefix: String, paths: [UUID: String]) -> String {
+        let direct = children.filter { $0.parent == session.id }
+        var remaining = Dictionary(uniqueKeysWithValues: direct.map {
+            ($0.session.id, link($0.session.title, childPathPrefix + paths[$0.session.id]!))
+        })
+        var inline: [UUID: [String]] = [:]
+        for message in session.messages {
+            var related = (message.researchTasks ?? []).compactMap { $0.thread?.id }
+            related += (message.agentBlocks ?? []).compactMap { $0.sessionMessage?.childID }
+            if let id = message.acpDirected?.childID { related.append(id) }
+            related += (message.agentTools ?? []).flatMap { $0.childLinks ?? [] }
+            let links = related.compactMap { remaining.removeValue(forKey: $0) }
+            if !links.isEmpty { inline[message.id] = links }
+        }
+        // ACP can announce a child without recording a reference in any message.
+        return session.markdown(includeAgentActivity: true, subagentLinks: inline,
+            unplacedSubagentLinks: direct.compactMap { remaining[$0.session.id] })
+    }
+
+    func write(to destination: URL) throws {
+        guard isDirectory else {
+            try session.markdown.write(to: destination, atomically: true, encoding: .utf8)
+            return
+        }
+        let files = FileManager.default
+        let staging = destination.appendingPathComponent(".perch-export-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: staging) }
+        let folder = staging.appendingPathComponent("subagents", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let paths = Dictionary(uniqueKeysWithValues: children.enumerated().map { ($1.session.id, "\($0 + 1).md") })
+        let main = document(session, childPathPrefix: "subagents/", paths: paths)
+        try main.write(to: staging.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for child in children {
+            let parentPath = paths[child.parent] ?? "../README.md"
+            let text = document(child.session, childPathPrefix: "", paths: paths)
+                + "\n" + link("返回上一级", parentPath) + "\n"
+            try text.write(to: folder.appendingPathComponent(paths[child.session.id]!), atomically: true, encoding: .utf8)
+        }
+        for number in 1...10000 {
+            let target = destination.appendingPathComponent(number == 1 ? name : "\(name) (\(number))", isDirectory: true)
+            do {
+                try files.moveItem(at: staging, to: target)
+                return
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {}
+        }
+        throw PerchError("同名导出目录过多，请选择其他位置。")
     }
 }
 

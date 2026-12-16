@@ -40,7 +40,7 @@
     photo:'M3 4h18v16H3ZM3 17l6-6 5 5 3-3 4 4M16 8h.01',
     document:'M14 3H5v18h14V8ZM14 3v5h5M8 12h8M8 16h8',
     right:'M4 12h16m-6-6 6 6-6 6',
-    chevron:'m9 5 7 7-7 7', check:'m5 12 4 4L19 6',
+    chevron:'m9 5 7 7-7 7', chevronDown:'m6 9 6 6 6-6', check:'m5 12 4 4L19 6',
     bubble:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 11h.01M12 11h.01M17 11h.01',
     quoteBubble:'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h3v4H7v-1m7-3h3v4h-3v-1',
     removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z'
@@ -399,7 +399,73 @@
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
-  const researchLabels={running:'执行中',completed:'已完成',failed:'失败',partial:'部分完成',timed_out:'超时',cancelled:'已取消',interrupted:'已中断'};
+  const researchLabels={running:'执行中',completed:'已完成',failed:'失败',partial:'部分完成',timed_out:'超时',cancelled:'已取消',interrupted:'已中断',requires_action:'等待授权',idle:'空闲',unknown:'状态未知'};
+  const closeChildren = (immediate = false) => {
+    fadePopup($('chat-children'),false,{immediate});
+    $('chat-child').setAttribute('aria-expanded','false');
+  };
+  function navigatePath(id) {
+    if (!state || (state.child || undefined) === id) return;
+    saveSelection(); capture(); closeChildren();
+    history.pushState({parent:state.parentConversation,child:id},'',id?`#subagent/${id}`:location.pathname || '/');
+    send('conversationPath',{parent:state.parentConversation,...(id?{id}:{})});
+  }
+  window.addEventListener('popstate',event=>{
+    if (!state) return;
+    saveSelection();capture();closeChildren(true);
+    const id=event.state?.parent===state.parentConversation ? event.state.child : undefined;
+    send('conversationPath',{parent:state.parentConversation,...(id?{id}:{})});
+  });
+  $('chat-parent').onclick=()=>navigatePath();
+  $('chat-child').append(icon('chevronDown'));
+  $('chat-child').onclick=()=>{
+    const open=!popupOpen($('chat-children'));
+    fadePopup($('chat-children'),open);$('chat-child').setAttribute('aria-expanded',String(open));
+    if(open && $('chat-child').matches(':focus-visible')) {
+      ($('chat-children').querySelector('[aria-current]') || $('chat-children').firstElementChild)?.focus();
+    }
+  };
+  document.addEventListener('click',event=>{if(!event.target.closest('#chat-path'))closeChildren();});
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape' && popupOpen($('chat-children'))){closeChildren();$('chat-child').focus();}
+  });
+  function updatePath(changed, animate) {
+    const flag=!!state.child;
+    const children=state.children||[];
+    $('chat-path').hidden=!state.parentTitle;
+    $('chat-path').toggleAttribute('data-child',flag);
+    text($('chat-parent').firstElementChild,state.parentTitle||'');
+    $('chat-parent').tabIndex=flag?0:-1;
+    $('chat-parent').setAttribute('aria-label',flag?`返回 ${state.parentTitle}`:state.parentTitle||'');
+    preserve('signature',$('chat-ancestors'),signature(state.childAncestors||[]),()=>{
+      $('chat-ancestors').replaceChildren(...(state.childAncestors||[]).flatMap(entry=>{
+        const go=button('',()=>navigatePath(entry.id));
+        go.append(node('span','truncate',entry.title));go.setAttribute('aria-label',`返回 ${entry.title}`);
+        return [node('span','muted','/'),go];
+      }));
+    });
+    for(const id of ['chat-path-slash','chat-child-status']) $(id).hidden=!flag;
+    $('chat-child').hidden=!children.length;
+    $('chat-child').setAttribute('aria-label',flag?`切换同批子 Agent：${state.childTitle}`:'选择子 Agent 会话');
+    text($('chat-child').firstElementChild,flag?state.childTitle:'子 Agent');
+    text($('chat-child-status'),state.childCanStop&&!state.acpChild?'执行中':researchLabels[state.childStatus]||'');
+    preserve('signature',$('chat-children'),signature([state.child,children]),()=>{
+      $('chat-children').replaceChildren(...children.map(item=>{
+        const el=button('',()=>item.id===state.child?closeChildren():navigatePath(item.id));
+        el.append(node('span','truncate',(item.nested?'↳ ':'')+item.title),node('span','small muted',researchLabels[item.status]||''));
+        if(item.id===state.child)el.setAttribute('aria-current','page');
+        return el;
+      }));
+    });
+    if(changed||!children.length)closeChildren(true);
+    if(animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for(const el of [messages,flag?$('chat-child'):$('chat-parent')]) {
+        el.classList.remove('chat-path-reveal','reverse');void el.offsetWidth;
+        el.classList.toggle('reverse',!flag);el.classList.add('chat-path-reveal');
+        el.onanimationend=e=>{if(e.target===el)el.classList.remove('chat-path-reveal','reverse');};
+      }
+    }
+  }
   function updateResearch(card,tasks) {
     card.research.hidden=!tasks.length;
     preserve('signature',card.research,signature(tasks),()=>{
@@ -415,7 +481,8 @@
         if(!row) {
           row=node('details','research-row');
           const title=node('summary');
-          title.append(node('span','research-name'),node('span','research-status'));
+          const open=button('打开会话',event=>{event.preventDefault();event.stopPropagation();navigatePath(open.dataset.child);},'research-open');
+          title.append(node('span','research-name'),node('span','research-status'),open);
           anchorDisclosure(title);
           row.append(title,node('ol','research-events'),node('p','research-findings'));
           card.researchRows.append(row);
@@ -425,6 +492,8 @@
         text(title.children[0],task.title);
         text(title.children[1],researchLabels[task.status]||'状态未知');
         title.children[1].dataset.label=title.children[1].textContent;
+        title.children[2].hidden=!task.childID;
+        title.children[2].dataset.child=task.childID||'';
         const steps=task.events||[];
         preserve('signature',events,signature(steps),()=>{
           events.replaceChildren(...steps.map(step=>{
@@ -453,11 +522,12 @@
     const content = details.children[1], files = details.children[2];
     text(content,[tool.input&&'输入\n'+tool.input,tool.detail&&'结果\n'+tool.detail].filter(Boolean).join('\n\n'));
     content.hidden=!tool.input&&!tool.detail;
-    preserve('signature',files,signature(tool.locations),()=>{
+    preserve('signature',files,signature([tool.locations,tool.childLinks]),()=>{
       files.replaceChildren(...(tool.locations||[]).map(location=>{
         const a=node('a','',location.path);a.href='#';localFileLink(a,location.path,messageID);
         return a;
       }));
+      for(const id of new Set(tool.childLinks||[])) files.append(button('打开子会话',()=>navigatePath(id)));
     });
   }
   function updateTimeline(card,value,active) {
@@ -478,6 +548,7 @@
           root.open=active && index===value.agentBlocks.length-1 && !value.text;
         }
         if(block.kind==='tool'||block.kind==='plan')root.dataset.answerExclude='true';
+        if(block.kind==='session') {root.classList.add('plain-text');root.dataset.answerExclude='true';}
         card.parts.set(block.id,part);
       }
       if(card.timeline.children[index]!==part.root)card.timeline.insertBefore(part.root,card.timeline.children[index]||null);
@@ -486,7 +557,10 @@
         const start=Math.max(0,block.start), end=Math.min(value.text.length,block.end);
         markdown(part,{...value,text:value.text.slice(start,end)},running||part.active);
       } else if(block.kind==='thought') {
+        if(state.child)text(part.root.firstElementChild,running&&value.phase==='正在思考…'?'正在思考…':'思考过程');
         reasoning(part,(value.reasoning||'').slice(Math.max(0,block.start),block.end),running);
+      } else if(block.kind==='session') {
+        renderSessionMessage(part.root,block.sessionMessage);
       } else if(block.kind==='tool') {
         const tool=(value.agentTools||[]).find(tool=>tool.id===block.toolID);
         if(tool)updateTool(part.root,tool,value.id);
@@ -502,6 +576,12 @@
       finishReveal(part.body||part.reasoningText||part.root);part.root.remove();card.parts.delete(id);
     }
   }
+  function renderSessionMessage(root,entry) {
+    preserve('sessionMessage',root,signature(entry),()=>{
+      root.replaceChildren(node('div','small muted',entry?.label||'会话间消息'),node('div','plain-text',entry?.text||''));
+      if(entry?.childID)root.append(button('打开子会话',()=>navigatePath(entry.childID)));
+    });
+  }
   function updateMessage(value,index) {
     const card = cards.get(value.id) || makeMessage(value), active = state.busy && index === state.messages.length-1;
     card.root.setAttribute('aria-busy',String(active));
@@ -509,10 +589,10 @@
     card.root.classList.add(value.role);
     card.root.classList.toggle('editing',state.edit === value.id);
     card.root.classList.toggle('dimmed',editIndex >= 0 && index > editIndex);
-    text(card.author,value.role === 'user' ? '你' : value.providerName || state.provider);
-    preserve('signature',card.actions,signature([value.role,state.archived,!!value.text]),() => {
+    text(card.author,value.role === 'session' ? '会话间消息' : value.role === 'user' ? (state.child && !state.acpChild && value.providerName || '你') : value.providerName || state.provider);
+    preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text]),() => {
       card.actions.replaceChildren();
-      if (value.role === 'user' && !state.archived) card.actions.append(
+      if (value.role === 'user' && !state.archived && !state.child) card.actions.append(
         iconButton('fork','从这轮 Fork 新对话',() => send('fork',{id:value.id})),
         iconButton('edit','重新编辑这条消息',() => send('edit',{id:value.id})));
       if (value.text) card.actions.append(iconButton('copy','复制内容',() => send('copy',{id:value.id})));
@@ -559,6 +639,7 @@
     updateResearch(card,tasks);
     card.body.hidden=timeline;
     if (!timeline && value.role === 'assistant' && value.text) markdown(card,value,active || card.active);
+    else if (value.acpDirected) renderSessionMessage(card.body,value.acpDirected);
     else text(card.body,value.text || (value.role === 'assistant' && !active && !value.reasoning && !value.generatedFiles?.length && !value.clarification ? '已停止' : ''));
     card.active = active;
     preserve('signature',card.agent,signature([timeline,value.agentTools,value.agentPlan,value.agentNotice,value.agentStopReason]),()=>{
@@ -574,22 +655,27 @@
       }
       if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));
     });
-    const permission=active?state.permission:null;
-    preserve('signature',card.permission,signature(permission),()=>{
-      card.permission.replaceChildren();card.permission.hidden=!permission;
+    renderPermission(card.permission,active&&!state.acpChild?state.permission:null);
+    return updateMessageExtras(card,value,last);
+  }
+  function renderPermission(root,permission) {
+    preserve('signature',root,signature(permission),()=>{
+      root.replaceChildren();root.hidden=!permission;
       if(!permission)return;
       const detail=node('details'), title=node('strong','','Agent 请求授权');
       detail.append(node('summary','','查看完整操作'),node('pre','plain-text',permission.detail));
-      card.permission.append(title,node('p','',permission.title),detail);
+      root.append(title,node('p','',permission.title),detail);
       for(const option of permission.options){
         const choice=button(option.name,()=>{
-          for(const b of card.permission.querySelectorAll('button'))b.disabled=true;
+          for(const b of root.querySelectorAll('button'))b.disabled=true;
           send('permission',{id:permission.id,option:option.optionId});
         });
         choice.dataset.permissionOption=option.optionId;
-        card.permission.append(choice);
+        root.append(choice);
       }
     });
+  }
+  function updateMessageExtras(card,value,last) {
     preserve('signature',card.files,signature([value.generatedFiles,value.versions]),() => {
       for (const file of Array.from(fileCards)) if (card.files.contains(file.root)) fileCards.delete(file);
       card.files.replaceChildren(...(value.generatedFiles || []).map(file => makeFile(file,value.versions[file.id] || [file],value.id)));
@@ -676,17 +762,17 @@
   window.perchFileResult = value => {for (const file of fileCards) if (file.id === value.id) file.complete(value);};
   window.perchFileDifference = (id,value) => {for (const file of fileCards) if (file.id === id) file.showDiff(value);};
   function publish(action = 'draft') {
-    if (composing || !state || (action === 'send' && droppingFiles)) return;
+    if (composing || !state || (action === 'send' && (droppingFiles || (state.child && !state.childCanSend)))) return;
     revision++; send(action,{text:composer.value,revision}); updateSend();
   }
   function updateSend() {
     if (!state) return;
     const hasContent = !!composer.value.trim() || !!state.files.length;
     $('send').hidden = state.archived || (state.busy && !hasContent);
-    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing;
+    $('send').disabled = !hasContent || characterCount(composer.value) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing || !!(state.child && !state.childCanSend);
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     $('agent-directory').disabled = !state.canChangeAgentDirectory || state.loadingFiles || droppingFiles || composing;
-    const label = state.busy && !state.edit ? '加入发送队列' : '发送';
+    const label = state.busy && !state.edit && !state.child ? '加入发送队列' : '发送';
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
     text($('length-error'),characterCount(composer.value) > 8000 ? '问题最多 8,000 字。' : '');
   }
@@ -1057,10 +1143,11 @@
       if (attachments.childElementCount) root.append(attachments);
     });
   }
+  const selectionKey = () => state.child ? `${state.owner}/${state.child}` : state.owner;
   function saveSelection() {
     if (state && !composing) {
       const value={start:composer.selectionStart,end:composer.selectionEnd,scroll:composer.scrollTop,focused:document.activeElement === composer};
-      selections.set(state.owner,value);send('inputState',value);
+      selections.set(selectionKey(),value);if(!state.child)send('inputState',value);
     }
   }
   for (const event of ['select','keyup','mouseup','scroll','focus']) composer.addEventListener(event,saveSelection);
@@ -1069,16 +1156,21 @@
   window.perchSuspend = () => {finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
+    const pathChanged = !!state && changed && state.parentConversation === next.parentConversation && !!(state.child || next.child);
     if (changed) {
       finishReveals();
       window.closeQuotePopover?.();
       hideReferences(true);
       saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
-      anchor=next.reading;followsBottom=!anchor;lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
+      anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
       closeModels(false,true);composing=false;
       fadePopup($('mentions'),false,{immediate:true});
     }
-    state=next;window.quoteEnabled=!state.archived;
+    state=next;window.quoteEnabled=!state.archived&&!state.child;
+    if(changed && (history.state?.child!==state.child || history.state?.parent!==state.parentConversation)) {
+      history.replaceState({parent:state.parentConversation,child:state.child},'',state.child?`#subagent/${state.child}`:location.pathname || '/');
+    }
+    updatePath(changed,pathChanged);
     if (!canReveal()) finishReveals();
     if (changed) {
       window.updateCitationHover?.(null,null);
@@ -1142,22 +1234,30 @@
     if (state.edit && state.edit !== edit) {followsBottom=false;anchor={messageID:state.edit,offset:0};}
     edit=state.edit;
     if (!composing && (changed || state.draftRevision >= revision) && (changed || composer.value !== state.draft)) {
-      const selection=changed ? selections.get(state.owner) || state.selection : {start:composer.selectionStart,end:composer.selectionEnd,scroll:composer.scrollTop};
+      const selection=changed ? selections.get(selectionKey()) || state.selection : {start:composer.selectionStart,end:composer.selectionEnd,scroll:composer.scrollTop};
       composer.value=state.draft;
       const start=Math.min(selection?.start ?? composer.value.length,composer.value.length);
       composer.setSelectionRange(start,Math.min(selection?.end ?? start,composer.value.length));composer.scrollTop=selection?.scroll || 0;
     }
-    composer.readOnly=state.archived;
-    $('archive').hidden=!state.archived;$('editing').hidden=!state.edit;
+    composer.readOnly=state.archived||!!state.acpChild;
+    $('composer-box').hidden=!!state.acpChild;
+    $('acp-child-controls').hidden=!state.acpChild;
+    $('acp-child-stop').hidden=!state.childCanStop;
+    text($('acp-child-mode'),['子会话 · 仅查看',state.childModelLabel].filter(Boolean).join(' · '));
+    renderPermission($('acp-child-permission'),state.acpChild?state.permission:null);
+    $('archive').hidden=!state.archived||!!state.acpChild;$('editing').hidden=!state.edit;
     text($('edit-label'),state.fork ? 'Fork · 发送后创建新对话' : '重新编辑 · 发送后替换后续对话');
-    $('stop').hidden=!state.busy;$('attach').disabled=state.archived || state.loadingFiles;
+    $('stop').hidden=!state.busy || !!(state.child && !state.childCanStop);
+    $('attach').hidden=!!state.child;
+    $('model-button').hidden=!!state.child;
+    composer.placeholder=state.child?`向${state.childTitle}提问`:'输入问题，@ 引用标签页';
     $('agent-directory').hidden=!state.agent;
     $('agent-directory').disabled=!state.canChangeAgentDirectory || state.loadingFiles;
     text($('agent-directory-name'),(state.agentDirectory||'').split('/').filter(Boolean).pop()||'/');
     $('agent-directory').title=`${state.agentDirectoryDefault?'默认工作目录':'当前对话工作目录'}：${state.agentDirectory||''}`;
     $('agent-directory').setAttribute('aria-label',$('agent-directory').title+'，点击选择目录');
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
-    $('search-enabled').hidden=state.agent;$('search-source-control').hidden=state.agent;
+    $('search-enabled').hidden=state.agent||!!state.child;$('search-source-control').hidden=state.agent||!!state.child;
     const searchSource=$('search-source');
     preserve('searchChoices',searchSource,signature([state.searchSources,state.automaticSearchTitle]),()=>{
       searchSource.replaceChildren(...state.searchSources.map(({id,title,enabled})=>{
@@ -1197,11 +1297,12 @@
     if (popupOpen($('models'))) renderModels();
     if (state.focus && state.focus !== focus) {
       focus=state.focus;composer.focus();if (!composing) composer.setSelectionRange(composer.value.length,composer.value.length);
-    } else if (changed && (selections.get(state.owner) || state.selection)?.focused) composer.focus();
+    } else if (changed && (selections.get(selectionKey()) || state.selection)?.focused) composer.focus();
     restore();
-    window.quoteViewport={top:0,bottom:scroll.getBoundingClientRect().bottom};
+    window.quoteViewport={top:scroll.getBoundingClientRect().top,bottom:scroll.getBoundingClientRect().bottom};
     updateQuotedText();
     window.updateQuoteSelection?.();
   };
+  $('acp-child-stop').onclick=()=>send('stop');
   window.webkit.messageHandlers.perchInternal.postMessage({action:'ready'});
 })();

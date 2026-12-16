@@ -148,6 +148,7 @@ enum ACPIntegrationCheck {
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         try localFileResolution(directory: directory)
         try await directoryLifecycle(python: python, script: script, base: directory)
+        try await standardChildren(python: python, script: script, root: directory)
         try FileManager.default.createDirectory(at: directory.appendingPathComponent("alternate 工作区"), withIntermediateDirectories: true)
         let ai = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { ai.shutdown() }
@@ -972,5 +973,74 @@ enum ACPIntegrationCheck {
         delayedDirectory?(directory.appendingPathComponent("alternate 工作区"))
         precondition(store.chatOwner == directOwner && store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
         print("PASS: actual native directory sheet opens and cancels, stale callback after page switch cannot modify conversation")
+    }
+
+    static func standardChildren(python: String, script: String, root: URL) async throws {
+        let suite = "dev.perch.acp.children.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = root.appendingPathComponent("child-fixture")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let archive = directory.appendingPathComponent("history")
+        let store = Store(defaults: defaults)
+        let ai = AIController(defaults: defaults, conversationDirectory: archive), owner = UUID()
+        defer { ai.shutdown() }
+        ai.addAgent()
+        var provider = ai.configuration
+        provider.agent = ACPConfiguration(executable: python, arguments: [script, "--agent", "children"],
+            directory: directory.path, enabled: true)
+        precondition(ai.saveAgent(provider))
+        precondition(ai.send("standard subagents fixture", tab: owner, browser: nil, usePage: false))
+        try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil }
+        guard let snapshot = ai.sessions[owner], let worker = snapshot.acpChildren?.first(where: { $0.remoteID == "worker" }),
+              let nested = snapshot.acpChildren?.first(where: { $0.remoteID == "nested" }),
+              snapshot.error == nil else { throw PerchError(ai.sessions[owner]?.error ?? "Missing ACP children") }
+        precondition(nested.parentID == worker.id && worker.displayTitle == "调查员")
+        precondition(worker.messages.map(\.text) == ["请核对资料", "子会话回答"])
+        precondition(worker.messages.last?.reasoning == "独立思考")
+        precondition(worker.messages.last?.agentBlocks?.map(\.kind) == ["thought", "tool", "plan", "text"])
+        precondition(snapshot.messages.last?.text == "主会话回答")
+        precondition(snapshot.messages.last?.agentTools?.first?.childLinks == [worker.id])
+        precondition(ai.permissions[owner] == nil && ai.acpChildPermission(worker.id, owner: owner) != nil)
+        ai.stopSubagent(nested.id, owner: owner) // Nested worker has not advertised cancel.
+
+        let panel = Panel(contentRect: NSRect(x: 120, y: 100, width: 1000, height: 760),
+            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.level = .floating
+        let controller = AIChatPageController()
+        panel.contentView = RootHostingView(rootView: AIChatPage(controller: controller, store: store, ai: ai,
+            owner: owner, fullPage: true))
+        panel.makeKeyAndOrderFront(nil)
+        defer { panel.orderOut(nil); panel.contentView = nil }
+        let fixture = HomePageFixture(store: store, panel: panel), web = try await AIChatPageSelfCheck.ready(panel)
+        let tabs = store.tabs.map(\.id)
+        try await fixture.click("#chat-child", web: web)
+        try await fixture.click("#chat-children > button:first-child", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('#chat-child').textContent.includes('调查员') &&
+            document.querySelector('#messages').textContent.includes('子会话回答') &&
+            document.querySelector('#composer-box').hidden
+            """)
+        try await fixture.click("#acp-child-permission [data-permission-option=allow]", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#messages').textContent.includes('授权成功')")
+        try await fixture.click("#chat-child", web: web)
+        try await fixture.click("#chat-children > button:not([aria-current])", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#messages').textContent.includes('嵌套回答')")
+        try await AIChatPageSelfCheck.check(web, "document.querySelector('#acp-child-stop').hidden", "Nested child unexpectedly offers cancel")
+        try await fixture.click("#chat-ancestors button", web: web)
+        try await fixture.click("#acp-child-stop", web: web)
+        try await AISelfCheck.wait { ai.sessions[owner]?.acpChildren?.first { $0.id == worker.id }?.status == "cancelled" }
+        precondition(store.tabs.map(\.id) == tabs && ai.recentConversations.map(\.id) == [snapshot.id])
+
+        ai.shutdown()
+        let restored = AIController(defaults: defaults, conversationDirectory: archive)
+        defer { restored.shutdown() }
+        restored.configureAgent(tab: owner)
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: owner) }
+        guard let saved = restored.sessions[owner]?.acpChildren?.first(where: { $0.id == worker.id }) else {
+            throw PerchError("ACP child history was not restored")
+        }
+        precondition(saved.messages.last?.text == "子会话回答 · 授权成功")
+        precondition(saved.status == "idle" && !saved.canCancel)
+        print("PASS: ACP v1 child routing, nested navigation, permission and cancellation, and safe replay")
     }
 }

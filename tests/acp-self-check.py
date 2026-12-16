@@ -50,9 +50,9 @@ def agent():
     def answer(request, result):
         send({"id": request["id"], "result": result})
 
-    def update(kind, **fields):
+    def update(kind, target=None, **fields):
         send({"method": "session/update", "params": {
-            "sessionId": current, "update": dict(sessionUpdate=kind, **fields)}})
+            "sessionId": target or current, "update": dict(sessionUpdate=kind, **fields)}})
 
     def text(value):
         update("agent_message_chunk", content={"type": "text", "text": value})
@@ -71,7 +71,7 @@ def agent():
         method, params = request.get("method"), request.get("params", {})
         if method == "initialize":
             assert request["params"]["protocolVersion"] == 1
-            assert request["params"]["clientCapabilities"] == {}
+            assert request["params"]["clientCapabilities"] == {"subagents": {}}
             if mode == "handshake-hang":
                 continue
             if mode == "slow":
@@ -98,8 +98,14 @@ def agent():
                 turns = int((saved / current).read_text())
                 if method == "session/load":
                     text("HISTORY_REPLAY_MUST_NOT_APPEND")
+                    if mode == "children":
+                        update("subagent_update", sessionId="worker", title="调查员", capabilities={"cancel": {}},
+                               state={"state": "running"})
+                        update("agent_message_chunk", "worker", content={"type": "text", "text": "REPLAY_DUPLICATE"})
             (saved / current).write_text(str(turns))
             answer(request, dict(configOptions=options(), **({"sessionId": current} if method == "session/new" else {})))
+            if method == "session/load" and mode == "children":
+                update("subagent_update", sessionId="worker", state={"state": "idle"})
             if mode == "disconnect":
                 time.sleep(1)
                 return
@@ -121,6 +127,32 @@ def agent():
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if "standard subagents fixture" in prompt:
+                update("agent_message_chunk", "worker", content={"type": "text", "text": "UNANNOUNCED"})
+                update("subagent_update", sessionId="worker", title="调查员", capabilities={"cancel": {}},
+                       state={"state": "running"})
+                update("subagent_update", "worker", sessionId="nested", title="复核员", state={"state": "running"})
+                update("subagent_update", "nested", sessionId="worker", title="INVALID_REPARENT")
+                update("session_message", messageId="outgoing", senderSessionId=current, recipientSessionId="worker",
+                       content=[{"type": "text", "text": "开始调查"}])
+                update("session_message", "worker", messageId="instruction", senderSessionId=current)
+                update("session_message_chunk", "worker", messageId="instruction", content={"type": "text", "text": "请核对"})
+                update("session_message", "worker", messageId="instruction", content=[{"type": "text", "text": "请核对资料"}])
+                update("agent_thought_chunk", "worker", content={"type": "text", "text": "独立思考"})
+                update("tool_call", "worker", toolCallId="tool-1", title="读取资料", status="pending")
+                update("tool_call_update", "worker", toolCallId="tool-1", status="completed")
+                update("plan", "worker", entries=[{"content": "核对资料", "priority": "medium", "status": "completed"}])
+                update("agent_message_chunk", "worker", content={"type": "text", "text": "子会话回答"})
+                update("agent_message_chunk", "nested", content={"type": "text", "text": "嵌套回答"})
+                update("subagent_update", "worker", sessionId="nested", capabilities=None)
+                update("tool_call", toolCallId="tool-1", title="派发", status="completed",
+                       content=[{"type": "session", "sessionId": "worker"}])
+                send({"id": "child-permission", "method": "session/request_permission", "params": {
+                    "sessionId": "worker", "toolCall": {"toolCallId": "tool-1"},
+                    "options": [{"optionId": "allow", "name": "允许一次", "kind": "allow_once"}]}})
+                text("主会话回答")
+                answer(request, {"stopReason": "end_turn"})
+                continue
             if "EOF fixture" in prompt:
                 text("partial")
                 return
@@ -201,8 +233,12 @@ def agent():
                     text(" · copied context")
             answer(request, {"stopReason": "end_turn"})
         elif method == "session/cancel":
-            # Permission is cancelled by the client; one stalled prompt is intentional.
-            pass
+            if params["sessionId"] != current:
+                assert params["sessionId"] == "worker"
+                update("subagent_update", sessionId="worker", state={"state": "idle", "stopReason": "cancelled"})
+        elif request.get("id") == "child-permission":
+            assert request["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}
+            update("agent_message_chunk", "worker", content={"type": "text", "text": " · 授权成功"})
         elif request.get("id") == "permission-1" and permission_prompt:
             outcome = request["result"]["outcome"]
             text("Permission " + outcome["outcome"] + " " + outcome.get("optionId", ""))

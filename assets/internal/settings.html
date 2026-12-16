@@ -133,10 +133,10 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .model-choice{display:flex;align-items:center;gap:8px;min-width:0;min-height:30px;padding:4px;border-radius:5px;font-size:13px;cursor:pointer}
 .model-choice:hover,.model-choice:has(input:focus-visible){background:var(--perch-hover)}
 .model-choice span,.bookmark-item-name span,.bookmark-scope-button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.model-choice input[type=checkbox]{appearance:none;display:grid;place-content:center;width:18px;height:18px;margin:0;padding:0;border:1.5px solid #758393;border-radius:4px;background:white}
-.model-choice input[type=checkbox]:checked{border-color:var(--perch-accent,#345a97);background:var(--perch-accent,#345a97)}
-.model-choice input[type=checkbox]::before{content:"";display:block;width:5px;height:9px;margin:0;border:solid white;border-width:0 2px 2px 0;border-radius:0;background:none;transform:translateY(-1px) rotate(45deg);opacity:0;transition:opacity .16s ease}
-.model-choice input[type=checkbox]:checked::before{transform:translateY(-1px) rotate(45deg);opacity:1}
+:is(.model-choice input[type=checkbox],#aiExportSubagents){appearance:none;display:grid;place-content:center;width:18px;height:18px;margin:0;padding:0;border:1.5px solid #758393;border-radius:4px;background:white}
+:is(.model-choice input[type=checkbox],#aiExportSubagents):checked{border-color:var(--perch-accent,#345a97);background:var(--perch-accent,#345a97)}
+:is(.model-choice input[type=checkbox],#aiExportSubagents)::before{content:"";display:block;width:5px;height:9px;margin:0;border:solid white;border-width:0 2px 2px 0;border-radius:0;background:none;transform:translateY(-1px) rotate(45deg);opacity:0;transition:opacity .16s ease}
+:is(.model-choice input[type=checkbox],#aiExportSubagents):checked::before{transform:translateY(-1px) rotate(45deg);opacity:1}
 .bookmark-manager{display:flex;flex:1;flex-direction:column;min-width:0;gap:10px}
 .bookmark-manager>.controls,.bookmark-manager>.bookmark-footer{flex:none;min-height:30px}
 .bookmark-toolbar input{flex:1;min-width:120px}

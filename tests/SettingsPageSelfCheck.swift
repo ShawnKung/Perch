@@ -18,7 +18,73 @@ enum SettingsPageSelfCheck {
         print("PASS: settings deep links are canonical and limited to bundled routes")
     }
 
+    static func markdownExport() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let builtIn = AISubagentThread(providerID: UUID(), model: "fixture", effort: nil, route: .off, searchID: nil,
+            messages: [AIMessage(role: "assistant", text: "内置回答", reasoning: "内置思考")])
+        let external = ACPChildSession(remoteID: "fixture", parentID: nil, title: "Worker [A]",
+            messages: [AIMessage(role: "assistant", text: "外部回答",
+                agentTools: [AIAgentTool(id: "tool", title: "检查", status: "completed", detail: "工具结果")])])
+        let nested = ACPChildSession(remoteID: "nested", parentID: external.id, title: "Nested",
+            messages: [AIMessage(role: "assistant", text: "嵌套回答")])
+        let session = AISession(messages: [
+            AIMessage(role: "assistant", text: "主回答", reasoning: "先分派内置任务", researchTasks: [
+                AIResearchTaskSummary(title: "Worker [A]", status: "completed", thread: builtIn)
+            ]),
+            AIMessage(role: "user", text: "再问一轮"),
+            AIMessage(role: "assistant", text: "第二轮回答", reasoning: "再分派外部任务", agentTools: [
+                AIAgentTool(id: "delegate", title: "派发", status: "completed", childLinks: [external.id, external.id])
+            ])
+        ], summaryTitle: "分析/核对", acpChildren: [external, nested])
+        func read(_ root: URL, _ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        }
+        func require(_ condition: Bool, _ message: String) throws {
+            if !condition { throw PerchError("Markdown export: \(message)") }
+        }
+        let single = AIConversationMarkdownExport(session, includeSubagents: false)
+        try require(!single.isDirectory, "unchecked preference must keep a single file")
+        try single.write(to: directory.appendingPathComponent("single.md"))
+        let singleText = try read(directory, "single.md")
+        try require(singleText == session.markdown && !singleText.contains("subagents/"), "single-file export changed")
+        try require(!AIConversationMarkdownExport(AISession(messages: session.messages.map {
+            AIMessage(role: $0.role, text: $0.text)
+        }), includeSubagents: true).isDirectory, "conversation without children should not create a directory")
+        let bundle = AIConversationMarkdownExport(session, includeSubagents: true)
+        try require(bundle.isDirectory && bundle.name == "分析-核对", "folder name or enablement")
+        try bundle.write(to: directory)
+        try bundle.write(to: directory)
+        let moved = directory.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: directory.appendingPathComponent(bundle.name), to: moved)
+        let index = try read(moved, "README.md")
+        let first = try read(moved, "subagents/1.md")
+        let second = try read(moved, "subagents/2.md")
+        let third = try read(moved, "subagents/3.md")
+        let expectedOrder = ["先分派内置任务", "[Worker \\[A\\]](subagents/1.md)", "主回答", "再问一轮",
+                             "再分派外部任务", "[Worker \\[A\\]](subagents/2.md)", "第二轮回答"]
+        let positions = expectedOrder.compactMap { index.range(of: $0)?.lowerBound }
+        try require(positions.count == expectedOrder.count && positions.sorted() == positions &&
+            index.components(separatedBy: "subagents/2.md").count == 2 && !index.contains("[Nested]"),
+            "child links should appear once between thinking and the corresponding reply")
+        try require(first.contains("内置回答") && first.contains("内置思考") && first.contains("(../README.md)") &&
+            second.contains("工具结果") && second.hasPrefix("# Worker [A]\n\n**子 Agent**\n\n- [Nested](3.md)") &&
+            third.contains("(2.md)"), "child content, early fallback links or backlinks")
+        let duplicate = try read(directory, "\(bundle.name) (2)/README.md")
+        try require(duplicate == index, "repeated export should not overwrite the first folder")
+        let branch = AISession(id: external.id, messages: external.messages, summaryTitle: external.displayTitle,
+                                acpChildren: session.acpChildren)
+        let branchExport = AIConversationMarkdownExport(branch, includeSubagents: true)
+        try branchExport.write(to: directory)
+        let branchIndex = try read(directory, "\(branchExport.name)/README.md")
+        try require(branchIndex.contains("[Nested](subagents/1.md)") && !branchIndex.contains("主回答"),
+            "exporting a selected child must only include its descendants")
+        print("PASS: Markdown export preserves single-file mode, portable child links, nesting and collision handling")
+    }
+
     static func ui() async throws {
+        try markdownExport()
         let suite = "dev.perch.settings.ui.\(UUID())", defaults = UserDefaults(suiteName: suite)!
         let store = Store(defaults: defaults)
         let panel = Panel(contentRect: NSRect(x: 120, y: 120, width: 1040, height: 760),
@@ -86,6 +152,12 @@ enum SettingsPageSelfCheck {
         try await fixture.key(36, "\r")
         try await AISelfCheck.wait { store.settings.aiHistoryPageSize == .twenty }
         precondition(Store(defaults: defaults).settings.aiHistoryPageSize == .twenty)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#aiExportSubagents')?.checked===false")
+        _ = try await web.callAsyncJavaScript("document.querySelector('#aiExportSubagents').scrollIntoView({block:'center'})",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await fixture.click("#aiExportSubagents", web: web)
+        try await AISelfCheck.wait { store.settings.aiExportSubagents }
+        precondition(Store(defaults: defaults).settings.aiExportSubagents)
         store.openSettings()
         precondition(store.selected == id && store.tabs.count == 1 && panel.attachedSheet == nil)
         // Attempt a valid bridge command from the wrong category.

@@ -826,7 +826,16 @@ class Provider(BaseHTTPRequestHandler):
             time.sleep(0.12)
             search = {"server_tool_calls": [{"calls": [{"kind": "search", "query": "fixture research query",
                 "sources": [{"title": "Fixture research source", "url": "https://search.fixture.invalid/research"}]}]}]}
-            events = [search, search, {"content": "Alpha evidence; https://unverified.fixture.invalid/claim"}]
+            events = [{"reasoning_content": "Child checks the source."}, search, search,
+                      {"content": "Alpha evidence; https://unverified.fixture.invalid/claim"}]
+        elif content == "Alpha follow-up":
+            assert "delegate_tasks" not in tools
+            messages = [message for message in payload["messages"] if message["role"] != "system"]
+            assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+            assert messages[0]["content"] == "Research worker Alpha"
+            assert "Alpha evidence" in messages[1]["content"]
+            assert all("Beta beta" not in str(message) and "Parallel research fixture" not in str(message) for message in messages)
+            events = [{"reasoning_content": "Child follows up."}, {"content": "Alpha follow-up answer"}]
         elif tool_result or content == "Research replay fixture":
             messages = payload["messages"]
             delegated = next(m for m in messages if m.get("tool_calls"))

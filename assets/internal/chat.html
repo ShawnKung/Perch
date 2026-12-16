@@ -12,6 +12,29 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 .muted{color:var(--muted)}.detail{font-size:calc(1em * 11 / 13)}.small{font-size:calc(1em * 10 / 13)}.error{color:#b73d36;white-space:pre-wrap}
 .row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain}
+#chat-path{position:relative;z-index:5;display:flex;align-items:center;gap:4px;min-height:38px;padding:4px 12px;background:var(--paper);flex:none}
+#chat-path::after{content:"";position:absolute;inset:100% 0 auto;height:28px;background:linear-gradient(to bottom,var(--paper),transparent);pointer-events:none}
+#chat-path button{display:flex;align-items:center;gap:5px;min-width:0;min-height:30px;padding:0 7px;border-radius:6px;font-weight:600}
+#chat-path button:hover,#chat-path button:focus-visible{background:var(--perch-hover)}
+#chat-path:not([data-child]) #chat-parent{pointer-events:none}
+#chat-path:not([data-child]) #chat-child{flex:none;margin-left:auto;color:var(--muted);font-weight:500}
+#chat-child .icon{width:12px;height:12px}
+#chat-path[data-child] #chat-parent{max-width:40%;color:var(--muted);font-weight:500}
+#chat-children{position:absolute;z-index:1;top:calc(100% + 4px);left:12px;width:min(300px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:4px;background:var(--paper);border:1px solid var(--perch-line);border-radius:9px;box-shadow:0 7px 20px #22365120}
+#chat-path:not([data-child]) #chat-children{left:auto;right:12px}
+#chat-children button{width:100%;font-weight:500;justify-content:space-between;text-align:left}
+#chat-children button[aria-current]{background:var(--perch-mint)}
+#chat-child-status{margin-left:auto;white-space:nowrap}
+#chat-ancestors{display:contents}
+#chat-ancestors button{max-width:22%;color:var(--muted);font-weight:500}
+.research-open{color:var(--perch-accent);font-size:inherit;white-space:nowrap;padding:4px 6px;border-radius:5px}
+.research-open:hover{background:var(--perch-mint)}
+.research-row:has(.research-open:not([hidden]))>summary{grid-template-columns:auto minmax(0,1fr) auto auto}
+.chat-path-reveal{animation:chat-path-reveal .29s ease-out both;mask-image:linear-gradient(90deg,#000 32%,transparent 68%);mask-size:350% 100%}
+.chat-path-reveal.reverse{animation-name:chat-path-return;mask-image:linear-gradient(90deg,transparent 32%,#000 68%)}
+@keyframes chat-path-reveal{from{opacity:.35;mask-position:100% 0}to{opacity:1;mask-position:0 0}}
+@keyframes chat-path-return{from{opacity:.35;mask-position:0 0}to{opacity:1;mask-position:100% 0}}
+@media(prefers-reduced-motion:reduce){.chat-path-reveal{mask:none}}
 #messages{padding:12px;width:100%;max-width:780px;margin:auto}
 #chat-status{padding:10px;text-align:left}#chat-status button{margin-left:8px;white-space:nowrap}
 #chat-status:has(.executor-picker:not([hidden])){text-align:center}
@@ -182,6 +205,14 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
 </style></head><body>
+<nav id="chat-path" aria-label="会话路径" hidden>
+<button id="chat-parent" type="button"><span class="truncate"></span></button>
+<span id="chat-ancestors"></span>
+<span id="chat-path-slash" class="muted" aria-hidden="true" hidden>/</span>
+<button id="chat-child" type="button" aria-expanded="false" aria-controls="chat-children" hidden><span class="truncate"></span></button>
+<span id="chat-child-status" class="small muted" hidden></span>
+<div id="chat-children" aria-label="子 Agent 会话" hidden></div>
+</nav>
 <div id="scroll" tabindex="0" aria-label="对话内容">
 <div id="setup" hidden><div><h3>连接你的 AI</h3><p class="detail muted">为此模型供应商配置模型和密钥后开始聊天。</p><button id="settings">配置 AI</button></div></div>
 <main id="messages" aria-label="聊天消息"></main>
@@ -192,6 +223,10 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 <div id="mentions" hidden><div class="small muted">引用打开的标签页</div><div id="mention-list" role="listbox"></div></div>
 <div id="queue" hidden><div class="row small"><span id="queue-label" class="grow muted"></span><button id="resume-queue">继续发送</button></div><div id="queue-list" class="queue-list"></div></div>
 <div id="file-error" class="error small" role="status"></div><div id="storage-error" class="error small" role="status"></div><div id="length-error" class="error small" role="status"></div>
+<div id="acp-child-controls" hidden>
+<div id="acp-child-permission" class="agent-permission" hidden></div>
+<div class="row small"><span class="grow muted" id="acp-child-mode"></span><button id="acp-child-stop" type="button" hidden>停止子 Agent</button></div>
+</div>
 <div id="composer-box"><div id="draft-items"></div>
 <textarea id="composer" aria-label="向 AI 提问，输入 @ 引用标签页" placeholder="输入问题，@ 引用标签页"></textarea>
 <div id="toolbar"><button id="attach" class="icon-button" aria-label="添加附件" title="添加文本、代码、PDF 或图片"></button>

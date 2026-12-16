@@ -313,6 +313,10 @@
     const historyPageSize=select('aiHistoryPageSize',[['10','10 个'],['20','20 个'],['all','全部']]);
     historyPageSize.setAttribute('aria-label','每次加载的会话数量');
     block('历史对话').append(panel('每次加载的会话数量','',historyPageSize));
+    const exportSubagents=input('aiExportSubagents','checkbox');
+    const exportLabel='导出会话时包括子 Agent';
+    exportSubagents.setAttribute('aria-label',exportLabel);
+    block('导出会话').append(panel(exportLabel,'',exportSubagents));
     block('流式动画').append(
       panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
       panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
