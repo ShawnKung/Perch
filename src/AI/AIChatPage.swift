@@ -362,24 +362,34 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         menuItem.action != #selector(exportFromMenu) || !session.messages.isEmpty
     }
     func exportMarkdown(conversation id: UUID? = nil) {
-        guard store != nil, let window = web.window, window.attachedSheet == nil else { return }
+        guard let store, let window = web.window, window.attachedSheet == nil else { return }
         let selected: AISession
         if let id {
             guard let value = ai.sessions.values.first(where: { $0.id == id }) ?? ai.conversations[id] else { return }
             selected = value
         } else if let childID, let child = session.acpChildren?.first(where: { $0.id == childID }) {
-            selected = AISession(id: child.id, messages: child.messages, summaryTitle: child.displayTitle)
+            selected = AISession(id: child.id, messages: child.messages, summaryTitle: child.displayTitle,
+                                 acpChildren: session.acpChildren)
         } else if let childID, let child = ai.subagent(childID, owner: owner), let thread = child.thread {
             selected = AISession(id: thread.id, messages: thread.messages, summaryTitle: child.title)
         } else { selected = session }
         guard !selected.messages.isEmpty else { return }
-        let value = selected.markdown, panel = NSSavePanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
-        let name = selected.title.components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r")).joined(separator: "-")
-        panel.nameFieldStringValue = (name.isEmpty ? "Chat" : name) + ".md"
+        let export = AIConversationMarkdownExport(selected, includeSubagents: store.settings.aiExportSubagents)
+        let panel: NSSavePanel
+        if export.isDirectory {
+            let folder = NSOpenPanel()
+            folder.canChooseDirectories = true; folder.canChooseFiles = false; folder.canCreateDirectories = true
+            folder.prompt = "导出"
+            folder.message = "选择保存「\(export.name)」会话目录的位置。"
+            panel = folder
+        } else {
+            panel = NSSavePanel()
+            panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+            panel.nameFieldStringValue = export.name + ".md"
+        }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
-            do { try value.write(to: url, atomically: true, encoding: .utf8) }
+            do { try export.write(to: url) }
             catch { self?.fail(error) }
         }
     }
