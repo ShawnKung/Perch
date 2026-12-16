@@ -387,15 +387,60 @@
     const searchTitle = node('summary'); evidence.append(searchTitle,sources);
     const reasoning = node('details'), reasoningTitle = node('summary'), reasoningText = node('div','reasoning-text');
     reasoning.append(reasoningTitle,reasoningText);
+    const research = node('details','research'), researchTitle = node('summary'), researchRows = node('div','research-rows');
+    research.append(researchTitle,researchRows);
     anchorDisclosure(searchTitle);
     anchorDisclosure(reasoningTitle);
+    anchorDisclosure(researchTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
     const timeline=node('div','message-timeline'), agent=node('div','agent-activity'), permission=node('div','agent-permission');
-    header.append(author,time,actions); root.append(header,refs,quote,evidence,timeline,reasoning,agent,body,permission,files,interactions);
-    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
+    header.append(author,time,actions); root.append(header,refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
+    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,research,researchTitle,researchRows,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
+  const researchLabels={running:'调研中',completed:'已完成',failed:'失败',partial:'部分完成',timed_out:'超时',cancelled:'已取消',interrupted:'已中断'};
+  function updateResearch(card,tasks) {
+    card.research.hidden=!tasks.length;
+    preserve('signature',card.research,signature(tasks),()=>{
+      const pending=tasks.filter(task=>task.status==='running').length;
+      const completed=tasks.filter(task=>task.status==='completed').length;
+      const label=pending?`${tasks.length-pending}/${tasks.length} 已结束`:completed===tasks.length?`${completed} 路已完成`:`${completed}/${tasks.length} 已完成`;
+      preserve('signature',card.researchTitle,signature([label,!!pending]),()=>{
+        card.researchTitle.replaceChildren(node('span','',`并行调研 · ${label}`));
+        if(pending) card.researchTitle.append(node('span','spinner'));
+      });
+      tasks.forEach((task,index)=>{
+        let row=card.researchRows.children[index];
+        if(!row) {
+          row=node('details','research-row');
+          const title=node('summary');
+          title.append(node('span','research-name'),node('span','research-status'));
+          anchorDisclosure(title);
+          row.append(title,node('ol','research-events'),node('p','research-findings'));
+          card.researchRows.append(row);
+        }
+        row.dataset.status=task.status;
+        const [title,events,findings]=row.children;
+        text(title.children[0],task.title);
+        text(title.children[1],researchLabels[task.status]||'状态未知');
+        const steps=task.events||[];
+        preserve('signature',events,signature(steps),()=>{
+          events.replaceChildren(...steps.map(step=>{
+            const row=node('li'), content=node('div','',step.title), seconds=Math.max(0,step.elapsed);
+            const clock=[Math.floor(seconds/60),seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
+            row.append(node('span','research-time',clock),content);
+            if(step.detail) content.append(node('span','research-detail',step.detail));
+            return row;
+          }));
+        });
+        events.hidden=!steps.length;
+        text(findings,task.findings||(!steps.length?'没有可用的过程记录。':''));
+        findings.hidden=!findings.textContent;
+      });
+      while(card.researchRows.children.length>tasks.length) card.researchRows.lastElementChild.remove();
+    });
+  }
   function updateTool(details,tool,messageID) {
     if(!details.firstChild) {
       details.append(node('summary'),node('pre','plain-text'),node('div','tool-files small'));
@@ -497,17 +542,20 @@
     const timeline=Array.isArray(value.agentBlocks);
     card.timeline.hidden=!timeline;
     if(timeline)updateTimeline(card,value,active);
-    card.reasoning.hidden = timeline || value.role !== 'assistant' || (!value.reasoning && !active);
+    const tasks=value.researchTasks||[];
+    const delegating=value.phase==='正在处理工具…'&&tasks.some(task=>task.status==='running');
+    card.reasoning.hidden = timeline || value.role !== 'assistant' || (!value.reasoning && (!active || delegating));
     if (!!value.text !== !!card.hasBody ||
         (!value.text && value.phase === '正在思考…' && (card.phase !== value.phase || !card.hasReasoning))) {
       card.reasoning.open = !value.text && value.phase === '正在思考…' && !!value.reasoning;
     }
     card.hasBody = !!value.text; card.phase = value.phase; card.hasReasoning = !!value.reasoning;
-    preserve('signature',card.reasoningTitle,signature([value.phase,active]),() => {
-      card.reasoningTitle.replaceChildren(document.createTextNode(value.phase || '思考过程'));
-      if (active) card.reasoningTitle.append(node('span','spinner'));
+    preserve('signature',card.reasoningTitle,signature([value.phase,active,delegating]),() => {
+      card.reasoningTitle.replaceChildren(document.createTextNode((!delegating && value.phase) || '思考过程'));
+      if (active && !delegating) card.reasoningTitle.append(node('span','spinner'));
     });
     if(!timeline)reasoning(card,value.reasoning,active);
+    updateResearch(card,tasks);
     card.body.hidden=timeline;
     if (!timeline && value.role === 'assistant' && value.text) markdown(card,value,active || card.active);
     else text(card.body,value.text || (value.role === 'assistant' && !active && !value.reasoning && !value.generatedFiles?.length && !value.clarification ? '已停止' : ''));

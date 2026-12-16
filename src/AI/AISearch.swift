@@ -115,7 +115,7 @@ struct AISearchSettings: Codable, Equatable {
     }
 }
 
-struct AISearchSource: Codable, Equatable, Identifiable {
+struct AISearchSource: Codable, Equatable, Identifiable, Sendable {
     let title: String
     let url: URL
     var excerpt: String?

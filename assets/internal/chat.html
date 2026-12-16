@@ -57,6 +57,27 @@ summary::-webkit-details-marker{display:none}
 summary::before{content:"";width:6px;height:6px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);transition:transform .22s ease-in-out;flex:none}
 details[open]>summary::before{transform:rotate(135deg)}
 .reasoning-text{position:relative;max-height:220px;overflow:auto;white-space:pre-wrap;color:var(--muted);font-size:calc(1em * 11 / 13);overscroll-behavior:auto}
+.research-rows{margin:2px 0 8px 14px;padding-left:10px;border-left:1px solid var(--perch-line);font-size:calc(1em * 11 / 13);max-height:220px;overflow:auto}
+.research-row{margin:0}
+.research-row>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:2px 5px;border-radius:5px;font-size:inherit}
+.research-row>summary:hover{background:var(--perch-hover)}
+.research-row[open]>summary{background:var(--perch-sidebar)}
+.research-name,.research-findings{overflow-wrap:anywhere}
+.research-name{color:var(--ink)}
+.research-status,.research-findings,.research-time,.research-detail{color:var(--muted)}
+.research-status{white-space:nowrap}
+.research-row[data-status="running"] .research-status{position:relative;color:var(--perch-accent)}
+@media(prefers-reduced-motion:no-preference){
+  .research-row[data-status="running"] .research-status::after{content:'调研中';content:'调研中' / '';position:absolute;inset:0;color:white;pointer-events:none;mask-image:linear-gradient(90deg,transparent 34%,black 50%,transparent 66%);mask-size:310% 100%;mask-repeat:no-repeat;animation:research-sweep 2s ease-in-out infinite}
+  .research-row:nth-child(2) .research-status::after{animation-delay:-.24s}
+  .research-row:nth-child(3) .research-status::after{animation-delay:-.48s}
+}
+@keyframes research-sweep{0%{mask-position:100% 0}68%,100%{mask-position:0% 0}}
+.research-events{list-style:none;margin:5px 0 7px 13px;padding:0 0 0 9px;border-left:1px solid var(--perch-line)}
+.research-events li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:2px 0}
+.research-time{font-variant-numeric:tabular-nums}
+.research-detail{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.research-findings{white-space:pre-wrap;margin:4px 0 7px 13px}
 .spinner{display:inline-block;width:12px;height:12px;border:1.5px solid var(--perch-line);border-top-color:var(--perch-accent);border-radius:50%;animation:spin 1s linear infinite;margin-left:8px}
 @keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 .sources{max-height:220px;overflow:auto;overscroll-behavior:auto}

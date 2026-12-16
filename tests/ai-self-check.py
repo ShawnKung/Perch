@@ -14,6 +14,7 @@ titles = set()
 title_counts = {}
 background_gates = {}
 background_requests = {}
+research_parallel = threading.Barrier(2, timeout=8)
 frame_requests = 0
 
 
@@ -204,6 +205,14 @@ class Provider(BaseHTTPRequestHandler):
                 last.get("type") == "function_call_output" or last.get("role") == "tool" or
                 isinstance(content, list) and any(p.get("type") == "tool_result" for p in content)
             )
+            offered = payload.get("tools", [])
+            if self.path == "/research/chat/completions":
+                self.research_reply(payload, content, tool_result)
+                return
+            if any(tool.get("function", tool).get("name") == "delegate_research" for tool in offered):
+                payload["tools"] = [tool for tool in offered if tool.get("function", tool).get("name") != "delegate_research"]
+                if not payload["tools"]:
+                    del payload["tools"]
             if payload.get("stream") and "--legacy-tools" not in sys.argv:
                 file_tools = [tool for tool in payload.get("tools", []) if tool.get("function", tool).get("name") == "create_text_file"]
                 assert len(file_tools) == 1
@@ -793,6 +802,52 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
 
+    def research_reply(self, payload, content, tool_result):
+        tools = [tool.get("function", tool).get("name") for tool in payload.get("tools", [])]
+        assert payload["reasoning_effort"] == "high" and payload["thinking"] == {"type": "enabled"}
+        if content == "Parallel research fixture":
+            assert "delegate_research" in tools
+            tasks = [{"title": name, "question": "Research worker " + name} for name in ("Alpha", "Beta")]
+            args = json.dumps({"tasks": tasks})
+            events = [
+                {"reasoning_content": "exact "},
+                {"reasoning_content": "tool state"},
+                {"tool_calls": [{"index": 0, "id": "research-call", "function": {
+                    "name": "delegate_research", "arguments": args[:16]}}]},
+                {"tool_calls": [{"index": 0, "function": {"arguments": args[16:]}}]},
+            ]
+        elif content in ("Research worker Alpha", "Research worker Beta"):
+            assert payload["tools"] == [{"type": "deepseek_web_search"}] and len(payload["messages"]) == 3
+            research_parallel.wait()
+            if content.endswith("Beta"):
+                self.send_error(429)
+                return
+            time.sleep(0.12)
+            search = {"server_tool_calls": [{"calls": [{"kind": "search", "query": "fixture research query",
+                "sources": [{"title": "Fixture research source", "url": "https://search.fixture.invalid/research"}]}]}]}
+            events = [search, search, {"content": "Alpha evidence; https://unverified.fixture.invalid/claim"}]
+        elif tool_result or content == "Research replay fixture":
+            messages = payload["messages"]
+            delegated = next(m for m in messages if m.get("tool_calls"))
+            assert delegated["reasoning_content"] == "exact tool state"
+            result = next(m for m in messages if m.get("tool_call_id") == "research-call")
+            rows = json.loads(result["content"])
+            assert [(row["title"], row["status"]) for row in rows] == [("Alpha", "completed"), ("Beta", "failed")]
+            assert "Alpha evidence" in rows[0]["findings"]
+            assert [source["url"] for source in rows[0]["sources"]] == ["https://search.fixture.invalid/research"]
+            if tool_result:
+                assert "delegate_research" not in tools
+            events = [{"content": "Research verified"}]
+        else:
+            raise AssertionError("Unexpected research request")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in events:
+            self.sse({"choices": [{"delta": event}]})
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
     def sse(self, event):
         data = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode()
         for i in range(0, len(data), 3):
@@ -808,17 +863,24 @@ search_only = "--search-only" in sys.argv
 composer_only = "--composer-only" in sys.argv
 chat_style_only = "--chat-style-only" in sys.argv
 chat_html_only = "--chat-html-only" in sys.argv or chat_style_only
+chat_research_only = "--chat-research-only" in sys.argv
+chat_html_only = chat_html_only or chat_research_only
 files_only = "--files-only" in sys.argv
 experience_only = "--experience-only" in sys.argv
 streaming_only = "--streaming-only" in sys.argv
 background_only = "--background-only" in sys.argv
+research_only = "--research-only" in sys.argv
 arguments = ["--ai-chat-style-self-test" if chat_style_only else "--ai-chat-html-self-test" if chat_html_only else "--navigation-self-test" if navigation else "--ai-background-self-test" if background_only else "--ai-streaming-self-test" if streaming_only else "--ai-experience-self-test" if experience_only else "--ai-files-self-test" if files_only else "--ai-search-self-test" if search_only else "--ai-composer-self-test" if composer_only else "--ai-self-test", f"http://127.0.0.1:{server.server_port}"]
+if research_only:
+    arguments[0] = "--ai-research-self-test"
+if chat_research_only:
+    arguments.append("--chat-research-only")
 result = subprocess.run([sys.argv[1]] + arguments, timeout=120)
 if result.returncode == 0 and navigation_ui:
     result = subprocess.run([sys.argv[1], "--ui-preview", "--verify-preview", "--verify-home-navigation",
                              f"http://127.0.0.1:{server.server_port}"], timeout=60)
 server.shutdown()
-if not navigation and not search_only and not composer_only and not chat_html_only and not files_only and not experience_only and not streaming_only and not background_only and (title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles):
+if not navigation and not search_only and not composer_only and not chat_html_only and not files_only and not experience_only and not streaming_only and not background_only and not research_only and (title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles):
     failures.append("Conversation title was not generated exactly once")
 if failures:
     print("FAIL: synthetic provider:", failures, file=sys.stderr)

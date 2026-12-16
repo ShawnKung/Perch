@@ -122,6 +122,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 "providerName": message.providerName ?? provider.name, "quote": encoded(message.quote),
                 "references": encoded(message.references), "source": message.source ?? "",
                 "sourceURL": message.sourceURL?.absoluteString ?? "", "reasoning": message.reasoning ?? "",
+                "researchTasks": encoded(message.displayedResearchTasks),
                 "searchSources": encoded(message.searchSources ?? []), "searchStatus": message.searchStatus ?? "",
                 "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []

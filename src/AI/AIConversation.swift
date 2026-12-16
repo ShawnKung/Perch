@@ -46,6 +46,7 @@ struct AIMessage: Identifiable, Codable {
     var toolRounds: [AIPageToolRound]?
     var responseText: String?
     var reasoning: String?
+    var researchTasks: [AIResearchTaskSummary]?
     var searchSources: [AISearchSource]?
     var searchStatus: String?
     var usage: [Data]?
@@ -59,6 +60,32 @@ struct AIMessage: Identifiable, Codable {
     var agentNotice: String?
     var agentStopReason: String?
     var agentBlocks: [AIAgentBlock]?
+
+    var displayedResearchTasks: [AIResearchTaskSummary] {
+        if let researchTasks { return researchTasks }
+        // Earlier builds recorded only the tool result on completed turns.
+        for round in toolRounds ?? [] {
+            for (call, result) in zip(round.calls, round.results) where call.name == "delegate_research" {
+                if let tasks = try? JSONDecoder().decode([AIResearchTaskSummary].self, from: Data(result.utf8)) {
+                    return tasks
+                }
+            }
+        }
+        return []
+    }
+}
+
+struct AIResearchTaskSummary: Codable {
+    let title: String
+    var status: String
+    var findings: String? = nil
+    var events: [AIResearchEvent]? = nil
+}
+
+struct AIResearchEvent: Codable, Equatable {
+    let elapsed: Int
+    let title: String
+    var detail: String? = nil
 }
 
 struct AIPageToolRound: Codable {
@@ -67,6 +94,7 @@ struct AIPageToolRound: Codable {
     let text: String
     let apiProtocol: AIProtocol
     let output: Data
+    var toolReasoning: String? = nil
 
     func append(to messages: inout [[String: Any]], protocol target: AIProtocol) throws {
         var stream = AIPageToolStream()
@@ -81,6 +109,7 @@ struct AIPageToolRound: Codable {
         }
         stream.calls = Dictionary(uniqueKeysWithValues: replayCalls.enumerated().map { ($0.offset, $0.element) })
         if target == apiProtocol {
+            stream.toolReasoning = toolReasoning
             let items = try JSONSerialization.jsonObject(with: output) as? [[String: Any]] ?? []
             stream.output = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.offset, $0.element) })
             if target == .anthropic {
@@ -158,6 +187,15 @@ struct AISession: Codable, Identifiable {
     enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
+        if let index = messages.indices.last, let tasks = messages[index].researchTasks {
+            messages[index].researchTasks = tasks.map { task in
+                var value = task
+                if value.status == "running" {
+                    value.status = searchStatus == "搜索已停止" ? "cancelled" : "interrupted"
+                }
+                return value
+            }
+        }
         if let index = messages.indices.last, messages[index].agentStopReason == nil,
            let tools = messages[index].agentTools {
             messages[index].agentTools = tools.map { tool in

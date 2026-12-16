@@ -72,6 +72,7 @@ test-web: verify-self-test
 	@"$(BIN)" --scroll-self-test
 
 test-ai: verify-self-test
+	@python3 tests/ai-self-check.py "$(BIN)" --research-only
 	@"$(BIN)" --ai-history-self-test
 	@"$(BIN)" --ai-typography-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --background-only

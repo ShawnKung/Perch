@@ -1598,6 +1598,57 @@ extension AISelfCheck {
         print("PASS: reasoning text reflows with font size and preserves its native selection")
     }
 
+    static func researchChecks(baseURL: String) async throws {
+        guard URL(string: baseURL)?.host == "127.0.0.1" else { throw PerchError("Research self-check requires loopback") }
+        var configuration = AIConfiguration(provider: .custom, baseURL: baseURL + "/research", model: "fixture")
+        configuration.nativeSearch = .deepSeek
+        configuration.reasoningOptions["fixture"] = AIReasoningOptions(levels: ["high"], defaultLevel: "high", thinkingType: "enabled")
+        let runtime = AIModelRuntime()
+        var progress: [[String]] = []
+        var observedSearchDuringRun = false
+        func run(_ content: String, history: [AIMessage]) async throws -> AIMessage {
+            let input = AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: "high",
+                key: "synthetic-key", search: nil, searchKey: nil, route: .native, history: history, content: content,
+                attachments: [], pages: AIBrowserAccess(references: [], referenceIDs: [], available: []),
+                assistant: AIMessage(role: "assistant", text: ""))
+            var message = input.assistant
+            try await runtime.run(input) { event in
+                if case .message(let value, _) = event {
+                    message = value
+                    if let tasks = value.researchTasks {
+                        progress.append(tasks.map(\.status))
+                        if tasks.first?.status == "running",
+                           tasks.first?.events?.contains(where: { $0.detail == "fixture research query" }) == true {
+                            observedSearchDuringRun = true
+                        }
+                    }
+                }
+            }
+            return message
+        }
+        let question = "Parallel research fixture"
+        let answer = try await run(question, history: [])
+        guard answer.text == "Research verified", answer.searchSources?.map(\.title) == ["Fixture research source"],
+              answer.toolRounds?.count == 1,
+              progress.contains(["running", "running"]), progress.contains(["running", "failed"]),
+              answer.displayedResearchTasks.map(\.status) == ["completed", "failed"], observedSearchDuringRun,
+              let events = answer.displayedResearchTasks.first?.events,
+              events.filter({ $0.detail == "fixture research query" }).count == 1,
+              events.contains(where: { $0.title == "收到 1 条来源" && $0.detail == "Fixture research source" }),
+              events.last?.title == "已回传结果"
+        else { throw PerchError("Parallel research progress or parent result was incorrect") }
+        let decoded = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(answer))
+        var legacy = decoded
+        legacy.researchTasks = nil
+        guard decoded.displayedResearchTasks.first?.findings == legacy.displayedResearchTasks.first?.findings,
+              decoded.displayedResearchTasks.first?.events == events,
+              legacy.displayedResearchTasks.map(\.title) == ["Alpha", "Beta"]
+        else { throw PerchError("Research result could not be restored for display") }
+        let replay = try await run("Research replay fixture", history: [AIMessage(role: "user", text: question), decoded])
+        guard replay.text == "Research verified" else { throw PerchError("Research history replay failed") }
+        print("PASS: parallel research, live search timeline, partial failure, and exact history replay")
+    }
+
     static func streamingChecks(baseURL: String) async throws {
         let suite = "dev.perch.streaming.selftest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!

@@ -343,6 +343,11 @@ enum AIChatPageSelfCheck {
         references: [
             AIPageReference(title: "热量高低判断依据", url: referenceURL),
             AIPageReference(title: "无网址的来源", url: nil)
+        ], researchTasks: [
+            AIResearchTaskSummary(title: "官方限制", status: "completed", findings: "已核对公开资料。",
+                                  events: [AIResearchEvent(elapsed: 2, title: "已发起搜索", detail: "官方限制 查询")]),
+            AIResearchTaskSummary(title: "维护状态", status: "cancelled"),
+            AIResearchTaskSummary(title: "迁移成本", status: "running")
         ])
         store.newTab()
         panel.contentView = RootHostingView(rootView: RootView(store: store).defaultAppStorage(defaults))
@@ -351,6 +356,25 @@ enum AIChatPageSelfCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await ready(panel)
+        try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('2/3 已结束')")
+        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行调研应默认折叠")
+        try await fixture.click(".research:not([hidden]) > summary", web: web)
+        try await check(web, "document.querySelectorAll('.research[open] .research-row[open]').length===0", "每路子任务应默认折叠")
+        try await fixture.click(".research-row[data-status=completed] > summary", web: web)
+        try await check(web, """
+            document.querySelector('.research[open] .research-row[open] .research-findings')?.textContent==='已核对公开资料。'
+            && document.querySelector('.research-row[open] .research-time')?.textContent==='00:02'
+            && document.querySelector('.research-row[open] .research-detail')?.textContent==='官方限制 查询'
+            && document.querySelector('.research[open] [data-status="cancelled"] .research-status')?.textContent==='已取消'
+            && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
+                getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
+            """, "并行调研应显示已完成结果与已取消任务")
+        try await fixture.click(".research:not([hidden]) > summary", web: web)
+        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行调研应能再次收起")
+        if CommandLine.arguments.contains("--chat-research-only") {
+            print("PASS: Chat research defaults collapsed, native clicks show timed events, and only running text shimmers")
+            return
+        }
         guard fixture.toolbar().currentEditor() == nil else {
             throw PerchError("Opening Chat from home automatically focused the address")
         }

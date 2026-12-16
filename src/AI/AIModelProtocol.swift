@@ -14,8 +14,11 @@ struct AIPageToolStream {
     var usage: [String: Any] = [:]
     var serverArguments: [Int: String] = [:]
     var searchEvent: Data?
+    var searchQueries: [String] = []
+    var toolReasoning: String?
     mutating func consume(_ event: String, protocol apiProtocol: AIProtocol) throws {
         searchEvent = nil
+        searchQueries.removeAll(keepingCapacity: true)
         guard let data = event.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let collected = AISearchSource.collect(json)
@@ -38,11 +41,25 @@ struct AIPageToolStream {
            (use["tool_search"] as? Int ?? use["web_search_requests"] as? Int ?? 0) > 0 { searched = true }
         if let choices = json["choices"] as? [[String: Any]], let choice = choices.first,
            let delta = choice["delta"] as? [String: Any] ?? choice["message"] as? [String: Any],
-           let serverCalls = delta["server_tool_calls"] as? [Any], !serverCalls.isEmpty { searched = true }
+           let serverCalls = delta["server_tool_calls"] as? [[String: Any]], !serverCalls.isEmpty {
+            searched = true
+            for envelope in serverCalls {
+                for call in envelope["calls"] as? [[String: Any]] ?? [envelope] where call["kind"] as? String == "search" {
+                    if let query = call["query"] as? String, !query.isEmpty { searchQueries.append(query) }
+                }
+            }
+        }
+        if item["type"] as? String == "web_search_call", let action = item["action"] as? [String: Any],
+           let query = action["query"] as? String, !query.isEmpty { searchQueries.append(query) }
         switch apiProtocol {
         case .openAI:
             let choice = (json["choices"] as? [[String: Any]])?.first
             let delta = choice?["delta"] as? [String: Any]
+            if let chunk = delta?["reasoning_content"] as? String {
+                let combined = (toolReasoning ?? "") + chunk
+                guard combined.utf8.count <= 524288 else { throw PerchError("工具调用的思考内容超过限制。") }
+                toolReasoning = combined
+            }
             for item in delta?["tool_calls"] as? [[String: Any]] ?? [] {
                 let index = item["index"] as? Int ?? 0
                 var call = calls[index] ?? AIPageToolCall()
@@ -119,6 +136,8 @@ struct AIPageToolStream {
                     throw PerchError("原生搜索工具返回了无效参数。")
                 }
                 output[index]?["input"] = input
+                if ["web_search", "deepseek_web_search"].contains(output[index]?["name"] as? String ?? ""),
+                   let query = input["query"] as? String, !query.isEmpty { searchQueries.append(query) }
             }
         }
         guard calls.count <= 16, output.count <= 128,
@@ -150,6 +169,7 @@ struct AIPageToolStream {
         case .openAI:
             var assistant: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text as Any]
             if !calls.isEmpty {
+                assistant["reasoning_content"] = toolReasoning
                 assistant["tool_calls"] = calls.map {
                     ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]] as [String: Any]
                 }

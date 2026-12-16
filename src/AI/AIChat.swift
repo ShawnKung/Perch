@@ -1244,7 +1244,8 @@ final class AIController: ObservableObject {
         conversations[copy.id] = copy; saveConversations()
         return copy.id
     }
-    func seedPreview(answer: String? = nil, sources: [AISearchSource] = [], references: [AIPageReference] = []) {
+    func seedPreview(answer: String? = nil, sources: [AISearchSource] = [], references: [AIPageReference] = [],
+                     researchTasks: [AIResearchTaskSummary]? = nil) {
         guard defaults !== UserDefaults.standard else { return }
         sessions[Self.homeID] = AISession(messages: [
             AIMessage(role: "user", text: "请结合这份笔记，整理一下重点。", source: "选中文字", sourceURL: URL(string: "https://example.com/notes"), timestamp: Date().addingTimeInterval(-60)),
@@ -1275,6 +1276,7 @@ final class AIController: ObservableObject {
         ], origin: .chat)
         sessions[Self.homeID]?.messages[0].references = references
         sessions[Self.homeID]?.messages[1].searchSources = sources
+        sessions[Self.homeID]?.messages[1].researchTasks = researchTasks
         if CommandLine.arguments.contains("--preview-generating") { sessions[Self.homeID]?.requestID = UUID() }
         for session in [
             AISession(messages: [AIMessage(role: "user", text: "总结这篇设计文档")], origin: .web),

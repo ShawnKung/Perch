@@ -3515,6 +3515,14 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()
+} else if let index = CommandLine.arguments.firstIndex(of: "--ai-research-self-test"), CommandLine.arguments.count > index + 1 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do { try await AISelfCheck.researchChecks(baseURL: CommandLine.arguments[index + 1]); exit(0) }
+        catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
+    }
+    app.run()
 } else if let index = CommandLine.arguments.firstIndex(of: "--ai-streaming-self-test"), CommandLine.arguments.count > index + 1 {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
