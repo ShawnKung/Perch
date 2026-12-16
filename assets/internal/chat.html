@@ -68,7 +68,7 @@ details[open]>summary::before{transform:rotate(135deg)}
 .research-status{white-space:nowrap}
 .research-row[data-status="running"] .research-status{position:relative;color:var(--perch-accent)}
 @media(prefers-reduced-motion:no-preference){
-  .research-row[data-status="running"] .research-status::after{content:'调研中';content:'调研中' / '';position:absolute;inset:0;color:white;pointer-events:none;mask-image:linear-gradient(90deg,transparent 34%,black 50%,transparent 66%);mask-size:310% 100%;mask-repeat:no-repeat;animation:research-sweep 2s ease-in-out infinite}
+  .research-row[data-status="running"] .research-status::after{content:attr(data-label);content:attr(data-label) / '';position:absolute;inset:0;color:white;pointer-events:none;mask-image:linear-gradient(90deg,transparent 34%,black 50%,transparent 66%);mask-size:310% 100%;mask-repeat:no-repeat;animation:research-sweep 2s ease-in-out infinite}
   .research-row:nth-child(2) .research-status::after{animation-delay:-.24s}
   .research-row:nth-child(3) .research-status::after{animation-delay:-.48s}
 }

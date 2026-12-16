@@ -356,8 +356,8 @@ enum AIChatPageSelfCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await ready(panel)
-        try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('2/3 已结束')")
-        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行调研应默认折叠")
+        try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
+        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
         try await check(web, "document.querySelectorAll('.research[open] .research-row[open]').length===0", "每路子任务应默认折叠")
         try await fixture.click(".research-row[data-status=completed] > summary", web: web)
@@ -366,11 +366,12 @@ enum AIChatPageSelfCheck {
             && document.querySelector('.research-row[open] .research-time')?.textContent==='00:02'
             && document.querySelector('.research-row[open] .research-detail')?.textContent==='官方限制 查询'
             && document.querySelector('.research[open] [data-status="cancelled"] .research-status')?.textContent==='已取消'
+            && document.querySelector('.research[open] [data-status="running"] .research-status')?.textContent==='执行中'
             && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
                 getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
-            """, "并行调研应显示已完成结果与已取消任务")
+            """, "并行子任务应显示结果和各路状态")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
-        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行调研应能再次收起")
+        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应能再次收起")
         if CommandLine.arguments.contains("--chat-research-only") {
             print("PASS: Chat research defaults collapsed, native clicks show timed events, and only running text shimmers")
             return

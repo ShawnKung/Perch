@@ -399,15 +399,15 @@
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
-  const researchLabels={running:'调研中',completed:'已完成',failed:'失败',partial:'部分完成',timed_out:'超时',cancelled:'已取消',interrupted:'已中断'};
+  const researchLabels={running:'执行中',completed:'已完成',failed:'失败',partial:'部分完成',timed_out:'超时',cancelled:'已取消',interrupted:'已中断'};
   function updateResearch(card,tasks) {
     card.research.hidden=!tasks.length;
     preserve('signature',card.research,signature(tasks),()=>{
-      const pending=tasks.filter(task=>task.status==='running').length;
-      const completed=tasks.filter(task=>task.status==='completed').length;
-      const label=pending?`${tasks.length-pending}/${tasks.length} 已结束`:completed===tasks.length?`${completed} 路已完成`:`${completed}/${tasks.length} 已完成`;
-      preserve('signature',card.researchTitle,signature([label,!!pending]),()=>{
-        card.researchTitle.replaceChildren(node('span','',`并行调研 · ${label}`));
+      const ended=tasks.filter(task=>task.status!=='running').length;
+      const pending=ended<tasks.length;
+      const label=`${ended}/${tasks.length} ${pending?'执行中':'全部完成'}`;
+      preserve('signature',card.researchTitle,label,()=>{
+        card.researchTitle.replaceChildren(node('span','',`并行子任务 · ${label}`));
         if(pending) card.researchTitle.append(node('span','spinner'));
       });
       tasks.forEach((task,index)=>{
@@ -424,6 +424,7 @@
         const [title,events,findings]=row.children;
         text(title.children[0],task.title);
         text(title.children[1],researchLabels[task.status]||'状态未知');
+        title.children[1].dataset.label=title.children[1].textContent;
         const steps=task.events||[];
         preserve('signature',events,signature(steps),()=>{
           events.replaceChildren(...steps.map(step=>{
