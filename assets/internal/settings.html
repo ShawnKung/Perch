@@ -78,8 +78,8 @@ summary{cursor:pointer;font-weight:550}
 .model-catalog .entry-field{justify-content:flex-start;flex-direction:row-reverse}
 main[data-route=bookmarks]{display:flex;flex-direction:column;padding-bottom:12px}
 main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
-.ai-overview h2{font-size:19px;margin:0 0 12px}
-.ai-overview section+section{margin-top:30px}
+.ai-overview>section:has(.ai-providers)>h2{font-size:19px;margin:0 0 12px}
+.ai-overview>section:has(.ai-providers)+section:has(.ai-providers){margin-top:30px}
 .ai-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-radius:12px;background:var(--settings-panel)}
 .ai-meta{min-width:0;overflow-wrap:anywhere}
 .ai-providers{display:grid;gap:12px}

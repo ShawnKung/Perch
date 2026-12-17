@@ -38,9 +38,9 @@
     });
   }
   const bind = update => building.bindings.push(update);
-  function section(title) {
+  function section(title, container = building.content) {
     const node = make('section'), card = make('div', '', 'card');
-    node.append(make('h2', title), card); building.content.append(node);
+    node.append(make('h2', title), card); container.append(node);
     return (label, control, description, when = () => true) => {
       const row = make('div', '', 'row'), text = make('div', label);
       if (typeof description === 'function') {
@@ -327,25 +327,24 @@
         act('删除',()=>{if(confirm('删除此搜索供应商？'))send('deleteSearch',{id:p.id});},'danger'));
       card.dataset.searchProvider=p.id;return card;
     }));
-    if(state.ai.directory) block('对话存储').append(panel('存储位置',state.ai.directory,button('在 Finder 中打开','directory')));
+    if(state.ai.directory) section('对话存储',overview)('存储位置',button('在 Finder 中打开','directory'),s=>s.ai.directory);
     const sender=select('aiSendWithCommand',[['false','⏎'],['true','⌘⏎']]);
     for(const option of sender.options)option.setAttribute('aria-label',option.value==='true'?'Command + 回车':'回车');
     sender.setAttribute('aria-label','发送消息按键');
     const senderLabel=make('span'),senderPicker=make('div','','shortcut-key shortcut-picker');
     senderLabel.setAttribute('aria-hidden','true');senderPicker.append(senderLabel,sender);
     bind(()=>{senderLabel.textContent=state.values.aiSendWithCommand?'⌘⏎':'⏎';});
-    const general=make('div','','ai-panel');
-    general.append(make('strong','发送消息按键'),senderPicker); block('常规').append(general);
+    section('常规',overview)('发送消息按键',senderPicker);
     const historyPageSize=select('aiHistoryPageSize',[['10','10 个'],['20','20 个'],['all','全部']]);
     historyPageSize.setAttribute('aria-label','每次加载的会话数量');
-    block('历史对话').append(panel('每次加载的会话数量','',historyPageSize));
+    section('历史对话',overview)('每次加载的会话数量',historyPageSize);
     const exportSubagents=input('aiExportSubagents','checkbox');
     const exportLabel='导出会话时包括子 Agent';
     exportSubagents.setAttribute('aria-label',exportLabel);
-    block('导出会话').append(panel(exportLabel,'',exportSubagents));
-    block('流式动画').append(
-      panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
-      panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
+    section('导出会话',overview)(exportLabel,exportSubagents);
+    const animation=section('流式动画',overview);
+    animation('动画时长',slider('aiRevealDuration','动画时长',1000,'ms'),()=>'设为 0 时立即显示新内容。');
+    animation('柔边宽度',slider('aiRevealWidth','柔边宽度',1000,'px'),()=>'设为 0 时保留平滑出字，不显示柔边。');
 
     function openAgentTemplate(template) {
       let rendered;
