@@ -642,10 +642,13 @@ enum AIChatPageSelfCheck {
                         "完整聊天输入框没有收紧")
         try await check(web, """
             (()=>{const message=document.querySelector('.message.user'),body=message.querySelector('.plain-text');
-                return message.querySelector('header time') && !message.querySelector(':scope>time') &&
-                    Math.abs(message.getBoundingClientRect().bottom-body.getBoundingClientRect().bottom-10)<1;
+                const footer=message.querySelector('footer');
+                const frame=message.getBoundingClientRect(),text=body.getBoundingClientRect();
+                return !message.querySelector('header') && footer.querySelector('time') &&
+                    Math.abs(footer.getBoundingClientRect().top-frame.bottom)<1 &&
+                    Math.abs(frame.bottom-text.bottom-10)<1;
             })()
-            """, "消息时间应并入标题行，正文下方不应预留时间行")
+            """, "用户气泡仅包住消息内容，时间应位于气泡外")
         try await fixture.click("#composer", web: web)
         for _ in 0..<8 {
             try await fixture.key(48, "\t", flags: .option)

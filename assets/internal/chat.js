@@ -143,6 +143,7 @@
   }
   let scrolling = false;
   scroll.addEventListener('scroll',() => {
+    $('chat-path').style.setProperty('--chat-scrolled',`${scroll.scrollTop}px`);
     if (applying) return;
     window.updateCitationHover?.(null,null);
     window.perchMarkdown({citation:{action:'clear'}});
@@ -382,7 +383,9 @@
   }
   function makeMessage(value) {
     const root = node('article','message'); root.dataset.id = value.id;
-    const header = node('header'), author = node('span','truncate'), actions = node('div','message-actions');
+    const isUser = value.role === 'user';
+    const meta = node(isUser ? 'footer' : 'header','message-meta'), author = isUser ? null : node('span','truncate');
+    const actions = node('div','message-actions');
     const refs = node('div','chips'), quote = node('blockquote'), evidence = node('details'), sources = node('div','sources');
     const searchTitle = node('summary'); evidence.append(searchTitle,sources);
     const reasoning = node('details'), reasoningTitle = node('summary'), reasoningText = node('div','reasoning-text');
@@ -394,7 +397,11 @@
     anchorDisclosure(researchTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
     const timeline=node('div','message-timeline'), agent=node('div','agent-activity'), permission=node('div','agent-permission');
-    header.append(author,time,actions); root.append(header,refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
+    if (author) meta.append(author);
+    meta.append(time,actions);
+    if (!isUser) root.append(meta);
+    root.append(refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
+    if (isUser) root.append(meta);
     const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,research,researchTitle,researchRows,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
     cards.set(value.id,card); return card;
   }
@@ -589,7 +596,7 @@
     card.root.classList.add(value.role);
     card.root.classList.toggle('editing',state.edit === value.id);
     card.root.classList.toggle('dimmed',editIndex >= 0 && index > editIndex);
-    text(card.author,value.role === 'session' ? '会话间消息' : value.role === 'user' ? (state.child && !state.acpChild && value.providerName || '你') : value.providerName || state.provider);
+    if (card.author) text(card.author,value.role === 'session' ? '会话间消息' : value.providerName || state.provider);
     preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text]),() => {
       card.actions.replaceChildren();
       if (value.role === 'user' && !state.archived && !state.child) card.actions.append(

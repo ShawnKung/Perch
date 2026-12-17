@@ -13,7 +13,7 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 .row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain}
 #chat-path{position:relative;z-index:5;display:flex;align-items:center;gap:4px;min-height:38px;padding:4px 12px;background:var(--paper);flex:none}
-#chat-path::after{content:"";position:absolute;inset:100% 0 auto;height:28px;background:linear-gradient(to bottom,var(--paper),transparent);pointer-events:none}
+#chat-path::after{content:"";position:absolute;inset:100% 0 auto;height:clamp(0px,var(--chat-scrolled,0px),28px);background:linear-gradient(to bottom,var(--paper),transparent);pointer-events:none}
 #chat-path button{display:flex;align-items:center;gap:5px;min-width:0;min-height:30px;padding:0 7px;border-radius:6px;font-weight:600}
 #chat-path button:hover,#chat-path button:focus-visible{background:var(--perch-hover)}
 #chat-path:not([data-child]) #chat-parent{pointer-events:none}
@@ -44,9 +44,11 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 #chat-executor:disabled{cursor:default;opacity:.6}
 .executor-picker>.icon{position:absolute;right:13px;top:50%;width:14px;height:14px;transform:translateY(-50%) rotate(90deg);color:var(--muted)}
 .message{padding:10px;border-radius:10px;margin-bottom:12px;overflow-wrap:anywhere;position:relative}
-.message.user{background:var(--perch-mint)}.message.editing{outline:1.5px solid var(--perch-accent)}
-.message.dimmed{opacity:.32}.message header{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:calc(1em * 10 / 13);font-weight:600;margin-bottom:4px}
-.message header>span{flex:1;min-width:0}
+.message.user{width:fit-content;max-width:92%;margin:0 0 24px auto;background:var(--perch-mint)}.message.editing{outline:1.5px solid var(--perch-accent)}
+.message.dimmed{opacity:.32}.message-meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:calc(1em * 10 / 13);font-weight:600;margin-bottom:4px}
+.message-meta>span{flex:1;min-width:0}
+.message.assistant .message-meta>span{font-size:1.15em}
+.message.user .message-meta{position:absolute;top:100%;right:0;width:max-content;max-width:calc(100vw - 24px);margin:0}
 /* Hover controls visibility; a delayed native hover update must not swallow a click. */
 .message-actions{display:flex;flex:none;opacity:0;transition:opacity .16s ease-in-out}
 .message.hovered .message-actions,.message:focus-within .message-actions,.message-actions:hover{opacity:1}
