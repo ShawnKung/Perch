@@ -82,6 +82,7 @@ final class AIController: ObservableObject {
     @Published private(set) var configuringAgents: Set<UUID> = []
     @Published private(set) var permissions: [UUID: AIAgentPermission] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var browserAccess: [UUID: AIBrowserAccess] = [:]
     private var subagentRequests: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var activeSearchRequests: [UUID: (request: UUID, provider: UUID)] = [:]
     private var pendingSave: Task<Void, Never>?
@@ -1093,7 +1094,7 @@ final class AIController: ObservableObject {
         }
         if let id = sessions[tab]?.id { agents[id]?.cancel() }
         permissions.removeValue(forKey: tab)
-        tasks.removeValue(forKey: tab)?.cancel()
+        cancelRequest(tab)
         if sessions[tab]?.requestID != nil, let index = sessions[tab]?.messages.indices.last {
             sessions[tab]?.messages[index].timestamp = Date()
         }
@@ -1101,6 +1102,10 @@ final class AIController: ObservableObject {
         sessions[tab]?.requestID = nil
         if !(queuedMessages[tab] ?? []).isEmpty { pausedQueues.insert(tab) }
         saveConversations()
+    }
+    private func cancelRequest(_ tab: UUID) {
+        browserAccess.removeValue(forKey: tab)?.invalidate()
+        tasks.removeValue(forKey: tab)?.cancel()
     }
     func shutdown() {
         for prepared in preparedAgents.values { prepared.task?.cancel(); prepared.runtime.close() }
@@ -1219,7 +1224,7 @@ final class AIController: ObservableObject {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
-            tasks.removeValue(forKey: owner)?.cancel()
+            cancelRequest(owner)
             sessions.removeValue(forKey: owner); pendingEdits.removeValue(forKey: owner)
             drafts.removeValue(forKey: owner); draftFiles.removeValue(forKey: owner)
             draftQuotes.removeValue(forKey: owner)
@@ -1255,7 +1260,7 @@ final class AIController: ObservableObject {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
-            tasks.removeValue(forKey: owner)?.cancel()
+            cancelRequest(owner)
             sessions[owner]?.finishActivity(searchStatus: "搜索已停止")
             sessions[owner]?.requestID = nil; sessions[owner]?.isArchived = true; sessions[owner]?.isPinned = false
             cancelEditing(owner)
@@ -1554,7 +1559,7 @@ final class AIController: ObservableObject {
         if let edit = pendingEdits[tab] {
             guard let index = sessions[tab]?.messages.firstIndex(where: { $0.id == edit.messageID }) else { return false }
             stopSubagents(tab)
-            tasks.removeValue(forKey: tab)?.cancel()
+            cancelRequest(tab)
             if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
             permissions.removeValue(forKey: tab)
             queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab)
@@ -1662,6 +1667,11 @@ final class AIController: ObservableObject {
                     pages: AIBrowserAccess(references: toolReferences, referenceIDs: referenceIDs, available: available, store: self.browserStore,
                         snapshots: snapshots, referencedURLs: registry.compactMap(\.url), documentTokens: tokens),
                     assistant: self.sessions[tab]!.messages.last!)
+                self.browserAccess[tab] = input.pages
+                defer {
+                    input.pages.invalidate()
+                    if self.browserAccess[tab] === input.pages { self.browserAccess[tab] = nil }
+                }
                 if shouldSummarize {
                     let title: String?
                     if configuration.agent == nil {
@@ -1703,7 +1713,6 @@ final class AIController: ObservableObject {
                     }
                     self.scheduleConversationSave()
                 }
-                defer { input.pages.invalidate() }
                 if configuration.agent != nil {
                     let runtime = try await self.connectedAgent(configuration, sessionID: sessionID,
                         binding: self.sessions[tab]?.agentBinding)

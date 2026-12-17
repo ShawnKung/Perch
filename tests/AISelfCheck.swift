@@ -55,7 +55,7 @@ enum AISelfCheck {
               answer.agentBlocks?.map(\.kind) == ["tool", "tool", "tool", "tool", "tool", "text"],
               answer.agentTools?.last?.title.hasPrefix("关闭标签页") == true,
               store.tabRows == [.group(TabGroup.agentID), .tab(original)],
-              let id = ids.first, let page = store.agentPage(id),
+              let id = ids.first, let page = store.agentPage(id, turn: pages.turnID),
               page.webView.window == nil,
               store.previewMovingGroup(TabGroup.agentID, to: store.tabs.count) == nil
         else { throw PerchError("Agent tabs escaped their pinned group or changed the selected tab") }
@@ -81,16 +81,87 @@ enum AISelfCheck {
         let toolText = (scrolled["content"] as? [[String: String]])?.first?["text"] ?? ""
         guard names == ["get_page_html", "open_page", "read_page", "scroll_page", "close_page"],
               toolText.contains("Authenticated viewport") else { throw PerchError("HTTP MCP did not list or execute browser tools") }
+        SelfTests.prepareAccessibility()
+        let host = NSHostingView(rootView: RootView(store: store).defaultAppStorage(defaults))
+        let window = Panel(contentRect: NSRect(x: 40, y: 40, width: 950, height: 600),
+                           styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.bindTabFocus(to: store)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        let read = AIPageToolCall(id: "read-visible", name: "read_page", arguments: "{\"page_id\":\"\(id)\"}")
+        let readInProgress = Task { try await pages.result(read) }
+        try await wait { store.agentPageUses[id]?.action == "正在读取网页" && page.webView.window != nil }
         store.activate(id)
+        try await wait { page.webView.window === window }
+        store.activate(original)
+        try await wait { page.webView.window != nil && page.webView.window !== window }
+        store.activate(id)
+        try await wait { page.webView.window === window }
+        let visible = try await readInProgress.value
+        guard visible.contains("Authenticated viewport"), store.agentPage(id, turn: pages.turnID) === page,
+              page.webView.window === window else { throw PerchError("Tab selection interrupted capture or stole the visible WebView") }
+        let readWhileHiding = Task { try await pages.result(read) }
+        try await wait { store.agentPageUses[id]?.operation != nil }
+        window.orderOut(nil)
+        try await wait { page.webView.window != nil && page.webView.window !== window }
+        window.makeKeyAndOrderFront(nil)
+        try await wait { page.webView.window === window }
+        let afterHiding = try await readWhileHiding.value
+        guard afterHiding.contains("Authenticated viewport") else {
+            throw PerchError("Hiding the visible browser window interrupted capture")
+        }
+        let frontScroll = try await pages.result(AIPageToolCall(id: "scroll-visible", name: "scroll_page",
+            arguments: "{\"page_id\":\"\(id)\",\"direction\":\"down\"}"))
+        guard frontScroll.contains("\"moved\":true"), page.webView.window === window else {
+            throw PerchError("Agent could not scroll the displayed WebView")
+        }
+        func button(_ node: Any, _ label: String) -> NSObject? {
+            guard let object = node as? NSObject else { return nil }
+            for key in ["accessibilityLabel", "accessibilityTitle"] where object.responds(to: NSSelectorFromString(key)) {
+                if object.value(forKey: key) as? String == label { return object }
+            }
+            guard object.responds(to: NSSelectorFromString("accessibilityChildren")) else { return nil }
+            return (object.value(forKey: "accessibilityChildren") as? [Any] ?? []).lazy.compactMap { button($0, label) }.first
+        }
+        func click(_ label: String) async throws {
+            func bounds() -> CGRect? { (button(host, label)?.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue }
+            try await wait { bounds()?.isEmpty == false }
+            let frame = bounds()!
+            let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+            SelfTests.click(point, in: window)
+        }
+        let interrupted = Task { try await pages.result(read) }
+        try await wait { store.agentPageUses[id]?.operation != nil }
+        try await click("接管此页")
         let call = AIPageToolCall(id: "handoff", name: "close_page", arguments: "{\"page_id\":\"\(id)\"}")
+        let interruptedResult = try await interrupted.value
         let denied = try await pages.result(call)
-        guard denied.contains("正在由用户查看"), store.selected == id else { throw PerchError("Agent closed a page taken over by the user") }
+        guard interruptedResult.contains("用户已接管此页"), denied.contains("用户已接管此页"),
+              store.selected == id, page.pageContainer?.blocksPageInput == false else {
+            throw PerchError("Explicit takeover did not stop pending read and block close")
+        }
+        try await click("交还 Agent")
+        try await wait { store.agentPageUses[id]?.agentControlsPage == true }
+        let resumed = try await pages.result(read)
+        guard resumed.contains("\"status\":\"ready\""), page.pageContainer?.blocksPageInput == true else {
+            throw PerchError("Returning control did not restore Agent access: \(resumed.prefix(180))")
+        }
+        let other = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        defer { other.invalidate() }
+        let otherID = store.openAgentPage(originalURL, turn: other.turnID)
         pages.invalidate()
+        guard store.agentPageUses[id]?.turn == nil, store.agentPageUses[id]?.agentControlsPage == false,
+              page.pageContainer?.blocksPageInput == false, store.selected == id,
+              store.agentPage(otherID, turn: other.turnID) != nil else {
+            throw PerchError("Turn cleanup did not leave the tab open or was not isolated by turn")
+        }
+        try await wait { button(host, "接管此页") == nil && button(host, "交还 Agent") == nil }
         do {
             _ = try await pages.result(call)
             throw PerchError("Invalidated access still allowed browser tools")
         } catch is CancellationError { }
-        print("PASS: native grouped background browsing, shared HttpOnly login, read and scroll, soft timeout, user takeover")
+        print("PASS: grouped browsing, shared HttpOnly login, soft timeout, foreground capture and scroll, explicit takeover/return, turn cleanup")
     }
 
     static func wait(timeout: TimeInterval = 8, file: StaticString = #fileID, line: UInt = #line, _ condition: () -> Bool) async throws {
