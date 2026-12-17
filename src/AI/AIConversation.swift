@@ -66,14 +66,15 @@ struct AIMessage: Identifiable, Codable {
     var displayedResearchTasks: [AIResearchTaskSummary] {
         if let researchTasks { return researchTasks }
         // Earlier builds recorded only the tool result on completed turns.
+        var summaries: [AIResearchTaskSummary] = []
         for round in toolRounds ?? [] {
             for (call, result) in zip(round.calls, round.results) where ["delegate_tasks", "delegate_research"].contains(call.name) {
                 if let tasks = try? JSONDecoder().decode([AIResearchTaskSummary].self, from: Data(result.utf8)) {
-                    return tasks
+                    summaries.append(contentsOf: tasks)
                 }
             }
         }
-        return []
+        return summaries
     }
 }
 

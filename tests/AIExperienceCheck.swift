@@ -1629,16 +1629,19 @@ extension AISelfCheck {
         let question = "Parallel research fixture"
         let answer = try await run(question, history: [])
         guard answer.text == "Research verified", answer.searchSources?.map(\.title) == ["Fixture research source"],
-              answer.toolRounds?.count == 1,
-              progress.contains(["running", "running"]), progress.contains(["running", "failed"]),
-              answer.displayedResearchTasks.map(\.status) == ["completed", "failed"], observedSearchDuringRun,
+              answer.toolRounds?.count == 3,
+              progress.contains(["running", "running", "running"]),
+              progress.contains(["completed", "failed", "completed", "running"]),
+              answer.displayedResearchTasks.map(\.status) == ["completed", "failed", "completed", "completed"], observedSearchDuringRun,
               let events = answer.displayedResearchTasks.first?.events,
               events.filter({ $0.detail == "fixture research query" }).count == 1,
               events.contains(where: { $0.title == "收到 1 条来源" && $0.detail == "Fixture research source" }),
               events.last?.title == "已回传结果"
         else { throw PerchError("Parallel research progress or parent result was incorrect") }
         let decoded = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(answer))
-        guard let child = decoded.displayedResearchTasks.first?.thread,
+        guard decoded.displayedResearchTasks.last?.thread?.messages.last?.text == "Delta verified the gap",
+              Set(decoded.displayedResearchTasks.compactMap(\.thread?.id)).count == 4,
+              let child = decoded.displayedResearchTasks.first?.thread,
               child.messages.first?.text == "Research worker Alpha",
               let childReply = child.messages.last,
               childReply.reasoning == "Child checks the source.",
@@ -1661,11 +1664,11 @@ extension AISelfCheck {
         legacy.researchTasks = nil
         guard decoded.displayedResearchTasks.first?.findings == legacy.displayedResearchTasks.first?.findings,
               decoded.displayedResearchTasks.first?.events == events,
-              legacy.displayedResearchTasks.map(\.title) == ["Alpha", "Beta"]
+              legacy.displayedResearchTasks.map(\.title) == ["Alpha", "Beta", "Gamma", "Delta"]
         else { throw PerchError("Research result could not be restored for display") }
         let replay = try await run("Research replay fixture", history: [AIMessage(role: "user", text: question), decoded])
         guard replay.text == "Research verified" else { throw PerchError("Research history replay failed") }
-        print("PASS: parallel research, live search timeline, partial failure, and exact history replay")
+        print("PASS: three concurrent subagents, oversized batch rejection, fourth subagent in the same turn, and exact history replay")
     }
 
     static func streamingChecks(baseURL: String) async throws {

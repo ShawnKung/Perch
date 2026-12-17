@@ -14,7 +14,7 @@ titles = set()
 title_counts = {}
 background_gates = {}
 background_requests = {}
-research_parallel = threading.Barrier(2, timeout=8)
+research_parallel = threading.Barrier(3, timeout=8)
 frame_requests = 0
 
 
@@ -806,9 +806,13 @@ class Provider(BaseHTTPRequestHandler):
         tools = [tool.get("function", tool).get("name") for tool in payload.get("tools", [])]
         assert payload["reasoning_effort"] == "high" and payload["thinking"] == {"type": "enabled"}
         if content == "Parallel research fixture":
-            assert "delegate_tasks" in tools
+            definition = next(tool["function"] for tool in payload["tools"] if tool.get("function", {}).get("name") == "delegate_tasks")
+            schema = definition["parameters"]["properties"]["tasks"]
+            assert (schema["minItems"], schema["maxItems"]) == (1, 3)
+            assert "单批上限" in definition["description"] and "下一批" in payload["messages"][1]["content"]
             tasks = [{"title": "Alpha", "instruction": "Research worker Alpha"},
-                     {"title": "Beta", "instruction": "Review this supplied text: Beta beta"}]
+                     {"title": "Beta", "instruction": "Review this supplied text: Beta beta"},
+                     {"title": "Gamma", "instruction": "Research worker Gamma"}]
             args = json.dumps({"tasks": tasks})
             events = [
                 {"reasoning_content": "exact "},
@@ -817,17 +821,23 @@ class Provider(BaseHTTPRequestHandler):
                     "name": "delegate_tasks", "arguments": args[:16]}}]},
                 {"tool_calls": [{"index": 0, "function": {"arguments": args[16:]}}]},
             ]
-        elif content in ("Research worker Alpha", "Review this supplied text: Beta beta"):
+        elif content in ("Research worker Alpha", "Review this supplied text: Beta beta", "Research worker Gamma"):
             assert payload["tools"] == [{"type": "deepseek_web_search"}] and len(payload["messages"]) == 3
             research_parallel.wait()
             if content.startswith("Review"):
                 self.send_error(429)
                 return
             time.sleep(0.12)
-            search = {"server_tool_calls": [{"calls": [{"kind": "search", "query": "fixture research query",
-                "sources": [{"title": "Fixture research source", "url": "https://search.fixture.invalid/research"}]}]}]}
-            events = [{"reasoning_content": "Child checks the source."}, search, search,
-                      {"content": "Alpha evidence; https://unverified.fixture.invalid/claim"}]
+            if content.endswith("Gamma"):
+                events = [{"content": "Gamma evidence"}]
+            else:
+                search = {"server_tool_calls": [{"calls": [{"kind": "search", "query": "fixture research query",
+                    "sources": [{"title": "Fixture research source", "url": "https://search.fixture.invalid/research"}]}]}]}
+                events = [{"reasoning_content": "Child checks the source."}, search, search,
+                          {"content": "Alpha evidence; https://unverified.fixture.invalid/claim"}]
+        elif content == "Verify gap using Gamma evidence":
+            assert payload["tools"] == [{"type": "deepseek_web_search"}] and len(payload["messages"]) == 3
+            events = [{"content": "Delta verified the gap"}]
         elif content == "Alpha follow-up":
             assert "delegate_tasks" not in tools
             messages = [message for message in payload["messages"] if message["role"] != "system"]
@@ -842,12 +852,29 @@ class Provider(BaseHTTPRequestHandler):
             assert delegated["reasoning_content"] == "exact tool state"
             result = next(m for m in messages if m.get("tool_call_id") == "research-call")
             rows = json.loads(result["content"])
-            assert [(row["title"], row["status"]) for row in rows] == [("Alpha", "completed"), ("Beta", "failed")]
+            assert [(row["title"], row["status"]) for row in rows] == [
+                ("Alpha", "completed"), ("Beta", "failed"), ("Gamma", "completed")]
             assert "Alpha evidence" in rows[0]["findings"]
             assert [source["url"] for source in rows[0]["sources"]] == ["https://search.fixture.invalid/research"]
-            if tool_result:
-                assert "delegate_tasks" not in tools
-            events = [{"content": "Research verified"}]
+            assert "delegate_tasks" in tools
+            def call_batch(call_id, tasks):
+                return [{"tool_calls": [{"index": 0, "id": call_id, "function": {
+                    "name": "delegate_tasks", "arguments": json.dumps({"tasks": tasks})}}]}]
+            last = messages[-1].get("tool_call_id")
+            if last == "research-call":
+                events = call_batch("oversized-call", [
+                    {"title": f"Oversized {index}", "instruction": "This task must not execute"}
+                    for index in range(4)])
+            elif last == "oversized-call":
+                assert "error" in json.loads(content)
+                events = call_batch("follow-up-call", [
+                    {"title": "Delta", "instruction": "Verify gap using Gamma evidence"}])
+            else:
+                assert last == "follow-up-call" or content == "Research replay fixture"
+                result = next(m for m in messages if m.get("tool_call_id") == "follow-up-call")
+                assert json.loads(result["content"]) == [
+                    {"title": "Delta", "status": "completed", "findings": "Delta verified the gap", "sources": []}]
+                events = [{"content": "Research verified"}]
         else:
             raise AssertionError("Unexpected research request")
         self.send_response(200)
