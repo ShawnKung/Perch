@@ -451,8 +451,8 @@ struct AIChatSidebar: View {
                 Image(systemName: "sparkles").foregroundStyle(Style.accent)
                 Text("AI 聊天").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if !fullPage {
-                    Button(action: newChat) { Image(systemName: "square.and.pencil") }.help("新对话")
+                HStack(spacing: 8) {
+                    Button(action: newChat) { Image(systemName: "square.and.pencil") }.toolbarHint("新对话")
                         .accessibilityLabel("新对话")
                     PerchDropdown(trigger: {
                         Image(systemName: "clock").frame(width: 22, height: 24)
@@ -472,12 +472,12 @@ struct AIChatSidebar: View {
                         }
                         Divider()
                         PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab) }) { Text("全部历史对话…") }
-                    }.fixedSize().help("历史对话").accessibilityLabel("历史对话")
-                }
-                if !fullPage {
-                    Button { store.openChat(owner: tab) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.help("打开完整 Chat")
-                    Button(action: close) { Image(systemName: "sidebar.right") }.help("收起 AI 侧栏")
-                }
+                    }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话")
+                    Button { store.openChat(owner: tab) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .toolbarHint("打开完整 Chat").accessibilityLabel("打开完整 Chat")
+                    Button(action: close) { Image(systemName: "sidebar.right") }
+                        .toolbarHint("收起 AI 侧栏").accessibilityLabel("收起 AI 侧栏")
+                }.frame(height: 28).toolbarHints()
             }.buttonStyle(.plain).padding(.horizontal, 12)
                 .frame(minHeight: 40).background(Style.paper).zIndex(10)
     }

@@ -13,7 +13,7 @@ struct MiddlePress {
 }
 
 // NSView.toolTip has no public per-view delay; tab cards use a nonactivating native hint.
-final class TabTitleHint {
+final class TabTitleHint: ObservableObject {
     struct Content: Equatable {
         let title: String
         let address: String
@@ -37,8 +37,10 @@ final class TabTitleHint {
     private var observations: [NSObjectProtocol] = []
     private var browsing = false
     private var animationRevision = 0
+    private let belowAnchor: Bool
 
-    init() {
+    init(belowAnchor: Bool = false) {
+        self.belowAnchor = belowAnchor
         panel.isReleasedWhenClosed = false
         panel.ignoresMouseEvents = true; panel.hasShadow = false
         panel.backgroundColor = .clear; panel.isOpaque = false
@@ -69,9 +71,12 @@ final class TabTitleHint {
         }
     }
     func leave(_ view: NSView) {
-        if anchor === view { hide() }
+        guard anchor === view else { return }
+        // Keep the toolbar card visible across the gaps. The toolbar region closes it on exit.
+        if belowAnchor, browsing { return }
+        hide()
     }
-    static func card(_ content: Content, width: CGFloat) -> NSView {
+    static func card(_ content: Content, width: CGFloat, centered: Bool = false) -> NSView {
         let background = NSView()
         background.wantsLayer = true
         background.layer?.backgroundColor = NSColor.white.cgColor
@@ -80,6 +85,7 @@ final class TabTitleHint {
         background.layer?.borderWidth = 1
         let title = NSTextField(wrappingLabelWithString: content.title)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.alignment = centered ? .center : .left
         title.maximumNumberOfLines = 3; title.lineBreakMode = .byWordWrapping
         title.cell?.truncatesLastVisibleLine = true
         title.preferredMaxLayoutWidth = width - 28
@@ -109,8 +115,11 @@ final class TabTitleHint {
     }
     private func show(_ content: Content, view: NSView, window: NSWindow) {
         let screen = window.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let width = min(280, screen.width - 32)
-        let background = Self.card(content, width: width)
+        let idealWidth = belowAnchor
+            ? ceil((content.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).width) + 32
+            : 280
+        let width = min(idealWidth, screen.width - 32)
+        let background = Self.card(content, width: width, centered: belowAnchor)
         let cardSize = NSSize(width: width, height: ceil(background.fittingSize.height))
         // Keep the lighter layer shadow inside the transparent window, without clipping it.
         let inset: CGFloat = 12
@@ -127,8 +136,10 @@ final class TabTitleHint {
         container.layer?.shadowOffset = NSSize(width: 0, height: -2)
         container.layer?.shadowPath = CGPath(roundedRect: background.frame, cornerWidth: 12, cornerHeight: 12, transform: nil)
         let rect = window.convertToScreen(view.convert(view.bounds.intersection(view.visibleRect), to: nil))
-        let origin = NSPoint(x: min(max(rect.maxX + 8 - inset, screen.minX), screen.maxX - size.width),
-                             y: min(max(rect.maxY - cardSize.height - inset, screen.minY), screen.maxY - size.height))
+        let x = belowAnchor ? rect.midX - size.width / 2 : rect.maxX + 8 - inset
+        let y = belowAnchor ? rect.minY - size.height - 4 : rect.maxY - cardSize.height - inset
+        let origin = NSPoint(x: min(max(x, screen.minX), screen.maxX - size.width),
+                             y: min(max(y, screen.minY), screen.maxY - size.height))
         animationRevision += 1
         let wasVisible = panel.isVisible
         panel.setFrame(NSRect(origin: origin, size: size), display: false)
@@ -1079,6 +1090,70 @@ final class TabGroupMenuHoverView: NSView {
         hovered = value
         changed?(value)
     }
+}
+
+struct ToolbarHintRegion: NSViewRepresentable {
+    let hint: TabTitleHint
+    var label: String? = nil
+    var resetOnEnter = false
+
+    func makeNSView(context: Context) -> TabGroupMenuHoverView { TabGroupMenuHoverView() }
+    func updateNSView(_ view: TabGroupMenuHoverView, context: Context) {
+        view.changed = { [weak view] hovered in
+            guard let view else { return }
+            if let label {
+                if hovered { hint.enter(.init(title: label, address: ""), from: view) }
+                else { hint.leave(view) }
+            } else if hovered == resetOnEnter {
+                hint.close()
+            }
+        }
+    }
+    static func dismantleNSView(_ view: TabGroupMenuHoverView, coordinator: ()) {
+        view.changed?(false)
+    }
+}
+
+private struct ToolbarHintKey: EnvironmentKey {
+    static let defaultValue: TabTitleHint? = nil
+}
+
+private struct ToolbarHints: ViewModifier {
+    @StateObject private var hint = TabTitleHint(belowAnchor: true)
+
+    func body(content: Content) -> some View {
+        content.environment(\.toolbarHint, hint)
+            .background(ToolbarHintRegion(hint: hint))
+            .onDisappear { hint.close() }
+    }
+}
+
+private struct ToolbarHintLabel: ViewModifier {
+    @Environment(\.toolbarHint) private var hint
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let hint {
+            content.background(ToolbarHintRegion(hint: hint, label: label, resetOnEnter: label == nil))
+        } else if let label {
+            content.help(label)
+        } else {
+            content
+        }
+    }
+}
+
+private extension EnvironmentValues {
+    var toolbarHint: TabTitleHint? {
+        get { self[ToolbarHintKey.self] }
+        set { self[ToolbarHintKey.self] = newValue }
+    }
+}
+
+extension View {
+    func toolbarHints() -> some View { modifier(ToolbarHints()) }
+    func toolbarHint(_ label: String) -> some View { modifier(ToolbarHintLabel(label: label)) }
+    func resetToolbarHintOnHover() -> some View { modifier(ToolbarHintLabel(label: nil)) }
 }
 
 struct NativeTabList: NSViewRepresentable {

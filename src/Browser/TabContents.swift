@@ -236,7 +236,7 @@ struct TabContentView: View {
                 } else { HomeAddressBar(store: store, tabID: tabID) }
                 WindowTools(store: store)
             }
-            .frame(height: 28).padding(.horizontal, 8).padding(.leading, controlsInset)
+            .frame(height: 28).toolbarHints().padding(.horizontal, 8).padding(.leading, controlsInset)
             .padding(.vertical, 8).background(Style.paper).background(WindowDragArea()).zIndex(10)
             ZStack {
                 if tab?.isChat == true {

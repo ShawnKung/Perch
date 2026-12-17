@@ -455,7 +455,7 @@ struct PasswordFillButton: View {
                     Divider()
                     PerchDropdownRow(action: { dismiss(); store.openSettings(.passwords) }) { Text("管理密码") }
                 }
-                .foregroundStyle(Style.muted).help("填入已保存的密码").accessibilityLabel("填入已保存的密码")
+                .foregroundStyle(Style.muted).toolbarHint("填入已保存的密码").accessibilityLabel("填入已保存的密码")
                 .id(choices.map(\.id)).id(browser.address)
             }
         }

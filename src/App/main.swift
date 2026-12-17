@@ -2123,7 +2123,7 @@ struct GlyphButton: View {
                 .foregroundStyle(active ? Style.accent : Style.muted)
                 .background(active && activeBackground ? Style.mint : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+        .buttonStyle(.plain).toolbarHint(label).accessibilityLabel(label)
         .arrowCursor()
     }
 }
@@ -2188,6 +2188,7 @@ struct BrowserAddressBar: View {
                 }
                 HStack(spacing: 0) {
                     AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID)
+                        .resetToolbarHintOnHover()
                     PasswordFillButton(store: store, browser: browser)
                     let saved = store.bookmark(for: browser.address) != nil
                     GlyphButton(symbol: saved ? "star.fill" : "star",
@@ -2226,6 +2227,7 @@ struct HomeAddressBar: View {
     var body: some View {
         entry
             .id(entry.homeTab)
+            .resetToolbarHintOnHover()
             .background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
     }
@@ -2521,7 +2523,8 @@ struct WindowTools: View {
                 menuButton("设置", icon: "gearshape") { dismiss(); store.openSettings() }
                 menuButton("Perch \(UpdateCheck.currentVersion)") { dismiss(); store.openSettings(.about) }
                 menuButton("退出 Perch") { dismiss(); NSApp.terminate(nil) }
-            }.fixedSize().help("更多").accessibilityLabel("更多")
+            }.fixedSize().accessibilityLabel("更多")
+                .toolbarHint("更多")
         }
         .alert("清除当前网站的 Cookie？", isPresented: $confirmingCookies) {
             Button("取消", role: .cancel) { cookieTarget = nil }
@@ -2708,7 +2711,8 @@ struct RootView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.gray)
-                        .help(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
+                        .toolbarHint(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
+                        .toolbarHints()
                         .accessibilityLabel("切换侧栏")
                         .offset(x: 84, y: 6)
                     }

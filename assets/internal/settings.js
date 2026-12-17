@@ -997,7 +997,8 @@
           note.hidden=!recording;
           record.title=recording?note.textContent:'点击录制快捷键';
         });
-        shortcuts(label,group(note,record,...(target==='preview'?[]:[act('清除',()=>send('clearShortcut',{target}))])));
+        const place = target==='preview' ? preview : shortcuts;
+        place(label,group(note,record,...(target==='preview'?[]:[act('清除',()=>send('clearShortcut',{target}))])));
       }
       break;
     }

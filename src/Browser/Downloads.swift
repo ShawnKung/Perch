@@ -427,7 +427,8 @@ struct DownloadToolbarButton: View {
                 DownloadsList(downloads: downloads, recent: true) {
                     dismiss(); openAll()
                 }.frame(width: 390).frame(idealHeight: 350, maxHeight: 490)
-            }.help("下载").accessibilityLabel("近期下载任务")
+            }.accessibilityLabel("近期下载任务")
+                .toolbarHint("下载")
                 .foregroundStyle(Style.muted).arrowCursor()
                 .accessibilityValue(downloads.progressRecord?.fraction.map { "\(Int($0 * 100))%" } ??
                     (downloads.progressRecord == nil ? "下载已完成" : "下载中"))
