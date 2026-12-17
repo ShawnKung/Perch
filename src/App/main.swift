@@ -190,13 +190,23 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     var onVisit: ((String, String) -> Void)?
     var onTitleChanged: ((String) -> Void)?
-    var onHomeChanged: ((Bool) -> Void)?
+    var onPageChanged: ((Bool) -> Void)?
     var onNewTab: ((URL, Bool) -> Void)?
     var onOpenInPerch: ((URL) -> Void)?
     var onBookmark: (() -> Void)?
     var onAskAI: ((WebSelection) -> Void)?
     var isBookmarked: (() -> Bool)?
     var isAgentBackground: () -> Bool = { false }
+    var onUserNavigation: (() -> Void)?
+    weak var pageContainer: WebPageContainer?
+    weak var agentCaptureHost: NSView?
+
+    func mountWebView() {
+        let host: NSView? = pageContainer?.window?.isVisible == true ? pageContainer : (agentCaptureHost ?? pageContainer)
+        guard webView.superview !== host else { return }
+        if let host { host.addSubview(webView); host.needsLayout = true }
+        else { webView.removeFromSuperview() }
+    }
     let selectionTracker = WebSelectionTracker()
     let pageFrames = PageFrames()
     var clipboard = NSPasteboard.general
@@ -252,7 +262,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         super.init()
         settingsPage.onRouteChanged = { [weak self] url in
             guard let self else { return }
-            if self.pendingHistoryItem === self.webView.backForwardList.currentItem { self.pendingHistoryItem = nil }
             self.address = self.displayAddress(url)
             self.syncNavigationState()
             self.onVisit?(url.absoluteString, self.title)
@@ -389,6 +398,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func load(_ url: URL, reuseSettings: Bool = true) {
+        onUserNavigation?()
         if nextAfterInitialLoad != nil && webView.backForwardList.currentItem == nil {
             nextAfterInitialLoad = url
             return
@@ -421,6 +431,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return provisionalFailure || (webView.isLoading && current.url != webView.url)
     }
     private func syncNavigationState() {
+        if let target = pendingHistoryItem, target === webView.backForwardList.currentItem, webView.url == target.url {
+            pendingHistoryItem = nil
+        }
         loading = webView.isLoading
         if let target = pendingHistoryItem, let index = historyItems.firstIndex(where: { $0 === target }) {
             canGoBack = index > 0; canGoForward = index < historyItems.count - 1
@@ -428,12 +441,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             canGoBack = webView.canGoBack || canCancelNewNavigation
             canGoForward = webView.canGoForward
         }
+        // URL can change before the current history item; publish when native navigation state agrees.
+        if nextAfterInitialLoad == nil, let url = webView.url, url == webView.backForwardList.currentItem?.url,
+           address == displayAddress(url) {
+            onPageChanged?(isHome)
+        }
     }
     func goBack() { navigateHistory(-1) }
     func goForward() { navigateHistory(1) }
     private func navigateHistory(_ step: Int) {
         if step < 0, canCancelNewNavigation {
             guard let current = webView.backForwardList.currentItem else { return }
+            onUserNavigation?()
             // Explicitly return to the committed item; stopLoading alone can miss a not-yet-started navigation.
             pendingHistoryItem = current
             activeNavigation = webView.go(to: current)
@@ -448,6 +467,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let current = pendingHistoryItem ?? webView.backForwardList.currentItem,
               let index = items.firstIndex(where: { $0 === current }), items.indices.contains(index + step) else { return }
         let target = items[index + step]
+        onUserNavigation?()
         error = nil; httpAlternative = nil; provisionalFailure = false
         if target === webView.backForwardList.currentItem {
             pendingHistoryItem = target
@@ -485,7 +505,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if SettingsRoute(webView.url) != nil { settingsPage.start() }
         address = displayAddress(webView.url)
         favicon.commit(webView.url)
-        if nextAfterInitialLoad == nil { onHomeChanged?(isHome) }
         syncNavigationState()
     }
 
@@ -537,6 +556,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if !isAgentBackground(), navigationAction.targetFrame?.isMainFrame == true {
+            switch navigationAction.navigationType {
+            case .linkActivated, .formSubmitted, .formResubmitted, .backForward: onUserNavigation?()
+            default: break
+            }
+        }
         if isAgentBackground(), navigationAction.targetFrame?.isMainFrame != false,
            (!["http", "https"].contains(navigationAction.request.url?.scheme?.lowercased() ?? "") ||
             navigationAction.request.url?.user != nil || navigationAction.request.url?.password != nil ||
@@ -597,7 +622,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
         address = displayAddress(document); error = nil; syncNavigationState()
-        onHomeChanged?(document == nil || document == HomeHistoryPage.url || HomeHistoryPage.matches(document))
+        onPageChanged?(document == nil || document == HomeHistoryPage.url || HomeHistoryPage.matches(document))
     }
 
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
@@ -688,6 +713,10 @@ final class Store: ObservableObject {
         } catch { notice = "保存首页顺序失败：\(error.localizedDescription)"; return false }
     }
     @Published var tabs: [Tab] = [] { didSet {
+        let groups = Set(tabs.filter { $0.groupID == TabGroup.agentID }.map(\.id))
+        if agentPageUses.keys.contains(where: { !groups.contains($0) }) {
+            agentPageUses = agentPageUses.filter { groups.contains($0.key) }
+        }
         pendingInternalPageLoads = pendingInternalPageLoads.filter { id in tabs.contains { $0.id == id } }
         for page in oldValue where !tabs.contains(where: { $0.id == page.id }) {
             var parts = URLComponents(string: page.address)
@@ -731,7 +760,6 @@ final class Store: ObservableObject {
     }
     @Published var selected: UUID? { didSet {
         if oldValue != selected, let oldValue { browsers[oldValue]?.settingsPage.deactivate() }
-        if let selected { agentToolTabs.remove(selected) }
         if oldValue != selected {
             if bookmarkEditRequest != nil { bookmarkEditRequest = nil }
             bookmarkEditor.close()
@@ -759,7 +787,14 @@ final class Store: ObservableObject {
     @Published var settings: BrowserSettings
     @Published var icons: [UUID: NSImage] = [:]
     private var browsers: [UUID: Browser] = [:]
-    private var agentToolTabs = Set<UUID>()
+    struct AgentPageUse: Equatable {
+        var turn: UUID?
+        var takenOver = false
+        var operation: UUID?
+        var action: String?
+        var agentControlsPage: Bool { turn != nil && !takenOver }
+    }
+    @Published private(set) var agentPageUses: [UUID: AgentPageUse] = [:]
     private lazy var websiteDataStore: WKWebsiteDataStore = defaults === UserDefaults.standard ? .default() : .nonPersistent()
     private(set) var pendingInternalPageLoads: Set<UUID> = []
     var hasWindowedTabList: (() -> Bool)?
@@ -928,10 +963,13 @@ final class Store: ObservableObject {
                                dataStore: websiteDataStore,
                                trackHoverLinks: true, previewDefaults: defaults, startsAtHome: startsAtHome, downloads: downloads,
                                nextAfterInitialLoad: nextAfterInitialLoad, viewport: agent ? viewport : .zero,
-                               isAgentBackground: { [weak self] in agent && self?.selected != id })
+                               isAgentBackground: { [weak self] in
+                                   self?.agentPageUses[id]?.agentControlsPage == true || (agent && self?.selected != id)
+                               })
+            view.onUserNavigation = { [weak self] in self?.releaseAgentPage(id) }
             view.historyPage.store = self
             view.settingsPage.store = self
-            view.onHomeChanged = { [weak self, weak view] home in
+            view.onPageChanged = { [weak self, weak view] home in
                 guard let self, let view, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 let title = home ? (view.address.isEmpty ? "新标签页" : HomeHistoryPage.title) :
                     (view.title.isEmpty ? URL(string: view.address)?.host ?? view.address : view.title)
@@ -972,7 +1010,7 @@ final class Store: ObservableObject {
                 return self.bookmark(for: view.address) != nil
             }
             view.passwordBridge.requested = { [weak self, weak view] origin, rect, token in
-                guard let self, let view, self.selected == id, !self.adding,
+                guard let self, let view, self.selected == id, !view.isAgentBackground(), !self.adding,
                       self.pendingPassword == nil else { return }
                 do {
                     try self.passwords.load()
@@ -1040,7 +1078,7 @@ final class Store: ObservableObject {
         activate(id, select: false)
     }
 
-    func openAgentPage(_ url: URL) -> UUID {
+    func openAgentPage(_ url: URL, turn: UUID) -> UUID {
         let groupID = TabGroup.agentID
         if tabGroups.contains(where: { $0.id == groupID && $0.hidden }) {
             openTabGroup(groupID, select: false)
@@ -1052,16 +1090,53 @@ final class Store: ObservableObject {
         tab.groupID = groupID
         let index = tabs.lastIndex { $0.groupID == groupID }.map { $0 + 1 } ?? tabs.filter(\.pinned).count
         tabs.insert(tab, at: index)
-        agentToolTabs.insert(tab.id)
+        agentPageUses[tab.id] = AgentPageUse(turn: turn)
         activate(tab.id, select: false)
         persistTabs()
         return tab.id
     }
 
-    func agentPage(_ id: UUID) -> Browser? {
-        guard agentToolTabs.contains(id), selected != id,
-              tabs.contains(where: { $0.id == id && $0.groupID == TabGroup.agentID }) else { return nil }
+    func agentPage(_ id: UUID, turn: UUID, operation: UUID? = nil) -> Browser? {
+        guard let use = agentPageUses[id], use.turn == turn, use.agentControlsPage,
+              operation == nil || use.operation == operation else { return nil }
         return browsers[id]
+    }
+
+    func beginAgentPageOperation(_ operation: UUID, action: String, page id: UUID, turn: UUID) {
+        guard agentPage(id, turn: turn) != nil, var use = agentPageUses[id] else { return }
+        use.operation = operation; use.action = action
+        agentPageUses[id] = use
+    }
+
+    func endAgentPageOperation(_ operation: UUID, page id: UUID) {
+        guard var use = agentPageUses[id], use.operation == operation else { return }
+        use.operation = nil; use.action = nil
+        agentPageUses[id] = use
+    }
+
+    func toggleAgentPageControl(_ id: UUID) {
+        guard var use = agentPageUses[id], use.turn != nil, let browser = browsers[id] else { return }
+        if use.takenOver {
+            guard browser.webView.url.map(AIBrowserAccess.isWebURL) == true else { return }
+            if let responder = browser.webView.window?.firstResponder as? NSView,
+               responder.isDescendant(of: browser.webView) {
+                browser.webView.window?.makeFirstResponder(nil)
+            }
+            browser.passwordBridge.dismiss()
+        }
+        use.takenOver.toggle()
+        use.operation = nil; use.action = nil
+        agentPageUses[id] = use
+    }
+
+    func releaseAgentPages(turn: UUID) {
+        let ids = agentPageUses.compactMap { $0.value.turn == turn ? $0.key : nil }
+        for id in ids { releaseAgentPage(id) }
+    }
+
+    private func releaseAgentPage(_ id: UUID) {
+        guard let use = agentPageUses[id], use.turn != nil else { return }
+        agentPageUses[id] = AgentPageUse(turn: nil, takenOver: use.takenOver)
     }
 
     func renameTab(_ id: UUID, to title: String) {
@@ -1178,7 +1253,6 @@ final class Store: ObservableObject {
 
     private func closeTabs(_ ids: Set<UUID>, remember: Bool) {
         guard let index = tabs.firstIndex(where: { ids.contains($0.id) }) else { return }
-        agentToolTabs.subtract(ids)
         let removed = tabs.filter { ids.contains($0.id) }
         tabs.removeAll { ids.contains($0.id) }
         let remaining = Set(tabs.map(\.id))
@@ -1191,6 +1265,7 @@ final class Store: ObservableObject {
                 recentlyClosed.append(closed)
             }
             if let browser = browsers.removeValue(forKey: closed.id) {
+                browser.pageContainer = nil; browser.agentCaptureHost = nil
                 browser.passwordBridge.dismiss(); browser.favicon.reset(); browser.webView.stopLoading()
                 browser.webView.removeFromSuperview()
             }
@@ -2164,29 +2239,56 @@ struct WebContent: NSViewRepresentable {
     let browser: Browser
     func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
     func updateNSView(_ view: WebPageContainer, context: Context) {
-        view.show(browser.webView)
+        view.show(browser)
     }
 }
 
 final class WebPageContainer: NSView {
-    private var page: WKWebView?
+    private weak var browser: Browser?
+    private var standalonePage: WKWebView?
+    var blocksPageInput: Bool { browser?.isAgentBackground() == true }
+
+    func show(_ browser: Browser) {
+        if let old = self.browser, old !== browser, old.pageContainer === self {
+            old.pageContainer = nil
+            old.mountWebView()
+        }
+        standalonePage?.removeFromSuperview()
+        standalonePage = nil
+        self.browser = browser
+        browser.pageContainer = self
+        browser.mountWebView()
+        needsLayout = true
+    }
 
     func show(_ page: WKWebView) {
+        if let browser, browser.pageContainer === self {
+            browser.pageContainer = nil
+            browser.mountWebView()
+        }
+        browser = nil
         for view in subviews where view !== page { view.removeFromSuperview() }
         if page.superview !== self { addSubview(page) }
-        self.page = page
+        standalonePage = page
         needsLayout = true
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if browser?.pageContainer === self { browser?.mountWebView() }
         if window != nil { needsLayout = true }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !blocksPageInput else { return nil }
+        return super.hitTest(point)
     }
 
     override func layout() {
         super.layout()
         // The native tab controller owns visibility; detached pages keep their viewport.
-        guard window != nil, let page, bounds.width > 0, bounds.height > 0 else { return }
+        guard window != nil, let page = browser?.webView ?? standalonePage, page.superview === self,
+              bounds.width > 0, bounds.height > 0 else { return }
         if page.frame != bounds { page.frame = bounds }
     }
 }
@@ -2222,6 +2324,7 @@ struct BrowserAddressBar: View {
                     AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID)
                         .resetToolbarHintOnHover()
                     PasswordFillButton(store: store, browser: browser)
+                        .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
                     let saved = store.bookmark(for: browser.address) != nil
                     GlyphButton(symbol: saved ? "star.fill" : "star",
                                 label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
@@ -2802,14 +2905,14 @@ enum ScreenPlacement {
     }
     static func fit(_ frame: NSRect, from source: NSRect, to target: NSRect) -> NSRect {
         guard target.width > 0, target.height > 0 else { return frame }
-        if frame.width > target.width || frame.height > target.height { return target }
         var result = frame
-        if source != target {
-            let x = max(0, min(1, (frame.minX - source.minX) / max(1, source.width - frame.width)))
-            let y = max(0, min(1, (frame.minY - source.minY) / max(1, source.height - frame.height)))
-            result.origin = NSPoint(x: target.minX + x * (target.width - frame.width),
-                                    y: target.minY + y * (target.height - frame.height))
+        if source != target, source.width > 0, source.height > 0 {
+            result = NSRect(x: target.minX + (frame.minX - source.minX) / source.width * target.width,
+                            y: target.minY + (frame.minY - source.minY) / source.height * target.height,
+                            width: min(1, frame.width / source.width) * target.width,
+                            height: min(1, frame.height / source.height) * target.height)
         }
+        if result.width > target.width || result.height > target.height { return target }
         result.origin.x = max(target.minX, min(result.minX, target.maxX - result.width))
         result.origin.y = max(target.minY, min(result.minY, target.maxY - result.height))
         return result
@@ -2819,6 +2922,11 @@ enum ScreenPlacement {
 final class Panel: NSPanel {
     private weak var relocatedSheet: NSWindow?
     private var sheetDismissalFrame: NSRect?
+    private(set) var placement: (frame: NSRect, bounds: NSRect)?
+
+    func recordPlacement(in bounds: NSRect) {
+        placement = (frame, bounds)
+    }
 
     func setPlacement(_ rect: NSRect, display: Bool) {
         if rect != frame, let attachedSheet { relocatedSheet = attachedSheet }
@@ -2874,6 +2982,11 @@ final class Panel: NSPanel {
     var statusItemPressed: (() -> Bool)?
 
     @discardableResult override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        var ancestor = responder as? NSView
+        while let view = ancestor {
+            if let page = view as? WebPageContainer, page.blocksPageInput { return false }
+            ancestor = view.superview
+        }
         if !restoringTabFocus, responder !== firstResponder, firstResponder is NSView {
             captureFocus(for: selectedTab)
         }
@@ -2985,17 +3098,31 @@ final class Panel: NSPanel {
 
     func restorePlacement(from defaults: UserDefaults = .standard) -> Bool {
         // AppKit frame autosave can relocate to the current main screen; retain global coordinates.
+        placement = nil
         guard let raw = defaults.string(forKey: LayoutPreference.windowFrame.rawValue) else { return false }
         let frame = NSRectFromString(raw)
         guard [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
               frame.width > 0, frame.height > 0 else { return false }
         setPlacement(frame, display: false)
+        if let rawBounds = defaults.string(forKey: LayoutPreference.windowScreenBounds.rawValue) {
+            let bounds = NSRectFromString(rawBounds)
+            if [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy(\.isFinite),
+               bounds.width > 0, bounds.height > 0 {
+                placement = (frame, bounds)
+            }
+        }
         return true
     }
 
     func savePlacement(to defaults: UserDefaults = .standard) {
         guard !styleMask.contains(.fullScreen) else { return }
         defaults.set(NSStringFromRect(frame), forKey: LayoutPreference.windowFrame.rawValue)
+        if let bounds = placement?.bounds ?? screen?.visibleFrame {
+            recordPlacement(in: bounds)
+            defaults.set(NSStringFromRect(bounds), forKey: LayoutPreference.windowScreenBounds.rawValue)
+        } else {
+            defaults.removeObject(forKey: LayoutPreference.windowScreenBounds.rawValue)
+        }
     }
 
     override func becomeKey() {
@@ -3327,12 +3454,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fittingScreen = true
         defer { fittingScreen = false }
         let bounds = screen.visibleFrame
-        let source = currentScreen()?.visibleFrame ?? bounds
-        let frame = point.map { ScreenPlacement.nearMouse($0, size: panel.frame.size, in: bounds) }
-            ?? ScreenPlacement.fit(panel.frame, from: source, to: bounds)
+        // Screen-change notifications arrive after AppKit has moved the window onto the new screen.
+        let source = panel.placement?.bounds ?? currentScreen()?.visibleFrame ?? bounds
+        let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
+        let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
+        let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
         panel.minSize = NSSize(width: min(640, bounds.width), height: min(520, bounds.height))
         panel.maxSize = bounds.size
         if panel.frame != frame { panel.setPlacement(frame, display: true) }
+        panel.recordPlacement(in: bounds)
     }
 
     @objc private func screenConfigurationChanged() {
@@ -3348,12 +3478,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func applyPendingPlacement() {
         guard pendingPlacementRestore, !panel.styleMask.contains(.fullScreen), !changingFullScreen else { return }
         pendingPlacementRestore = false
+        fittingScreen = true
         hasWindowPlacement = panel.restorePlacement(from: store.defaults)
+        fittingScreen = false
         clampToScreen()
     }
 
     private func saveWindowPlacement() {
-        guard !changingFullScreen, !pendingPlacementRestore else { return }
+        guard !changingFullScreen, !pendingPlacementRestore, !fittingScreen else { return }
+        // A move notification may precede the screen-change notification; retain the source geometry.
+        if let bounds = panel.placement?.bounds, bounds != currentScreen()?.visibleFrame { return }
         panel.savePlacement(to: store.defaults)
     }
 

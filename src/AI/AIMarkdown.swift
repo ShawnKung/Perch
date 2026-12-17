@@ -292,18 +292,19 @@ struct AIMarkdownView: View {
         html,body{margin:0;padding:0;background:transparent;color:var(--perch-ink);font:var(--perch-chat-font-size,13px)/1.65 -apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden}
         #content{overflow-wrap:anywhere;padding-bottom:2px} #content>:first-child{margin-top:0} #content>:last-child{margin-bottom:0}
         h1,h2,h3{font-size:1.3em;line-height:1.4;margin:14px 0 8px} p,ul,ol{margin:8px 0}
-        ul,ol{padding-left:22px} a{color:var(--perch-accent)} blockquote{margin:10px 0;padding:2px 12px;border-left:3px solid var(--perch-line);color:var(--perch-muted);background:var(--perch-sidebar)}
-        code{font:calc(var(--perch-chat-font-size,13px) * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-mint);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-        pre{position:relative;overflow-x:auto;background:var(--perch-mint);padding:calc(34px + (var(--perch-chat-font-size,13px) - 13px) * 1.2) 12px 12px;border-radius:8px;margin:10px 0}
+        ul,ol{padding-left:22px} a{color:var(--perch-accent)} blockquote{margin:10px 0;padding:2px 12px;border-left:3px solid var(--perch-line);color:var(--perch-muted);background:var(--perch-hover)}
+        code{font:calc(var(--perch-chat-font-size,13px) * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-hover);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+        pre{position:relative;overflow-x:auto;background:var(--perch-hover);padding:calc(34px + (var(--perch-chat-font-size,13px) - 13px) * 1.2) 12px 12px;border-radius:8px;margin:10px 0}
+        pre[data-language]::before{content:attr(data-language);position:absolute;top:8px;left:12px;max-width:calc(100% - 152px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--perch-muted);font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);line-height:1.5}
         .code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px}
-        pre code{padding:0;white-space:pre;overflow-wrap:normal} pre button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;white-space:nowrap;cursor:pointer}
+        pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal} pre button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;white-space:nowrap;cursor:pointer}
         .table-wrap{overflow-x:auto} table{border-collapse:collapse;font-size:calc(var(--perch-chat-font-size,13px) * 12 / 13);min-width:100%;margin:8px 0}
         .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
         th button{border:0;background:none;text-align:left;padding:0;width:100%;font:inherit;font-weight:600}
         th[aria-sort=ascending]::after{content:' ↑'} th[aria-sort=descending]::after{content:' ↓'}
         .source-citation{font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);padding:3px 0;color:var(--perch-muted);text-decoration:underline dashed;text-underline-offset:3px}
         #quote-selection{position:fixed;z-index:1000;border-radius:7px;background:white;color:var(--perch-accent);padding:5px 10px;font:12px -apple-system;box-shadow:0 2px 8px #0002;cursor:pointer}
-        th,td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left} th{background:var(--perch-mint)} hr{border:0;border-top:1px solid var(--perch-line)}
+        th,td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left} th{background:var(--perch-hover)} hr{border:0;border-top:1px solid var(--perch-line)}
         input[type=checkbox]{accent-color:var(--perch-accent)} img{max-width:100%}
         \(AIDiagram.assets.style)
         \(InternalPage.buttonStyle)
@@ -324,6 +325,8 @@ struct AIMarkdownView: View {
           window.updateDiagramBounds?.();
           root.querySelectorAll('pre').forEach(pre => {
             const code = pre.querySelector('code'), button = document.createElement('button');
+            const language = Array.from(code?.classList || []).find(x=>x.startsWith('language-'))?.slice(9) || '';
+            if (language) pre.dataset.language = language;
             const tools = document.createElement('div'); tools.className = 'code-tools';
             button.textContent = '复制代码';
             button.onclick = () => { window.webkit.messageHandlers.markdown.postMessage({copy:code?.textContent || ''}); button.textContent='已复制'; };
@@ -331,7 +334,7 @@ struct AIMarkdownView: View {
             if (code && !code.classList.contains('language-mermaid')) {
               const save = document.createElement('button');
               save.textContent = '另存为';
-              save.onclick = () => window.webkit.messageHandlers.markdown.postMessage({saveCode:code.textContent, language:Array.from(code.classList).find(x=>x.startsWith('language-'))?.slice(9) || ''});
+              save.onclick = () => window.webkit.messageHandlers.markdown.postMessage({saveCode:code.textContent, language});
               tools.append(save);
             }
           });
@@ -370,6 +373,7 @@ struct AIMarkdownView: View {
         var text = ""
         var sources: [AISearchSource] = []
         var quote: ((String) -> Void)?
+        var tableResize: ((String, [Double]) -> Void)?
         var openURL: ((URL) -> Void)? {
             didSet { citationPreview.openURL = openURL }
         }
@@ -470,6 +474,10 @@ struct AIMarkdownView: View {
             handle(body, web: message.webView)
         }
         func handle(_ body: [String: Any], web: WKWebView?) {
+            if let resize = body["tableResize"] as? [String: Any],
+               let key = resize["key"] as? String, let widths = resize["widths"] as? [Double] {
+                tableResize?(key, widths)
+            }
             if let selected = body["quote"] as? String,
                !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, selected.count <= 12000 {
                 quote?(selected)
@@ -505,7 +513,12 @@ struct AIMarkdownView: View {
             if let copy = body["copy"] as? String {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copy, forType: .string)
             }
-            if let rows = body["table"] as? [[String]] { _ = AITable.open(rows: rows, from: web?.window) }
+            if let rows = body["table"] as? [[String]] {
+                let key = body["tableKey"] as? String
+                let save = tableResize
+                _ = AITable.open(rows: rows, from: web?.window, widths: body["tableWidths"] as? [Double],
+                    onResize: { _, widths in if let key { save?(key, widths) } })
+            }
             if let csv = body["csv"] as? String, csv.utf8.count <= 1024 * 1024 {
                 AIGeneratedFile(name: "table.csv", content: "\u{FEFF}" + csv).saveAs(window: web?.window) { result in
                     if case .failure(let error) = result {

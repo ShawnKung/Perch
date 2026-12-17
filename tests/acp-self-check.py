@@ -111,7 +111,8 @@ def agent():
                 return
         elif method == "session/set_config_option":
             assert params["sessionId"] == current
-            if params["value"] == "rejected":
+            if params["value"] == "rejected" or (
+                    params["configId"] == "model" and pathlib.Path(".reject-model-restore").exists()):
                 send({"id": request["id"], "error": {"code": -32602, "message": "synthetic secret"}})
                 continue
             if params["configId"] == "effort":
@@ -127,6 +128,10 @@ def agent():
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if any(content.get("text", "").startswith(value) for content in params["prompt"] for value in (
+                    "later edited fixture", "edited fixture", "explicit fork options fixture")):
+                assert (config_file / current).read_text() == "smart", "prompt used default model after edit"
+                assert efforts.get(current) == "high", "prompt lost reasoning after edit"
             if "standard subagents fixture" in prompt:
                 update("agent_message_chunk", "worker", content={"type": "text", "text": "UNANNOUNCED"})
                 update("subagent_update", sessionId="worker", title="调查员", capabilities={"cancel": {}},
@@ -214,7 +219,9 @@ def agent():
                 good = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})
                 assert "Synthetic browser content" in good["result"]["content"][0]["text"]
                 address = json.loads(prompt.split("available_pages: ", 1)[1].splitlines()[0])[0]["url"]
-                opened = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
+                original = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
+                assert "已引用的页面" in original["result"]["content"][0]["text"]
+                opened = mcp("tools/call", {"name": "open_page", "arguments": {"url": address.rstrip("/") + "/linked"}})
                 page = json.loads(opened["result"]["content"][0]["text"])
                 assert page["status"] == "ready" and "Synthetic browser content" in page["text"], page
                 scrolled = mcp("tools/call", {"name": "scroll_page", "arguments": {

@@ -3,6 +3,10 @@ import Foundation
 enum ACPConnectionState: Equatable {
     case idle, connecting, ready, failed(String)
 
+    static let loginRequiredMessage = "Agent 需要登录，请登录后重试。"
+
+    var needsLogin: Bool { self == .failed(Self.loginRequiredMessage) }
+
     var status: String {
         switch self {
         case .idle: return "idle"
@@ -22,6 +26,7 @@ struct ACPConfiguration: Codable, Equatable {
     var arguments: [String] = []
     var directory = ""
     var enabled = false
+    var preset: ACPDiscovery.Preset?
 
     func validate(checkExecutable: Bool = false) throws {
         guard executable.hasPrefix("/"), directory.hasPrefix("/"),

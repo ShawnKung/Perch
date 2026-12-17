@@ -112,14 +112,15 @@ details[open]>summary::before{transform:rotate(135deg)}
 .markdown h1,.markdown h2,.markdown h3{font-size:1.3em;line-height:1.4;margin:14px 0 8px}
 .markdown p,.markdown ul,.markdown ol{margin:8px 0}.markdown ul,.markdown ol{padding-left:22px}
 .markdown a{color:var(--perch-accent)}.markdown a:not([href]){color:inherit}.markdown blockquote{padding:2px 12px;border-left:3px solid var(--perch-line)}
-.markdown code{font:calc(1em * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-mint);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.markdown pre{position:relative;overflow-x:auto;background:var(--perch-mint);padding:34px 12px 12px;border-radius:8px;margin:10px 0}
-.markdown pre code{padding:0;white-space:pre;overflow-wrap:normal}.code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px;opacity:0;pointer-events:none;transition:opacity .16s ease-in-out}
+.markdown code{font:calc(1em * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-hover);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.markdown pre{position:relative;overflow-x:auto;background:var(--perch-hover);padding:34px 12px 12px;border-radius:8px;margin:10px 0}
+.markdown pre[data-language]::before{content:attr(data-language);position:absolute;top:8px;left:12px;max-width:calc(100% - 152px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:calc(1em * 11 / 13);line-height:1.5}
+.markdown pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal}.code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px;opacity:0;pointer-events:none;transition:opacity .16s ease-in-out}
 .markdown pre.hovered .code-tools,.markdown pre:focus-within .code-tools{opacity:1;pointer-events:auto}
 .code-tools button,.table-tools button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font-size:calc(1em * 11 / 13);white-space:nowrap}
 .table-wrap{overflow-x:auto}.markdown table{border-collapse:collapse;font-size:calc(1em * 12 / 13);min-width:100%;margin:8px 0}
 .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px}
-.markdown th,.markdown td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left}.markdown th{background:var(--perch-mint)}
+.markdown th,.markdown td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left}.markdown th,.message .markdown blockquote{background:var(--perch-hover)}
 .markdown th button{font:inherit;text-align:left;width:100%;font-weight:600}.markdown th[aria-sort=ascending]::after{content:' ↑'}.markdown th[aria-sort=descending]::after{content:' ↓'}
 .source-citation{text-decoration:underline dashed;text-underline-offset:3px;padding:3px 0}
 .markdown .source-citation{font-size:calc(1em * 11 / 13);color:var(--muted)}
@@ -187,7 +188,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #mentions{border:1px solid var(--perch-line);border-radius:12px;background:white;padding:6px;margin-bottom:8px}#mention-list{max-height:184px;overflow:auto}
 #mentions button{display:flex;flex-direction:column;text-align:left;width:100%;padding:8px;border-radius:8px}
 #mentions button[aria-selected=true]{background:var(--perch-mint)}#mentions small{color:var(--muted)}
-#models{position:fixed;z-index:50;right:12px;bottom:80px;width:min(290px,calc(100vw - 24px));max-height:min(350px,calc(100vh - 100px));padding:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;display:flex;flex-direction:column;gap:4px;transform-origin:bottom right;overflow:hidden}
+#models{position:fixed;z-index:50;width:min(290px,calc(100vw - 24px));max-height:min(350px,var(--model-space,100vh));padding:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;display:flex;flex-direction:column;gap:4px;transform-origin:bottom right;overflow:hidden}
 #model-header{display:flex;align-items:center;gap:6px;min-height:30px;flex:none}
 #model-title{padding:6px 9px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #model-back{display:flex;align-items:center;gap:6px;padding:6px 9px;text-align:left;flex:1}

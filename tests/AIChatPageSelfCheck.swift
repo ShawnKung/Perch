@@ -80,6 +80,136 @@ enum AIChatPageSelfCheck {
         input.insertText(value, replacementRange: NSRange(location: NSNotFound, length: 0))
         try await waitFor(web, "document.getElementById('composer').value===value", arguments: ["value": value])
     }
+    static func resizeTable(_ web: WKWebView, world: WKContentWorld) async throws {
+        guard let window = web.window else { throw PerchError("Table resize window missing") }
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        try await AISelfCheck.wait { window.isKeyWindow && NSApp.isActive }
+        let point = try await web.callAsyncJavaScript("""
+            const table=document.querySelector('table'), handle=table.querySelectorAll('.table-resize')[1];
+            handle.scrollIntoView({block:'center',inline:'nearest'});
+            window.resizeBefore={widths:[...table.tHead.rows[0].cells].map(c=>c.getBoundingClientRect().width),
+              sort:table.tHead.rows[0].cells[1].getAttribute('aria-sort'),text:table.textContent};
+            const r=handle.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+            return {x,y,hit:document.elementFromPoint(x,y)===handle};
+            """, arguments: [:], in: nil, contentWorld: world) as! [String: Any]
+        guard point["hit"] as? Bool == true else { throw PerchError("Column resize handle cannot receive mouse events") }
+        let x = point["x"] as! Double, y = point["y"] as! Double
+        for (type, offset) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseDragged, 70.0),
+                               (.leftMouseDragged, 140.0), (.leftMouseUp, 140.0)] {
+            let location = web.convert(NSPoint(x: x + offset, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        let valid = try await web.callAsyncJavaScript("""
+            const table=document.querySelector('table'), cells=[...table.tHead.rows[0].cells];
+            const widths=cells.map(c=>c.getBoundingClientRect().width);
+            return Math.abs(widths[1]-resizeBefore.widths[1]-140)<2 &&
+              Math.abs(widths[0]-resizeBefore.widths[0])<2 &&
+              Math.abs(table.tBodies[0].rows[0].cells[1].getBoundingClientRect().width-widths[1])<1 &&
+              cells[1].getAttribute('aria-sort')===resizeBefore.sort && table.textContent===resizeBefore.text &&
+              !document.querySelector('.table-resizing,.table-resize.dragging');
+            """, arguments: [:], in: nil, contentWorld: world) as? Bool
+        guard valid == true else { throw PerchError("Native column drag changed another column, sorting, content or drag cleanup") }
+        let keyboard = try await web.callAsyncJavaScript("""
+            const table=document.querySelector('table'), handle=table.querySelectorAll('.table-resize')[1];
+            for(let i=0;i<150;i++)handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+            const minimum=table.tHead.rows[0].cells[1].getBoundingClientRect().width;
+            const row=table.tBodies[0].rows[0], narrowHeight=row.getBoundingClientRect().height;
+            for(let i=0;i<150;i++)handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+            handle.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowRight',bubbles:true}));
+            const wrap=table.closest('.table-wrap');
+            return Math.abs(minimum-64)<2 && wrap.scrollWidth>wrap.clientWidth &&
+              table.tHead.rows[0].cells[1].getAttribute('aria-sort')===resizeBefore.sort &&
+              (row.cells[1].textContent.length<20 || row.getBoundingClientRect().height<narrowHeight);
+            """, arguments: [:], in: nil, contentWorld: world) as? Bool
+        guard keyboard == true else { throw PerchError("Table minimum width, keyboard adjustment or horizontal overflow failed") }
+        print("PASS: native table column drag, independent widths, sort/content preservation, minimum width and horizontal scrolling")
+    }
+    static func tablePersistence(_ original: AISession) async throws {
+        let storageOnly = CommandLine.arguments.contains("--table-storage-only")
+        func adjust(_ web: WKWebView) async throws {
+            if !storageOnly { try await resizeTable(web, world: .page); return }
+            _ = try await web.callAsyncJavaScript("""
+                const handle=document.querySelectorAll('.table-resize')[1];
+                for(let i=0;i<150;i++)handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+                for(let i=0;i<150;i++)handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+                handle.dispatchEvent(new KeyboardEvent('keyup',{key:'ArrowRight',bubbles:true}));
+                """, arguments: [:], in: nil, contentWorld: .page)
+        }
+        let suite = "dev.perch.table-storage.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("conversations.json"), owner = AIController.homeID
+        let other = AISession(messages: [AIMessage(role: "assistant", text: "另一个对话")])
+        var legacy = original
+        for index in legacy.messages.indices { legacy.messages[index].tableWidths = nil }
+        let assistant = legacy.messages.firstIndex(where: { $0.role == "assistant" })!
+        legacy.messages[assistant].text += "\n\n| 名称 | 数值 |\n| --- | --- |\n| Gamma | 3 |"
+        try JSONEncoder().encode(AIConversationArchive(conversations: [legacy.id: legacy, other.id: other],
+            tabs: [owner: legacy.id])).write(to: file)
+        let ai = AIController(defaults: defaults, conversationDirectory: directory), store = Store(defaults: defaults)
+        precondition(ai.save(AIConfiguration(provider: .custom, baseURL: "http://127.0.0.1:9/v1", model: "fixture"), key: "synthetic-key"))
+        let target = legacy.messages.first(where: { $0.role == "assistant" })!
+        let key = #"[0,["名称","数值"]]"#, secondKey = #"[1,["名称","数值"]]"#
+        guard ai.sessions[owner]?.messages.first(where: { $0.id == target.id })?.tableWidths == nil else {
+            throw PerchError("Old conversation archive did not load")
+        }
+        ai.rememberTableWidths(conversationID: legacy.id, messageID: target.id, key: key, widths: [180,240])
+        ai.rememberTableWidths(conversationID: legacy.id, messageID: target.id, key: secondKey, widths: [220,320])
+        ai.rememberTableWidths(conversationID: legacy.id, messageID: target.id, key: key, widths: [64, .infinity])
+        let panel = Panel(contentRect: NSRect(x: 140, y: 100, width: 950, height: 760),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.level = .floating
+        let host = NSHostingView(rootView: AIChatSidebar(store: store, ai: ai, fullPage: true, owner: owner, close: {}).defaultAppStorage(defaults))
+        panel.contentView = host; panel.makeKeyAndOrderFront(nil)
+        defer {
+            panel.orderOut(nil); panel.contentView = nil
+            defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory)
+        }
+        let web = try await ready(panel), fixture = HomePageFixture(store: store, panel: panel)
+        try await waitFor(web, "document.querySelector('col')?.style.width==='180px'")
+        try await check(web, "document.querySelectorAll('col')[1].style.width==='240px'", "存档列宽没有恢复")
+        try await check(web, """
+            document.querySelectorAll('table').length===2 &&
+            document.querySelectorAll('table')[1].querySelector('col').style.width==='220px' &&
+            document.querySelectorAll('table')[1].querySelectorAll('col')[1].style.width==='320px'
+            """, "相同表头的多个表格串用了列宽")
+        if storageOnly {
+            _ = try await web.callAsyncJavaScript("document.querySelector('.markdown .table-tools button:last-child').click()",
+                arguments: [:], in: nil, contentWorld: .defaultClient)
+        } else { try await fixture.click(".markdown .table-tools button:last-child", web: web) }
+        try await AISelfCheck.wait { NSApp.windows.contains(where: { ($0.delegate as? AITable)?.loaded == true }) }
+        let viewer = NSApp.windows.compactMap { $0.delegate as? AITable }.first(where: { $0.loaded })!
+        defer { viewer.window.close() }
+        guard try await viewer.web.evaluateJavaScript("document.querySelectorAll('col')[1].style.width==='240px'") as? Bool == true else {
+            throw PerchError("Expanded viewer did not inherit saved widths")
+        }
+        let otherOwner = ai.resumeConversation(other.id, tab: owner)
+        host.rootView = AIChatSidebar(store: store, ai: ai, fullPage: true, owner: otherOwner, close: {}).defaultAppStorage(defaults)
+        try await waitFor(web, "document.querySelector('.markdown')?.textContent.includes('另一个对话')")
+        try await adjust(viewer.web)
+        try await AISelfCheck.wait {
+            ai.conversations[legacy.id]?.messages.first(where: { $0.id == target.id })?.tableWidths?[key]?[1] == 1564
+        }
+        let restored = AIController(defaults: defaults, conversationDirectory: directory)
+        guard let saved = restored.conversations[legacy.id]?.messages.first(where: { $0.id == target.id })?.tableWidths,
+              saved[key] == [180,1564], saved[secondKey] == [220,320],
+              restored.conversations[other.id]?.messages.first?.tableWidths == nil,
+              restored.conversations[legacy.id]?.updated == legacy.updated else {
+            throw PerchError("Disk restart lost widths, mixed tables/conversations or reordered history")
+        }
+        host.rootView = AIChatSidebar(store: store, ai: ai, fullPage: true, owner: owner, close: {}).defaultAppStorage(defaults)
+        try await waitFor(web, "document.querySelectorAll('col')[1]?.style.width==='1564px'")
+        ai.archiveConversations([legacy.id]); ai.deleteConversations([legacy.id])
+        try await adjust(viewer.web)
+        let deleted = AIController(defaults: defaults, conversationDirectory: directory)
+        guard deleted.conversations[legacy.id] == nil, deleted.conversations[other.id] != nil else {
+            throw PerchError("Expanded resize resurrected a deleted conversation")
+        }
+        print("PASS: legacy archive, disk restart, independent tables, switch-away expanded persistence, switch-back restore and deletion")
+    }
     static func exportMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
         let tracking = MenuTracking()
         NSApp.activate(ignoringOtherApps: true)
@@ -306,6 +436,12 @@ enum AIChatPageSelfCheck {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {
             throw PerchError("HTML Chat self-check requires a loopback fixture")
         }
+        if CommandLine.arguments.contains("--table-storage-only") {
+            try await tablePersistence(AISession(messages: [
+                AIMessage(role: "assistant", text: "| 名称 | 数值 |\n| --- | --- |\n| Beta | 2 |\n| Alpha | 1 |")
+            ]))
+            return
+        }
         let suite = "dev.perch.chat-html.selftest.\(UUID())", defaults = UserDefaults(suiteName: suite)!
         let store = Store(defaults: defaults), owner = AIController.homeID
         let panel = Panel(contentRect: NSRect(x: 120, y: 100, width: 1000, height: 760),
@@ -361,6 +497,40 @@ enum AIChatPageSelfCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await ready(panel)
+        if CommandLine.arguments.contains("--table-resize-only") {
+            try await waitFor(web, "document.querySelectorAll('.table-resize').length===2")
+            try await click("名称", within: ".markdown table", fixture: fixture, web: web)
+            try await check(web, "document.querySelector('tbody tr td').textContent==='Alpha'", "拖动前表格排序失效")
+            try await resizeTable(web, world: .defaultClient)
+            let widths = try await web.callAsyncJavaScript("""
+                return [...document.querySelectorAll('col')].map(col=>col.style.width);
+                """, arguments: [:], in: nil, contentWorld: .defaultClient) as! [String]
+            _ = try await web.callAsyncJavaScript("""
+                const update=window.perchUpdate;
+                window.perchUpdate=value=>{window.tableFixtureState=value;update(value);};
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            web.controller?.update()
+            try await waitFor(web, "!!window.tableFixtureState")
+            _ = try await web.callAsyncJavaScript("""
+                const value=JSON.parse(JSON.stringify(window.tableFixtureState));
+                value.messages.find(message=>message.role==='assistant').text+='\\n\\n流式正文更新';
+                window.perchUpdate(value);
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            try await waitFor(web, "document.querySelector('.markdown').textContent.includes('流式正文更新')")
+            try await check(web, """
+                JSON.stringify([...document.querySelectorAll('col')].map(col=>col.style.width))===JSON.stringify(widths)
+                """, "聊天正文更新丢失列宽", arguments: ["widths": widths])
+            try await click("复制表格", within: ".markdown", fixture: fixture, web: web)
+            guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else {
+                throw PerchError("Column resizing changed table copy data")
+            }
+            print("PASS: actual Chat message rerender retains column widths and table copy data")
+            try await AISelfCheck.wait {
+                store.ai.sessions[owner]?.messages.first(where: { $0.role == "assistant" })?.tableWidths?.isEmpty == false
+            }
+            try await tablePersistence(store.ai.sessions[owner]!)
+            return
+        }
         try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
@@ -1204,6 +1374,7 @@ enum AIChatPageSelfCheck {
         try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格排序失效")
         try await click("复制表格", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
         guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else { throw PerchError("Table copy missed bridge") }
+        try await resizeTable(sourceWeb, world: .defaultClient)
         try await click("复制代码", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
         guard NSPasteboard.general.string(forType: .string)?.contains("print(\"fixture\")") == true else { throw PerchError("Code copy missed bridge") }
 

@@ -78,11 +78,12 @@ summary{cursor:pointer;font-weight:550}
 .model-catalog .entry-field{justify-content:flex-start;flex-direction:row-reverse}
 main[data-route=bookmarks]{display:flex;flex-direction:column;padding-bottom:12px}
 main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
-.ai-overview h2{font-size:19px;margin:0 0 12px}
-.ai-overview section+section{margin-top:30px}
+.ai-overview>section:has(.ai-providers)>h2{font-size:19px;margin:0 0 12px}
+.ai-overview>section:has(.ai-providers)+section:has(.ai-providers){margin-top:30px}
 .ai-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-radius:12px;background:var(--settings-panel)}
 .ai-meta{min-width:0;overflow-wrap:anywhere}
 .ai-providers{display:grid;gap:12px}
+.ai-agent-setup{margin-top:12px}
 .ai-add-agent{margin-top:12px}
 .ai-current{width:16px;height:16px;margin-right:9px;flex:none;fill:none;stroke:var(--perch-accent,#345a97);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .ai-current circle{fill:var(--perch-accent,#345a97);stroke:none}
@@ -90,6 +91,7 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-add{position:relative;margin-top:12px;border-radius:8px;background:white;text-align:center}
 .ai-add .controls{position:absolute;top:100%;left:50%;transform:translateX(-50%);z-index:2;display:grid;min-width:170px;gap:2px;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:white;box-shadow:0 3px 12px #0002}
 .ai-add .action{border:0;text-align:left;color:inherit;padding:4px 9px}
+.ai-add .action.is-added:disabled{color:#86868d;opacity:1;cursor:default}
 .ai-add:hover,.settings-menu>button:hover{background:var(--perch-hover)}
 .ai-add-trigger{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:38px;padding:10px;border:0;border-radius:8px;background:var(--settings-control);color:var(--perch-accent);font-weight:550;text-align:center;cursor:pointer}
 .ai-add-trigger:hover{background:var(--perch-hover)}

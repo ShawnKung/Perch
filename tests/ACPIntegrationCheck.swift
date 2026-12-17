@@ -136,6 +136,49 @@ enum ACPIntegrationCheck {
         precondition(oldTool.locations == nil)
         print("PASS: local path/URI/Unicode/space/fragment resolution, unique ACP location, ambiguous/missing/remote/scheme rejection and legacy tool decode")
     }
+    static func discovery(directory: URL) throws {
+        let home = directory.appendingPathComponent("Agent Home")
+        let bin = home.appendingPathComponent(".local/bin")
+        let extra = home.appendingPathComponent("shell bin")
+        let files = FileManager.default
+        for path in [bin, extra] { try files.createDirectory(at: path, withIntermediateDirectories: true) }
+        try files.createDirectory(at: bin.appendingPathComponent("traex"), withIntermediateDirectories: false)
+        func executable(_ name: String, in folder: URL) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url
+        }
+        let traex = try executable("traex", in: extra)
+        let codex = try executable("codex-acp", in: bin)
+        let claude = try executable("claude-agent-acp", in: bin)
+        let node = try executable("node", in: bin)
+        let dsh = try executable("dsh.mjs", in: bin)
+        try files.createSymbolicLink(at: bin.appendingPathComponent("dsh"), withDestinationURL: dsh)
+        let environment = ["PATH": "\(bin.path)::relative:\(bin.path)"]
+        let paths = ACPDiscovery.searchDirectories(environment: environment, home: home, extra: [extra.path, bin.path])
+        precondition(Array(paths.prefix(2)) == [bin.path, extra.path] && Set(paths).count == paths.count)
+        precondition(ACPDiscovery.find(["traex"], in: [bin.path]) == nil)
+        let workspace = home.appendingPathComponent("Workspace")
+        let expected: [ACPDiscovery.Preset: (URL, [String])] = [
+            .traex: (traex, ["acp", "serve"]), .codex: (codex, []), .claude: (claude, []),
+            .dsh: (node, [dsh.resolvingSymlinksInPath().path, "--profile", "acp"])
+        ]
+        for preset in ACPDiscovery.Preset.allCases {
+            let candidate = ACPDiscovery.scan(preset, environment: environment, home: home, extra: [extra.path])
+            let config = try ACPDiscovery.configuration(candidate, adapter: candidate.adapter, workspace: workspace)
+            let (program, arguments) = expected[candidate.preset]!
+            precondition(config.executable == program.path && config.arguments == arguments &&
+                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config))
+            let restored = try JSONDecoder().decode(ACPConfiguration.self, from: JSONEncoder().encode(config))
+            precondition(restored == config)
+        }
+        let legacy = try JSONDecoder().decode(ACPConfiguration.self,
+            from: Data(#"{"executable":"/some/bin/traex","arguments":["--acp"],"directory":"/tmp","enabled":true}"#.utf8))
+        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy))
+        print("PASS: discovers executable files and symlinks, generates four ACP launches, preserves legacy configurations")
+    }
+
     static func run(python: String, script: String, pageURL: String) async throws {
         setbuf(stdout, nil)
         guard python.hasPrefix("/"), script.hasPrefix("/"), URL(string: pageURL)?.host == "127.0.0.1" else {
@@ -146,6 +189,7 @@ enum ACPIntegrationCheck {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-acp-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        try discovery(directory: directory)
         try localFileResolution(directory: directory)
         try await directoryLifecycle(python: python, script: script, base: directory)
         try await standardChildren(python: python, script: script, root: directory)
@@ -218,6 +262,7 @@ enum ACPIntegrationCheck {
         let fork = try await send(restored, "fork followup", owner: forkOwner)
         precondition(fork.messages.last?.text == "Agent turn 1 verified · copied context")
         precondition(fork.agentBinding != continued.agentBinding)
+        precondition(fork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         let editIDs = Set(restored.conversations.keys)
         let editTitle = fork.title
         let laterMessage = fork.messages[2]
@@ -226,7 +271,15 @@ enum ACPIntegrationCheck {
         precondition(restored.sessions[forkOwner]?.agentBinding == fork.agentBinding)
         restored.cancelEditing(forkOwner)
         precondition(restored.editMessage(laterMessage.id, tab: forkOwner) != nil)
+        restored.configureAgent(tab: forkOwner, option: "model", value: "smart")
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
+        restored.configureAgent(tab: forkOwner, option: "effort", value: "high")
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
         let laterEdit = try await send(restored, "later edited fixture", owner: forkOwner)
+        precondition(laterEdit.error == nil, laterEdit.error ?? "")
+        precondition(laterEdit.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
+        precondition(laterEdit.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
+        precondition(laterEdit.messages.last?.providerName == "Fixture Agent · Fixture provider · Smart")
         precondition(laterEdit.id == forkID && laterEdit.title == editTitle)
         precondition(laterEdit.messages.count == 4 && laterEdit.messages.last?.text == "Agent turn 1 verified · copied context")
         precondition(laterEdit.messages.prefix(2).map(\.id) == fork.messages.prefix(2).map(\.id))
@@ -234,17 +287,45 @@ enum ACPIntegrationCheck {
         let editMessage = fork.messages.first(where: { $0.role == "user" })!
         precondition(restored.editMessage(editMessage.id, tab: forkOwner) != nil)
         let edited = try await send(restored, "edited fixture", owner: forkOwner)
+        precondition(edited.error == nil, edited.error ?? "")
+        precondition(edited.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
+        precondition(edited.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
         precondition(edited.messages.count == 2 && edited.messages.last?.text == "Agent turn 1 verified")
         precondition(edited.agentBinding != fork.agentBinding)
         precondition(edited.id == forkID && edited.title == editTitle && edited.agentBinding != laterEdit.agentBinding)
         precondition(Set(restored.conversations.keys) == editIDs)
+        precondition(restored.editMessage(edited.messages[0].id, tab: forkOwner, fork: true) != nil)
+        let explicitFork = try await send(restored, "explicit fork options fixture", owner: forkOwner)
+        precondition(explicitFork.error == nil && explicitFork.id != forkID)
+        precondition(explicitFork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
+        precondition(explicitFork.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
+        precondition(restored.conversations[forkID]?.messages.first?.text == "edited fixture")
+        precondition(restored.editMessage(explicitFork.messages[0].id, tab: forkOwner) != nil)
+        let rejectionMarker = directory.appendingPathComponent(".reject-model-restore")
+        try Data().write(to: rejectionMarker)
+        let rejectedEdit = try await send(restored, "rejected restore fixture", owner: forkOwner)
+        precondition(rejectedEdit.error != nil && rejectedEdit.messages.last?.text == "")
+        precondition(rejectedEdit.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
+        let rejectedSession = rejectedEdit.agentBinding!.sessionID
+        let rejectedTurns = try String(contentsOf: directory.appendingPathComponent("agent-sessions/\(rejectedSession)"))
+        precondition(rejectedTurns == "0")
+        try FileManager.default.removeItem(at: rejectionMarker)
+        restored.configureAgent(tab: forkOwner, option: "model", value: "smart")
+        try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
+        precondition(restored.sessions[forkOwner]?.error == nil)
+        precondition(restored.agentOptions(for: forkOwner).first(where: { $0.id == "model" })?.currentValue == "smart")
+        let corrected = try await send(restored, "corrected restore fixture", owner: forkOwner)
+        precondition(corrected.error == nil && corrected.messages.last?.providerName == "Fixture Agent · Fixture provider · Smart")
+        let savedIDs = Set(restored.conversations.keys)
         let editedReload = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { editedReload.shutdown() }
-        precondition(Set(editedReload.conversations.keys) == editIDs)
+        precondition(Set(editedReload.conversations.keys) == savedIDs)
         precondition(editedReload.conversations[forkID]?.messages.first?.text == "edited fixture")
         precondition(editedReload.conversations[forkID]?.title == editTitle)
         precondition(restored.conversations[continued.id]?.messages.map(\.id) == continued.messages.map(\.id))
         print("PASS: repeated ACP return edits preserve conversation ID/title/count and prefix IDs, rebuild Agent context, reject empty send and persist without copies; explicit Fork remains independent")
+        print("PASS: later/first-message edits and explicit Fork restore selected model and reasoning before prompting")
+        print("PASS: rejected restoration sends no prompt, retains requested selection and permits explicit correction")
         print("PASS: ACP framing, isolated sessions, reasoning/tools/plan, load replay suppression, persistence, fork and edit")
 
         let discoverySuite = "dev.perch.acp.discovery.\(UUID())"
@@ -454,6 +535,12 @@ enum ACPIntegrationCheck {
         try await fixture.click("#model-button", web: web)
         try await AIChatPageSelfCheck.waitFor(web,
             "document.getElementById('models').getAnimations().every(animation=>animation.playState!=='running')")
+        try await AIChatPageSelfCheck.check(web, """
+            (()=>{const button=document.getElementById('model-button').getBoundingClientRect();
+              const popup=document.getElementById('models').getBoundingClientRect();
+              return popup.width>0 && Math.abs(button.top-popup.bottom-6)<1 &&
+                Math.abs(popup.right-Math.min(innerWidth-12,Math.max(button.right,popup.width+12)))<1;})()
+            """, "模型菜单没有贴住输入栏的模型按钮")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const toggle=document.getElementById('model-agent-switch'), header=document.getElementById('model-header');
               const t=toggle.getBoundingClientRect(), h=header.getBoundingClientRect();
@@ -786,11 +873,16 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { settingsWeb.window === panel && !settingsWeb.isLoading }
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.ai-overview')")
         try await AIChatPageSelfCheck.check(settingsWeb, """
-            (()=>{const add=document.querySelector('.ai-add-agent'), cards=add.previousElementSibling;
+            (()=>{const section=document.querySelector('[data-section=agents]'),
+              add=section.querySelector('.ai-add'), cards=section.querySelector('.ai-providers');
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
-        try await AIChatPageSelfCheck.click("＋ 添加 ACP Agent", within: ".ai-overview", fixture: fixture, web: settingsWeb)
+        _ = try await settingsWeb.callAsyncJavaScript("""
+            const menu=document.querySelector('[data-section=agents] .ai-add');
+            menu.querySelector('.ai-add-trigger').click();
+            [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='自定义').click();
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""

@@ -75,13 +75,14 @@ final class AIController: ObservableObject {
     }
     private var preparedAgents: [UUID: PreparedAgent] = [:]
     private var activeAgentOwners: Set<UUID> = []
-    @Published private var agentStateRevision = 0
+    @Published private(set) var agentStateRevision = 0
     private var agentConfigurationTasks: [UUID: Task<Void, Never>] = [:]
     private var modelCapabilityTasks: [UUID: Task<Void, Never>] = [:]
     private var discoveredCapabilityEndpoints: [UUID: String] = [:]
     @Published private(set) var configuringAgents: Set<UUID> = []
     @Published private(set) var permissions: [UUID: AIAgentPermission] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var browserAccess: [UUID: AIBrowserAccess] = [:]
     private var subagentRequests: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var activeSearchRequests: [UUID: (request: UUID, provider: UUID)] = [:]
     private var pendingSave: Task<Void, Never>?
@@ -922,6 +923,16 @@ final class AIController: ObservableObject {
             catch { return nil }
         }
     }
+    func agentSetupState(_ providerID: UUID) -> ACPConnectionState {
+        preparedAgents[providerID]?.runtime.connectionState ?? .idle
+    }
+    func retryAgentSetup(_ providerID: UUID) {
+        guard let provider = providers.first(where: { $0.id == providerID && $0.agent?.enabled == true }),
+              agentSetupState(providerID) != .connecting else { return }
+        let previous = preparedAgents.removeValue(forKey: providerID)
+        previous?.task?.cancel(); previous?.runtime.close()
+        prepareAgent(provider)
+    }
     func agentState(for owner: UUID) -> ACPConnectionState {
         if isConfiguringAgent(for: owner) { return .connecting }
         if let id = sessions[owner]?.id, let runtime = agents[id] { return runtime.connectionState }
@@ -946,7 +957,9 @@ final class AIController: ObservableObject {
         return preparedAgents[provider.id]?.runtime.options ?? []
     }
     private func connectedAgent(_ provider: AIConfiguration, sessionID: UUID,
-                                binding: ACPSessionBinding?) async throws -> ACPRuntime {
+                                binding: ACPSessionBinding?, restoreSavedOptions: Bool = true) async throws -> ACPRuntime {
+        let savedOptions = sessions.values.first(where: { $0.id == sessionID })?.agentOptions ?? []
+        let restoreOptions = restoreSavedOptions && (binding == nil || binding?.copiedHistoryPending == true)
         if agents[sessionID] == nil, binding == nil,
            let prepared = preparedAgents[provider.id], prepared.runtime.configuration == provider.agent {
             let connected = await prepared.task?.value
@@ -964,7 +977,25 @@ final class AIController: ObservableObject {
                 prepareAgent(provider)
             }
         }
-        return agentRuntime(provider, sessionID: sessionID)
+        let runtime = agentRuntime(provider, sessionID: sessionID)
+        if restoreOptions && !savedOptions.isEmpty {
+            do {
+                let connected = try await runtime.connect(providerID: provider.id, binding: binding)
+                for owner in Array(sessions.keys) where sessions[owner]?.id == sessionID {
+                    sessions[owner]?.agentBinding = connected
+                }
+                try await runtime.restoreOptions(savedOptions)
+            } catch {
+                // Keep the requested choices available for correction or retry.
+                if !Task.isCancelled, agents[sessionID] === runtime {
+                    for owner in Array(sessions.keys) where sessions[owner]?.id == sessionID {
+                        sessions[owner]?.agentOptions = savedOptions
+                    }
+                }
+                throw error
+            }
+        }
+        return runtime
     }
     func configureAgent(tab: UUID, option: String? = nil, value: String? = nil) {
         let provider = provider(for: tab)
@@ -996,7 +1027,8 @@ final class AIController: ObservableObject {
                 self.configuringAgents.remove(tab)
             }
             do {
-                let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding)
+                let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding,
+                    restoreSavedOptions: option == nil)
                 let connected = try await runtime.connect(providerID: provider.id, binding: self.sessions[tab]?.agentBinding)
                 try Task.checkCancellation()
                 guard self.sessions[tab]?.id == sessionID else { return }
@@ -1083,7 +1115,7 @@ final class AIController: ObservableObject {
         }
         if let id = sessions[tab]?.id { agents[id]?.cancel() }
         permissions.removeValue(forKey: tab)
-        tasks.removeValue(forKey: tab)?.cancel()
+        cancelRequest(tab)
         if sessions[tab]?.requestID != nil, let index = sessions[tab]?.messages.indices.last {
             sessions[tab]?.messages[index].timestamp = Date()
         }
@@ -1091,6 +1123,10 @@ final class AIController: ObservableObject {
         sessions[tab]?.requestID = nil
         if !(queuedMessages[tab] ?? []).isEmpty { pausedQueues.insert(tab) }
         saveConversations()
+    }
+    private func cancelRequest(_ tab: UUID) {
+        browserAccess.removeValue(forKey: tab)?.invalidate()
+        tasks.removeValue(forKey: tab)?.cancel()
     }
     func shutdown() {
         for prepared in preparedAgents.values { prepared.task?.cancel(); prepared.runtime.close() }
@@ -1209,7 +1245,7 @@ final class AIController: ObservableObject {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
-            tasks.removeValue(forKey: owner)?.cancel()
+            cancelRequest(owner)
             sessions.removeValue(forKey: owner); pendingEdits.removeValue(forKey: owner)
             drafts.removeValue(forKey: owner); draftFiles.removeValue(forKey: owner)
             draftQuotes.removeValue(forKey: owner)
@@ -1225,6 +1261,30 @@ final class AIController: ObservableObject {
             update(&sessions[owner]!)
         }
         saveConversations()
+    }
+    func rememberTableWidths(conversationID: UUID, messageID: UUID, key: String, widths: [Double]) {
+        guard !key.isEmpty, key.utf8.count <= 16384, !widths.isEmpty, widths.count <= 100,
+              widths.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 100000 }),
+              conversations[conversationID] != nil || sessions.values.contains(where: { $0.id == conversationID }) else { return }
+        func updateMessages(_ messages: inout [AIMessage]) {
+            for index in messages.indices {
+                if messages[index].id == messageID {
+                    if messages[index].tableWidths == nil { messages[index].tableWidths = [:] }
+                    messages[index].tableWidths?[key] = widths
+                }
+                if let tasks = messages[index].researchTasks {
+                    for task in tasks.indices where messages[index].researchTasks?[task].thread != nil {
+                        updateMessages(&messages[index].researchTasks![task].thread!.messages)
+                    }
+                }
+            }
+        }
+        updateConversations([conversationID]) { session in
+            updateMessages(&session.messages)
+            if let children = session.acpChildren {
+                for child in children.indices { updateMessages(&session.acpChildren![child].messages) }
+            }
+        }
     }
     func renameConversation(_ id: UUID, title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1245,7 +1305,7 @@ final class AIController: ObservableObject {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
             queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
-            tasks.removeValue(forKey: owner)?.cancel()
+            cancelRequest(owner)
             sessions[owner]?.finishActivity(searchStatus: "搜索已停止")
             sessions[owner]?.requestID = nil; sessions[owner]?.isArchived = true; sessions[owner]?.isPinned = false
             cancelEditing(owner)
@@ -1544,7 +1604,7 @@ final class AIController: ObservableObject {
         if let edit = pendingEdits[tab] {
             guard let index = sessions[tab]?.messages.firstIndex(where: { $0.id == edit.messageID }) else { return false }
             stopSubagents(tab)
-            tasks.removeValue(forKey: tab)?.cancel()
+            cancelRequest(tab)
             if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
             permissions.removeValue(forKey: tab)
             queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab)
@@ -1652,6 +1712,11 @@ final class AIController: ObservableObject {
                     pages: AIBrowserAccess(references: toolReferences, referenceIDs: referenceIDs, available: available, store: self.browserStore,
                         snapshots: snapshots, referencedURLs: registry.compactMap(\.url), documentTokens: tokens),
                     assistant: self.sessions[tab]!.messages.last!)
+                self.browserAccess[tab] = input.pages
+                defer {
+                    input.pages.invalidate()
+                    if self.browserAccess[tab] === input.pages { self.browserAccess[tab] = nil }
+                }
                 if shouldSummarize {
                     let title: String?
                     if configuration.agent == nil {
@@ -1693,7 +1758,6 @@ final class AIController: ObservableObject {
                     }
                     self.scheduleConversationSave()
                 }
-                defer { input.pages.invalidate() }
                 if configuration.agent != nil {
                     let runtime = try await self.connectedAgent(configuration, sessionID: sessionID,
                         binding: self.sessions[tab]?.agentBinding)

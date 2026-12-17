@@ -37,8 +37,9 @@
 - Chat 的运行 owner 独立于视图：切换历史、切换或关闭展示标签、新建对话不会取消旧会话；侧栏以可选 `aiOwner` 记录绑定，旧标签默认使用自身 ID。同一会话再次打开复用运行 owner，不从历史快照覆盖正文或重复启动请求。
 - 新建对话共用 `AIController.newChatOwner`：当前输入包含文字、附件或引用时，带入新对话；当前已经是空白会话时保留其 owner。文字、网页/已关闭网页引用及选区引用一起复制，旧会话的历史、草稿和请求保留；不同的既存未发送草稿继续可恢复，不覆盖。没有当前草稿时沿用既有空白草稿复用规则，发送仍需用户确认。数据自检覆盖重启与既存草稿，`--verify-web-selection-ai` 覆盖侧栏新对话按钮的实际点击及原生输入框内容。
 - 侧栏历史按网页 URL（忽略查询参数和片段）筛选，路径变化后旧网页对话仍保存在全局历史。菜单的「全部历史对话」打开完整 Chat 和历史列表，沿用当前会话 owner 保留输入；空白草稿不进入历史。数据自检覆盖新建会话与重启后的旧记录及网页筛选边界。
-- 导航入口复用 Browser.goBack/goForward，未提交导航及连续历史操作由 pendingHistoryItem 管理；旧导航失败不得覆盖新状态。
+- 导航入口复用 Browser.goBack/goForward，未提交导航及连续历史操作由 pendingHistoryItem 管理；共享导航状态同步在当前历史项及 URL 已到达目标时清理 pendingHistoryItem，覆盖页内导航，旧导航失败不得覆盖新状态。
 - WebKit 的 `didFinish` 可能先于 `title` 更新，下载后继续导航也会出现此行为。Browser 观察原生 `title` 属性，在已完成的当前文档上同步标签与既有历史项标题，不新增历史、不用延时或页面脚本补偿。
+- 标签地址独立于浏览历史记录保存。Browser 在共享导航状态同步中校验原生 URL、当前历史项与显示地址一致后通知 Store，覆盖 `pushState`、`replaceState`、锚点与页内前进后退；URL 通知可先于历史项更新，因此后续原生导航状态通知也参与同步。不保存临时导航地址或启动时的过渡首页。`make test-navigation` 检查保存值与重启恢复，关闭历史记录不影响标签恢复。
 - 主框架交接给 `WKDownload` 后即结束该导航的生命周期，保留已提交页面；GitHub 发布资源等跨域下载会在交接后返回 `WebKitErrorDomain` 102，旧导航的迟到失败不能覆盖原页面。不全局屏蔽错误码；子框架下载不结束主页面导航。下载回归覆盖跨域跳转后主页、网页和内部记录页的地址、历史及无错误状态。
 - Option 链接预览与书签预览共用临时 Browser，并接入 Store 的下载管理器。预览内的附件进入同一下载记录，保留预览页面且不新增标签或浏览历史；下载任务由 Store 持有，不依赖预览窗口。
 - 下载管理器每秒批量发布一次传输字节，创建、完成和失败仍即时更新。近期列表和完整记录页以整数显示体积，下载中保留正常标题颜色，进度条位于任务下方。总大小未知时显示循环滑块；减少动态效果时改用静态滑块。新下载让工具栏入口高亮两次，每次 0.45 秒并逐渐淡出。
@@ -71,6 +72,7 @@
 - 中键关闭不等待行擦除结束：命中保留的关闭行时顺延到下一个仍打开的标签，遇到分组标题停止；按下期间只发生补位且指针未移动时保留原目标，重排、拖动、滚动及分组动画仍取消点击。目标有效性直接读取 Store，避免 SwiftUI 尚未重绘时重复关闭同一标签。
 - 标签重命名将可选自定义名称与自动标题分开保存。导航和标题通知继续更新自动标题，清空自定义名称即可恢复；标签列表、分组视图、复制标签与从标签加入书签使用用户看到的名称。
 - 窗口只由主动操作收起，失焦不隐藏。保留多屏位置、可用区域、快速反向动画及系统减少动态效果。
+- 跨屏时位置和宽高均按屏幕 `visibleFrame` 的比例映射；布局同时保存 `windowFrame` 与源屏 `windowScreenBounds`，兼容旧布局与备份。原生跨屏通知使用保留的源屏几何，避免提前覆盖和重复缩放；跟随鼠标时先换算尺寸，再定位。
 - 设置可开启「主窗口跟随鼠标显示」，默认关闭；所有唤出入口在鼠标所在屏幕定位并收敛到可用区域，全屏期间不重定位。
 - AppKit 为较高 sheet 抬升父窗口后，会在关闭时动画恢复旧坐标；`Panel.setPlacement` 标记 sheet 期间的显式定位，仅在该 sheet 的 `endSheet` 调用期间由公开的 [`constrainFrameRect(_:to:)`](https://developer.apple.com/documentation/appkit/nswindow/constrainframerect(_:to:)) 约束父窗口保持最新 frame，防止动画先回旧屏。没有显式定位的 sheet 保留系统恢复行为；不在动画结束后移动补偿。回归通过实际「完成」点击观察整个关闭过程的窗口移动通知。
 - WebKit 的导航与新窗口委托统一携带后台打开标志，⌘点击/中键保持当前标签；`WKNavigationAction.buttonNumber` 实际是位掩码，中键为 `1 << 2`（参见 [WebEventFactory](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/Shared/mac/WebEventFactory.mm)），不同于 `NSEvent.buttonNumber == 2`。Option 预览的「在 Perch 中打开」由预览控制器回调创建标签并关闭预览。
@@ -124,7 +126,7 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - ACP 工具的 `locations` 与 diff 文件路径保存为可选的 `AIAgentFileLocation`，状态更新省略位置时保留原值；旧工具存档仍可解码。聊天文件链接以普通 Markdown 解析，但渲染时将本地目标改为内部锚点，继续经过 DOMPurify，不放开任意 URI 协议。`AIChatPageController` 校验主框架、会话和助手消息中的目标，再由 `AILocalFileLink` 解析本机绝对路径、文件 URI 或会话 binding 保存的工作目录；唯一匹配的 ACP 文件位置优先解析裸文件名，不扫描磁盘。左键通过 NSWorkspace 打开，右键使用原生菜单打开或在 Finder 中显示；执行菜单动作前重新校验文件存在和可读。远程文件 URI、其他协议、歧义路径和失效文件显示错误，不改变会话或草稿。文件 URI 的行号片段不传给系统默认应用；不实现远程下载、路径映射或任意编辑器行号协议。
 - Agent 模型选择使用标准 [Session Config Options](https://agentclientprotocol.com/protocol/session-config-options)：读取 new/resume/load 的 configOptions，接受 config_option_update，在会话空闲时通过 session/set_config_option 设置有序 select 选项（含提供方分组）。启动和启用配置后，控制器在后台为每个 Agent 准备一个会话并读取选项，不创建聊天历史、不发送 prompt；首次使用领取准备好的会话并补充后台准备，已有绑定仍按原会话恢复。停用、删除、配置变化和退出释放未领取会话。连接状态归运行层，菜单只展示转圈、就绪和标红失败，允许重试；管道关闭、超时及协议失败均更新状态。Agent 持有实际选择；未知类型忽略。binding 标记复制历史尚未发送，首次提示词仍携带必要的参考历史。
 - 直连推理选项读取标准目录的 reasoning.supported_efforts / default_effort，并兼容 supported_reasoning_levels / reasoning_efforts 等目录字段，保留上游原值与顺序，不添加额外选项或从模型名称推断；官方思考接口按公开文档提供端点能力配置。优先恢复会话的有效选择，其次使用各供应商模型独立记忆的偏好，否则取列表中间偏低档；既有会话不受其他会话后来修改的偏好影响。选择与未发送草稿跨重启保留，排队时冻结，运行时分别发送 reasoning_effort、reasoning.effort、output_config.effort；未公布能力时隐藏选择项。菜单打开、关闭和层级高度采用 Web Animations API，减少动态效果时立即完成。
-- `PageSnapshot` 与 `PageFrames` 在浏览器层共用正文、HTML 引用、Agent 视口和页面导出的已加载 DOM 读取。`AIBrowserAccess` 按轮次冻结已引用页面、URL 和编号；另有 `open_page`、`read_page`、`scroll_page` 和 `close_page`，只操作本轮 Agent 在原生置顶分组中打开的后台标签，用户选中标签即撤销该页权限。后台页复用 Store 的网站数据存储，只在取快照时短暂挂到透明、不接收输入的窗口，使 WebKit 能运行网页动画帧；不可见内容仍由快照过滤。快照达到等待上限时返回已提取内容和 `timeout`。原生模型和外部 Agent 使用同一网页工具活动事件，在思考时间线上更新状态。支持 HTTP MCP 的 Agent 注册 `ACPBrowserServer`：仅回环监听、随机凭据、校验 Host/Origin、请求大小与生命周期。MCP 地址只能在创建/恢复时注册，监听器随会话保留，权限仅在活动轮次有效；未支持 HTTP MCP 时只提供引用正文快照。外部进程拥有用户账户权限，合作式协议授权不等于操作系统沙箱。
+- `PageSnapshot` 与 `PageFrames` 在浏览器层共用正文、HTML 引用、Agent 视口和页面导出的已加载 DOM 读取。`AIBrowserAccess` 按轮次冻结已引用页面、URL 和编号；另有 `open_page`、`read_page`、`scroll_page` 和 `close_page`，只操作本轮 Agent 在原生置顶分组中打开且仍由它控制的标签。选中只查看；显式接管暂停权限并使在途操作失效，交还只恢复本轮权限。轮次结束、失败或取消时释放所有仍登记在该轮的标签，不关闭页面。前台显示与抓取共用同一个 WKWebView：前台容器优先，后台抓取才将页面挂到透明、不接收输入的窗口，使 WebKit 能运行网页动画帧。页面复用 Store 的网站数据存储；不可见内容仍由快照过滤。快照达到等待上限时返回已提取内容和 `timeout`。原生模型和外部 Agent 使用同一网页工具活动事件，在思考时间线上更新状态。支持 HTTP MCP 的 Agent 注册 `ACPBrowserServer`：仅回环监听、随机凭据、校验 Host/Origin、请求大小与生命周期。MCP 地址只能在创建/恢复时注册，监听器随会话保留，权限仅在活动轮次有效；未支持 HTTP MCP 时只提供引用正文快照。外部进程拥有用户账户权限，合作式协议授权不等于操作系统沙箱。
 - Agent 配置导入后禁用，不从备份自动执行。模型钥匙串密钥不传给 Agent；Agent 的认证、模型和搜索策略由其原生配置管理。`make test-acp` 使用合成子进程、临时历史、回环 HTTP 和隔离原生点击事件验证协议与权限，无真实账号或浏览数据。
 - Responses 使用 instructions/input 及 input_text/input_image，不请求远端存储会话；失败和未完成事件必须报错。工具 ID 和重复完整名称幂等处理，参数增量不能去重，保留旧存档兼容。
 - 消息思考字段独立于正文、搜索记录和工具回放；展示限额不能中止回答。原生搜索证据限额只统计搜索内容，不统计普通正文、思考或工具参数。
@@ -175,6 +177,7 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - `chat.js` 使用 Marked 扩展兼容 `**中文句子。**后续中文` 的加粗边界，不改 vendor 或预处理代码/转义文本；背景见 [CommonMark 中文标点讨论](https://talk.commonmark.org/t/bold-failure-in-chinese-sentence-because-of-the-usage-of-chinese-punctuation-is-different-from-english/3478)。来源卡片优先匹配搜索元数据，普通 HTTP(S) 链接使用标题/域名回退，按实际行框定位。搜索列表复用同一原生来源弹窗；正文链接、列表按钮和卡片原链接通过显式回调交给 Store.openReferencedPage，网页菜单与预览同样在 Perch 内打开。
 - Markdown 网页视图进入窗口时与浏览器网页视图一样开启 acceptsMouseMovedEvents。实机已观察到嵌入 SwiftUI 滚动容器的 WebKit 在正确原生命中、DOM 坐标命中链接时仍不更新 DOM 悬停状态；正文引用因此在现有原生事件监听中通过实际鼠标位置和 DOM 命中判定悬停，不拦截鼠标事件，不依赖 WebKit 私有跟踪区 owner。非嵌入网页保留 DOM 悬停，键盘聚焦共用同一引用状态；移动到同一链接不重置 600 毫秒延迟，离开、拖动选择、重绘及滚动清理预览。来源链接保留行内排版，纵向内边距覆盖文字下沿和虚线下划线附近的命中区域。悬停回归使用完整 Panel、RootHostingView 和 RootView，确认窗口命中正文后通过 NSApp.sendEvent 派发连续 NSEvent，验证停留、切换与离开；不能用直接调用 WebKit 跟踪区 owner 或 JavaScript dispatchEvent 代替应用事件路径。
 - 内嵌 WKWebView 不吞掉正文纵向滚轮；图表区域保留 WebKit 缩放，代码和表格保留横向滚动。交互区域按当前可见视口判断，监听按生命周期清理。
+- 聊天、独立 Markdown 和展开窗口共用 `tables.js` 的列宽调整：表头分隔线通过 Pointer Events 与指针捕获处理拖动，首次调整冻结各列当前宽度，以 `colgroup` 和固定表格布局只改变目标列；最小列宽 64px，超宽在表格容器中横向滚动。分隔线支持左右键微调，与表头排序分开。`perchRenderMarkdown` 替换正文前保存列宽和横向位置，仅对位置及表头一致的表格恢复，不修改正文或导出数据。消息可选字段 `tableWidths` 按表格位置与表头保存列宽，拖动结束或键盘微调完成后复用对话存档原子写入；旧存档兼容，切换和重启恢复，删除对话一并清理。展开窗口复制原对话、消息和表格身份，切换对话后仍保存回原消息，已删除对话不会被重新创建。
 - 图表平移和缩放不改变消息高度，源码切换保留状态；PNG 从完整净化 SVG 导出，不保存平移后的截屏。
 - 图表窗口独立于 Markdown 生命周期，关闭移除桥和引用。HTML/SVG 文件预览使用 nonPersistent WebKit 和 sandbox=allow-scripts，不允许 same-origin、网络、文件系统、弹窗、下载或宿主桥。
 - 主题通过 PerchTheme 同步原生 UI 与应用自身 Markdown/图表，原生标签显式刷新；不重建网页或聊天、不改变阅读位置和图表状态，不向真实网页注入主题。

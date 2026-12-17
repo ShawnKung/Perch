@@ -12,6 +12,7 @@ final class AIBrowserAccess {
     private let documentTokens: [Int: String]
     var hasReferencedPages: Bool { !referencedURLs.isEmpty }
     private var active = true
+    let turnID = UUID()
     private weak var store: Store?
     var canNavigate: Bool { store != nil }
     private var agentPages: [UUID: URL] = [:]
@@ -32,7 +33,12 @@ final class AIBrowserAccess {
             available: indexes.map { available[$0] }, snapshots: snapshots.filter { ids.contains($0.key) },
             documentTokens: documentTokens.filter { ids.contains($0.key) })
     }
-    func invalidate() { active = false; snapshots.removeAll(); agentPages.removeAll() }
+    func invalidate() {
+        guard active else { return }
+        active = false
+        store?.releaseAgentPages(turn: turnID)
+        snapshots.removeAll(); agentPages.removeAll()
+    }
     func result(_ call: AIPageToolCall) async throws -> String {
         guard active else { throw CancellationError() }
         if Self.navigationTools.contains(call.name) || call.name == "get_page_html" {
@@ -92,7 +98,7 @@ final class AIBrowserAccess {
 
     static let navigationTools = ["open_page", "read_page", "scroll_page", "close_page"]
     static let referenceInstructions = "用户问「这里」「这个页面」或已引用网页时，只使用引用正文或 get_page_html 读取原标签当前已加载的 DOM。不得重新打开、刷新、搜索或另行抓取引用的同一个页面。原页面不可用或所需区域尚未渲染时，请用户在原标签显示该区域后重新引用。"
-    static let navigationInstructions = "仅在任务需要访问另一个网页时，调用 open_page 在 Perch 后台打开它；不可用于重新打开已引用的页面。使用返回的 page_id 调用 read_page、scroll_page（up/down）或 close_page，仅本轮有效。如需访问引用网页里的目标链接，先用 get_page_html 从原标签取得链接。timeout 仍可能包含已渲染内容。不点击、不输入。"
+    static let navigationInstructions = "仅在任务需要访问另一个网页时，调用 open_page 在 Perch 后台打开它；不可用于重新打开已引用的页面。使用返回的 page_id 调用 read_page、scroll_page（up/down）或 close_page，仅本轮有效。用户接管后停止操作该页，直到用户交还。如需访问引用网页里的目标链接，先用 get_page_html 从原标签取得链接。timeout 仍可能包含已渲染内容。不点击、不输入。"
 
     private func navigate(_ name: String, args: [String: String]) async throws -> String {
         try Task.checkCancellation()
@@ -106,7 +112,7 @@ final class AIBrowserAccess {
                 throw PerchError("这是已引用的页面，请用 get_page_html 读取原标签；原页面不可用时请用户重新引用。")
             }
             guard agentPages.count < 12 else { throw PerchError("本轮打开的网页已达上限。") }
-            id = store.openAgentPage(url); agentPages[id] = url; direction = nil
+            id = store.openAgentPage(url, turn: turnID); agentPages[id] = url; direction = nil
         case "scroll_page", "read_page", "close_page":
             let scroll = name == "scroll_page"
             guard Set(args.keys) == (scroll ? ["page_id", "direction"] : ["page_id"]),
@@ -117,8 +123,14 @@ final class AIBrowserAccess {
             id = page; direction = args["direction"]
         default: throw PerchError("工具名称无效。")
         }
-        guard let requested = agentPages[id], let browser = store.agentPage(id) else {
-            throw PerchError("网页已关闭、移出分组或正在由用户查看。")
+        func unavailable() -> PerchError {
+            guard let use = store.agentPageUses[id] else { return PerchError("网页已关闭或移出分组。") }
+            guard use.turn == turnID else { return PerchError("Agent 已结束使用此页。") }
+            if use.takenOver { return PerchError("用户已接管此页；交还后才可继续操作。") }
+            return PerchError("本次网页操作已中断，可重新调用。")
+        }
+        guard let requested = agentPages[id], let browser = store.agentPage(id, turn: turnID) else {
+            throw unavailable()
         }
         guard busyPages.insert(id).inserted else { throw PerchError("此网页操作尚未完成，请稍后重试。") }
         defer { busyPages.remove(id) }
@@ -127,13 +139,21 @@ final class AIBrowserAccess {
             store.close(id)
             return Self.json(["page_id": id.uuidString, "status": "closed", "title": title])
         }
-        let result = try await capture(browser, id: id, requested: requested, direction: direction)
+        let operation = UUID()
+        let action = name == "open_page" ? "正在打开网页" :
+            (direction == nil ? "正在读取网页" : (direction == "up" ? "正在向上滚动" : "正在向下滚动"))
+        store.beginAgentPageOperation(operation, action: action, page: id, turn: turnID)
+        defer { store.endAgentPageOperation(operation, page: id) }
+        let result = try await capture(browser, id: id, requested: requested, direction: direction) {
+            store.agentPage(id, turn: self.turnID, operation: operation) === browser
+        }
         guard active else { throw CancellationError() }
-        guard store.agentPage(id) === browser else { throw PerchError("网页已关闭或已由用户接手。") }
+        guard store.agentPage(id, turn: turnID, operation: operation) === browser else { throw unavailable() }
         return result
     }
 
-    private func capture(_ browser: Browser, id: UUID, requested: URL, direction: String?) async throws -> String {
+    private func capture(_ browser: Browser, id: UUID, requested: URL, direction: String?,
+                         ownsPage: @escaping () -> Bool) async throws -> String {
         let web = browser.webView
         // A detached WebKit view pauses animation frames, leaving some pages stuck in their initial state.
         let window = NSWindow(contentRect: web.bounds, styleMask: .borderless, backing: .buffered, defer: false)
@@ -142,10 +162,12 @@ final class AIBrowserAccess {
         window.isExcludedFromWindowsMenu = true
         window.collectionBehavior = [.transient, .ignoresCycle]
         let host = window.contentView!
-        host.addSubview(web)
+        browser.agentCaptureHost = host
+        browser.mountWebView()
         window.orderBack(nil)
         defer {
-            if web.superview === host { web.removeFromSuperview() }
+            browser.agentCaptureHost = nil
+            browser.mountWebView()
             window.orderOut(nil)
         }
         var latest: [String: Any] = [:]
@@ -169,13 +191,15 @@ final class AIBrowserAccess {
             }
             task = Task {
                 var previousKey: String?, stableSince: TimeInterval?
-                while !Task.isCancelled && active && store?.agentPage(id) === browser {
+                while !Task.isCancelled && active && ownsPage() {
+                    // Hiding the browser window doesn't detach the selected tab's container.
+                    browser.mountWebView()
                     if let url = web.url, Self.isWebURL(url), web.backForwardList.currentItem?.url == url,
                        let token = browser.pageFrames.mainToken {
                         if let direction, scroll == nil {
                             let value = try? await web.callAsyncJavaScript(Self.scrollScript,
                                 arguments: ["direction": direction, "expected": token], in: nil, contentWorld: .defaultClient)
-                            guard !Task.isCancelled, active, store?.agentPage(id) === browser else { break }
+                            guard !Task.isCancelled, active, ownsPage() else { break }
                             if let value = value as? [String: Any] {
                                 scroll = value
                                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -183,7 +207,7 @@ final class AIBrowserAccess {
                             }
                         }
                         if let page = try? await PageSnapshot.capture(browser, expectedURL: url, viewportOnly: true),
-                           !Task.isCancelled, active, store?.agentPage(id) === browser {
+                           !Task.isCancelled, active, ownsPage() {
                             let text = page["text"] as? String ?? ""
                             let allURLs = page["urls"] as? [String] ?? []
                             let urls = allURLs.prefix(50).filter { $0.utf8.count <= 2048 }
@@ -207,7 +231,7 @@ final class AIBrowserAccess {
                     try? await Task.sleep(nanoseconds: 180_000_000)
                 }
                 if Task.isCancelled || !active { continuation.finish(throwing: CancellationError()) }
-                else { continuation.finish(throwing: PerchError("网页已关闭或已由用户接手。")) }
+                else { continuation.yield(payload("interrupted")); continuation.finish() }
             }
         }
         defer { task?.cancel(); timer?.cancel() }
@@ -217,7 +241,7 @@ final class AIBrowserAccess {
         return result
     }
 
-    private static func isWebURL(_ url: URL) -> Bool {
+    static func isWebURL(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !(url.host ?? "").isEmpty &&
             url.user == nil && url.password == nil
     }

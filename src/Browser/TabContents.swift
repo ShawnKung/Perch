@@ -242,7 +242,15 @@ struct TabContentView: View {
                 if tab?.isChat == true {
                     Color.clear
                 } else if let browser {
-                    BrowserTabContent(browser: browser)
+                    VStack(spacing: 0) {
+                        if let use = store.agentPageUses[tabID] {
+                            AgentPageControls(use: use) { store.toggleAgentPageControl(tabID) }
+                        }
+                        ZStack { BrowserTabContent(browser: browser) }
+                    }
+                    .overlay {
+                        AgentPageGlow(active: store.agentPageUses[tabID]?.agentControlsPage == true)
+                    }
                 } else if tab?.isHome == false {
                     Style.paper
                 } else { HomeScreen(page: page) }
@@ -267,5 +275,82 @@ struct BrowserTabContent: View {
     var body: some View {
         WebContent(browser: browser)
         BrowserScreen(browser: browser)
+    }
+}
+
+private struct AgentPageControls: View {
+    @ObservedObject private var theme = PerchTheme.shared
+    let use: Store.AgentPageUse
+    let toggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: use.agentControlsPage ? "sparkles" : (use.turn == nil ? "checkmark" : "hand.raised"))
+                .foregroundStyle(use.agentControlsPage ? Style.accent : Style.muted)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(use.turn == nil ? "Agent 已结束使用" : (use.takenOver ? "你已接管此页" : "Agent 正在使用此页"))
+                    .font(.system(size: 13, weight: .medium))
+                if use.turn != nil {
+                    Text(use.takenOver ? "Agent 已暂停操作此页" : (use.action ?? "你可以查看，接管后可操作此页"))
+                        .font(.system(size: 11)).foregroundStyle(Style.muted)
+                }
+            }
+            Spacer(minLength: 8)
+            if use.turn != nil {
+                Button(action: toggle) {
+                    Text(use.takenOver ? "交还 Agent" : "接管此页")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12).frame(minHeight: 28)
+                        .foregroundStyle(use.takenOver ? Style.ink : Style.accent)
+                        .background(use.takenOver ? Style.hover : Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .frame(minHeight: 48)
+        .background(Style.paper)
+        .overlay(alignment: .bottom) { Style.line.frame(height: 1).allowsHitTesting(false) }
+    }
+}
+
+private struct AgentPageGlow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let active: Bool
+    private let palette = [
+        Color(red: 0.94, green: 0.49, blue: 0.58),
+        Color(red: 0.91, green: 0.71, blue: 0.30),
+        Color(red: 0.34, green: 0.75, blue: 0.60),
+        Color(red: 0.39, green: 0.66, blue: 0.93),
+        Color(red: 0.65, green: 0.55, blue: 0.91)
+    ]
+
+    var body: some View {
+        Color.clear.overlay {
+            if active {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+                    let phase = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6
+                    AngularGradient(colors: palette + [palette[0]], center: .center, angle: .degrees(phase * 360))
+                }
+                .mask {
+                    Canvas { context, size in
+                        // All bands share one color field and a continuous inward falloff.
+                        let bounds = CGRect(origin: .zero, size: size)
+                        for edge in 0..<30 {
+                            let inset = CGFloat(edge)
+                            guard size.width > 2 * inset + 2, size.height > 2 * inset + 2 else { break }
+                            let ring = Path(roundedRect: bounds.insetBy(dx: inset + 0.5, dy: inset + 0.5),
+                                            cornerRadius: max(0.5, Style.chromeRadius - inset))
+                            context.stroke(ring, with: .color(.white.opacity(0.86 * exp(-Double(edge) / 6.5))), lineWidth: 1.1)
+                        }
+                    }.blur(radius: 0.8)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: active)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
