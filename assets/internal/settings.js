@@ -226,7 +226,7 @@
   function buildAI() {
     const overview=make('div','','ai-overview'), editor=make('div','','ai-editor');
     editor.hidden=true; $('content').append(overview,editor);
-    let request=0, pending, refreshEditor;
+    let request=0, pending, refreshEditor, refreshTemplate;
     function command(action,data,done) {
       if(pending)return;
       pending={id:++request,done};
@@ -277,15 +277,41 @@
       card.dataset.provider=p.id;
       return card;
     }));
-    const agents=block('外部 Agent'), agentCards=make('div','','ai-providers');
-    const addAgent=act('＋ 添加 ACP Agent',()=>{
+    const agents=block('外部 Agent'), agentCards=make('div','','ai-providers'), agentAdd=make('div','','ai-add');
+    const agentTrigger=make('button','＋ 添加 Agent','ai-add-trigger');
+    agentTrigger.type='button';
+    const agentChoices=(state.ai.agentTemplates||[]).map(p=>act(p.name,()=>{
+      command('selectAgentTemplate',{preset:p.id},()=>{
+        if(state.ai.agentTemplate===p.id)openAgentTemplate(p);
+      });
+    }));
+    const customAgent=act('自定义',()=>{
       command('addAgent',{},()=>{const p=state.ai.draftProvider;if(p)openAgentEditor(p);});
     });
-    addAgent.classList.add('ai-add-agent','ai-add-trigger');
-    agents.append(agentCards,addAgent);
-    replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>
-      panel(p.name,p.agent.executable||'尚未配置程序',
-        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});},'danger'))));
+    const agentMenu=dropdown(agentAdd,agentTrigger,group(...agentChoices,customAgent));
+    const agentSetup=make('div','','ai-agent-setup');
+    agentSetup.hidden=true;
+    agents.dataset.section='agents';
+    agents.append(agentCards,agentSetup,agentAdd);
+    bind(()=>{
+      agentAdd.hidden=state.ai.needsReset;
+      customAgent.disabled=state.ai.preparingAgent;
+      if(agentAdd.hidden&&openMenu===agentMenu)agentMenu.setOpen(false,true);
+      (state.ai.agentTemplates||[]).forEach((p,i)=>{
+        agentChoices[i].disabled=p.added||state.ai.preparingAgent;
+        agentChoices[i].classList.toggle('is-added',p.added);
+        agentChoices[i].textContent=p.added?`${p.name} · 已添加`:p.name;
+      });
+    });
+    replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>{
+      const a=p.agent, retry=()=>send('retryAgentSetup',{id:p.id});
+      const description=!a.enabled?'已停用':a.needsLogin?'需要登录':a.connection==='failed'?a.connectionError:
+        a.connection==='connecting'?'正在连接…':a.connection==='ready'?'已连接':a.automatic?'已添加':(a.executable||'尚未配置程序');
+      return panel(p.name,description,
+        ...(a.enabled&&a.canLogin?[act('登录',()=>send('loginAgent',{id:p.id}))]:[]),
+        ...(a.enabled&&a.connection==='failed'?[act('重试',retry)]:[]),
+        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});},'danger'));
+    }));
     const searchBlock=block('联网搜索供应商'), searchCards=make('div','','ai-providers');
     const addSearch=act('＋ 添加联网搜索供应商',()=>{
       command('addSearch',{},()=>{const p=state.ai.draftSearch;if(p)openEditor(p,true);});
@@ -320,6 +346,39 @@
     block('流式动画').append(
       panel('动画时长','设为 0 时立即显示新内容。',slider('aiRevealDuration','动画时长',1000,'ms')),
       panel('柔边宽度','设为 0 时保留平滑出字，不显示柔边。',slider('aiRevealWidth','柔边宽度',1000,'px')));
+
+    function openAgentTemplate(template) {
+      let rendered;
+      const cancel=act('取消',()=>{
+        if(state.ai.preparingAgent)return;
+        send('cancelAgentTemplate');
+        agentTrigger.focus({preventScroll:true});
+      });
+      agentSetup.hidden=false;
+      agentSetup.setAttribute('aria-label',`添加 ${template.name}`);
+      replaceTemplate();
+      agentSetup.scrollIntoView({block:'nearest'});
+      refreshTemplate=replaceTemplate;
+      function replaceTemplate() {
+        if(state.ai.agentTemplate!==template.id){
+          refreshTemplate=null;agentSetup.hidden=true;agentSetup.replaceChildren();return;
+        }
+        const p=state.ai.agentCandidate, busy=state.ai.preparingAgent;
+        const key=JSON.stringify([p,busy]);
+        if(key===rendered)return;
+        rendered=key;
+        cancel.disabled=busy;
+        const description=busy?'正在准备…':!p?'正在检测…':p.canPrepare&&p.needsNode?'需要 Node.js':
+          p.canPrepare&&p.needsNPM?'需要 npm':!p.detected?(p.canPrepare?'可安装到 Perch':'未检测到，请先安装 CLI。'):
+          p.needsAdapter?'首次使用时安装 ACP 适配器':'已检测到';
+        const use=act(p?.needsAdapter?'安装并添加':'添加',()=>send('useDetectedAgent',{preset:template.id}),'primary');
+        use.disabled=busy;
+        const actions=p?.canPrepare&&!p.needsNode&&!p.needsNPM?[cancel,use]:[cancel];
+        const card=panel(template.name,description,...actions);
+        card.querySelector('.desc').setAttribute('role','status');
+        agentSetup.replaceChildren(card);
+      }
+    }
 
     function openAgentEditor(p) {
       if(pending)return;
@@ -535,6 +594,7 @@
       filter(); main.scrollTop=0; heading.firstChild.focus({preventScroll:true});
     }
     bind(()=>{
+      refreshTemplate?.();
       refreshEditor?.();
       if(pending&&state.receipt===pending.id){
         const {done}=pending; pending=null; if(!state.error)done?.();

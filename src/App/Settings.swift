@@ -50,6 +50,12 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     var discoveredConfiguration: AIConfiguration?
     var discoveredCredential = ""
     var providerDraft: AIConfiguration?
+    var selectedAgentTemplate: ACPDiscovery.Preset?
+    var agentCandidate: ACPDiscovery.Candidate?
+    var agentScan: Task<Void, Never>?
+    var preparingAgent = false
+    var claudeLogin: [UUID: (configuration: ACPConfiguration, required: Bool)] = [:]
+    var agentLoginRefresh: Task<Void, Never>?
     var searchDraft: AISearchConfiguration?
     var passwordLoaded = false
     private var revealSheet: NSWindow?
@@ -94,6 +100,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
         detectedConfiguration = nil; capabilityRequest = ""; capabilityNote = ""
         discoveredConfiguration = nil
         discoveredModels = []; discoveryID = ""
+        agentScan?.cancel(); agentScan = nil
+        selectedAgentTemplate = nil; agentCandidate = nil
+        agentLoginRefresh?.cancel(); agentLoginRefresh = nil; claudeLogin.removeAll()
         providerDraft = nil; searchDraft = nil
         subscriptions.removeAll(); errors.removeAll(); passwordLoaded = false; activeURL = nil
     }
@@ -104,7 +113,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             deactivate(clearSecrets: false)
             onRouteChanged?(url)
         }
+        let enteringAI = route == .ai && activeURL != url
         activeURL = url
+        if enteringAI { refreshAgentLogin() }
         if !passwordLoaded, route == .passwords, store.browser?.webView === web {
             passwordLoaded = true
             do { try store.passwords.load() } catch { self.error = error.localizedDescription }
@@ -112,6 +123,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
         if subscriptions.isEmpty {
             NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
                 .sink { [weak self] _ in self?.deactivate() }.store(in: &subscriptions)
+            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+                .sink { [weak self] _ in self?.refreshAgentLogin() }.store(in: &subscriptions)
             // Read the committed values after the publisher's will-change notification.
             for publisher in [store.$settings.map { _ in () }.eraseToAnyPublisher(),
                               store.$checkingUpdate.map { _ in () }.eraseToAnyPublisher(),
@@ -124,6 +137,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                               store.ai.$keyedProviders.map { _ in () }.eraseToAnyPublisher(),
                               store.ai.$keyedSearchProviders.map { _ in () }.eraseToAnyPublisher(),
                               store.ai.$providers.map { _ in () }.eraseToAnyPublisher(),
+                              store.ai.$agentStateRevision.map { _ in () }.eraseToAnyPublisher(),
                               store.ai.$searchSettings.map { _ in () }.eraseToAnyPublisher()] {
                 publisher.sink { [weak self] in
                     DispatchQueue.main.async { self?.update() }

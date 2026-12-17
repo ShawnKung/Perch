@@ -75,7 +75,7 @@ final class AIController: ObservableObject {
     }
     private var preparedAgents: [UUID: PreparedAgent] = [:]
     private var activeAgentOwners: Set<UUID> = []
-    @Published private var agentStateRevision = 0
+    @Published private(set) var agentStateRevision = 0
     private var agentConfigurationTasks: [UUID: Task<Void, Never>] = [:]
     private var modelCapabilityTasks: [UUID: Task<Void, Never>] = [:]
     private var discoveredCapabilityEndpoints: [UUID: String] = [:]
@@ -921,6 +921,16 @@ final class AIController: ObservableObject {
             do { return try await prepared.runtime.connect(providerID: provider.id, binding: nil) }
             catch { return nil }
         }
+    }
+    func agentSetupState(_ providerID: UUID) -> ACPConnectionState {
+        preparedAgents[providerID]?.runtime.connectionState ?? .idle
+    }
+    func retryAgentSetup(_ providerID: UUID) {
+        guard let provider = providers.first(where: { $0.id == providerID && $0.agent?.enabled == true }),
+              agentSetupState(providerID) != .connecting else { return }
+        let previous = preparedAgents.removeValue(forKey: providerID)
+        previous?.task?.cancel(); previous?.runtime.close()
+        prepareAgent(provider)
     }
     func agentState(for owner: UUID) -> ACPConnectionState {
         if isConfiguringAgent(for: owner) { return .connecting }

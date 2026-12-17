@@ -118,6 +118,28 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#aiSendWithCommand')?.value==='false'")
         try await AISelfCheck.wait { store.tabs.first?.address == SettingsRoute.ai.url.absoluteString }
         try await AIChatPageSelfCheck.check(web, """
+            document.querySelector('[data-section=agents] .ai-providers').children.length===0 &&
+            !document.body.innerText.includes('重新检测') &&
+            !document.body.innerText.includes('DSH')
+            """, "Agent templates must stay in the Add menu")
+        _ = try await web.callAsyncJavaScript("""
+            const menu=document.querySelector('[data-section=agents] .ai-add');
+            const trigger=menu.querySelector('.ai-add-trigger');
+            trigger.click();
+            if(trigger.getAttribute('aria-expanded')!=='true')throw new Error('Agent templates did not open');
+            [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='DSH').click();
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            !document.querySelector('.ai-overview').hidden &&
+            document.querySelector('.ai-agent-setup')?.getAttribute('aria-label')==='添加 DSH' &&
+            document.querySelector('.ai-agent-setup + .ai-add')!==null &&
+            /已检测到|未检测到|需要 Node/.test(document.querySelector('.ai-agent-setup').innerText)
+            """)
+        precondition(store.ai.providers.allSatisfy { $0.agent == nil }, "Discovery must not save Agent configurations.")
+        _ = try await web.callAsyncJavaScript("document.querySelector('.ai-agent-setup button').click()",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-agent-setup').hidden")
+        try await AIChatPageSelfCheck.check(web, """
             (() => {
                 const duration=document.querySelector('#aiRevealDuration'), width=document.querySelector('#aiRevealWidth');
                 return duration.min==='0' && duration.max==='1000' && duration.value==='400' &&

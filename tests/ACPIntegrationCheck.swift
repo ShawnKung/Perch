@@ -136,6 +136,49 @@ enum ACPIntegrationCheck {
         precondition(oldTool.locations == nil)
         print("PASS: local path/URI/Unicode/space/fragment resolution, unique ACP location, ambiguous/missing/remote/scheme rejection and legacy tool decode")
     }
+    static func discovery(directory: URL) throws {
+        let home = directory.appendingPathComponent("Agent Home")
+        let bin = home.appendingPathComponent(".local/bin")
+        let extra = home.appendingPathComponent("shell bin")
+        let files = FileManager.default
+        for path in [bin, extra] { try files.createDirectory(at: path, withIntermediateDirectories: true) }
+        try files.createDirectory(at: bin.appendingPathComponent("traex"), withIntermediateDirectories: false)
+        func executable(_ name: String, in folder: URL) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url
+        }
+        let traex = try executable("traex", in: extra)
+        let codex = try executable("codex-acp", in: bin)
+        let claude = try executable("claude-agent-acp", in: bin)
+        let node = try executable("node", in: bin)
+        let dsh = try executable("dsh.mjs", in: bin)
+        try files.createSymbolicLink(at: bin.appendingPathComponent("dsh"), withDestinationURL: dsh)
+        let environment = ["PATH": "\(bin.path)::relative:\(bin.path)"]
+        let paths = ACPDiscovery.searchDirectories(environment: environment, home: home, extra: [extra.path, bin.path])
+        precondition(Array(paths.prefix(2)) == [bin.path, extra.path] && Set(paths).count == paths.count)
+        precondition(ACPDiscovery.find(["traex"], in: [bin.path]) == nil)
+        let workspace = home.appendingPathComponent("Workspace")
+        let expected: [ACPDiscovery.Preset: (URL, [String])] = [
+            .traex: (traex, ["acp", "serve"]), .codex: (codex, []), .claude: (claude, []),
+            .dsh: (node, [dsh.resolvingSymlinksInPath().path, "--profile", "acp"])
+        ]
+        for preset in ACPDiscovery.Preset.allCases {
+            let candidate = ACPDiscovery.scan(preset, environment: environment, home: home, extra: [extra.path])
+            let config = try ACPDiscovery.configuration(candidate, adapter: candidate.adapter, workspace: workspace)
+            let (program, arguments) = expected[candidate.preset]!
+            precondition(config.executable == program.path && config.arguments == arguments &&
+                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config))
+            let restored = try JSONDecoder().decode(ACPConfiguration.self, from: JSONEncoder().encode(config))
+            precondition(restored == config)
+        }
+        let legacy = try JSONDecoder().decode(ACPConfiguration.self,
+            from: Data(#"{"executable":"/some/bin/traex","arguments":["--acp"],"directory":"/tmp","enabled":true}"#.utf8))
+        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy))
+        print("PASS: discovers executable files and symlinks, generates four ACP launches, preserves legacy configurations")
+    }
+
     static func run(python: String, script: String, pageURL: String) async throws {
         setbuf(stdout, nil)
         guard python.hasPrefix("/"), script.hasPrefix("/"), URL(string: pageURL)?.host == "127.0.0.1" else {
@@ -146,6 +189,7 @@ enum ACPIntegrationCheck {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-acp-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        try discovery(directory: directory)
         try localFileResolution(directory: directory)
         try await directoryLifecycle(python: python, script: script, base: directory)
         try await standardChildren(python: python, script: script, root: directory)
@@ -786,11 +830,15 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { settingsWeb.window === panel && !settingsWeb.isLoading }
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.ai-overview')")
         try await AIChatPageSelfCheck.check(settingsWeb, """
-            (()=>{const add=document.querySelector('.ai-add-agent'), cards=add.previousElementSibling;
+            (()=>{const add=document.querySelector('[data-section=agents] .ai-add'), cards=add.previousElementSibling;
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
-        try await AIChatPageSelfCheck.click("＋ 添加 ACP Agent", within: ".ai-overview", fixture: fixture, web: settingsWeb)
+        _ = try await settingsWeb.callAsyncJavaScript("""
+            const menu=document.querySelector('[data-section=agents] .ai-add');
+            menu.querySelector('.ai-add-trigger').click();
+            [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='自定义').click();
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""

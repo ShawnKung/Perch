@@ -19,9 +19,13 @@ final class ACPConnection {
     init(_ configuration: ACPConfiguration) throws {
         try configuration.validate(checkExecutable: true)
         guard configuration.enabled else { throw PerchError("请先在设置中保存并启用此 Agent。") }
-        process.executableURL = URL(fileURLWithPath: configuration.executable)
+        let executable = URL(fileURLWithPath: configuration.executable)
+        process.executableURL = executable
         process.arguments = configuration.arguments
         process.currentDirectoryURL = URL(fileURLWithPath: configuration.directory, isDirectory: true)
+        if configuration.preset != nil {
+            process.environment = ACPDiscovery.launchEnvironment(executable)
+        }
         process.standardInput = input; process.standardOutput = output; process.standardError = errors
         // A child closing stdin must fail the write, never deliver SIGPIPE to Perch.
         guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
@@ -136,7 +140,10 @@ final class ACPConnection {
                     timers.removeValue(forKey: number.intValue)?.cancel()
                     if let error = json["error"] as? [String: Any], json["result"] == nil {
                         // Do not surface raw server diagnostics: they can contain credentials.
-                        reply.continuation.resume(throwing: PerchError("Agent 请求失败（代码 \(error["code"] as? Int ?? -32603)），请检查 Agent 的认证与会话配置。"))
+                        let code = error["code"] as? Int ?? -32603
+                        let message = code == -32000 ? ACPConnectionState.loginRequiredMessage :
+                            "Agent 请求失败（代码 \(code)），请检查 Agent 的认证与会话配置。"
+                        reply.continuation.resume(throwing: PerchError(message))
                     } else if let result = json["result"] as? [String: Any], json["error"] == nil {
                         reply.onResult?(result)
                         reply.continuation.resume(returning: result)

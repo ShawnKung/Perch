@@ -37,8 +37,17 @@ extension SettingsPageBridge {
              "automaticProtocol": value.automaticProtocol, "automaticSearch": value.automaticSearch,
              "capabilities": summaries,
              "hasKey": ai.keyedProviders.contains(value.id),
-             "agent": value.agent.map { ["executable": $0.executable, "arguments": $0.arguments,
-                 "directory": $0.directory, "enabled": $0.enabled] as [String: Any] } as Any? ?? NSNull(),
+             "agent": value.agent.map { agent in
+                let connection = ai.agentSetupState(value.id)
+                let error = connection.error.map { agent.preset == .dsh ? "\($0) 请检查 DSH 的 ACP profile。" : $0 }
+                let status = claudeLogin[value.id]
+                let needsLogin = connection.needsLogin ||
+                    (connection == .ready && status?.configuration == agent && status?.required == true)
+                return ["executable": agent.executable, "arguments": agent.arguments,
+                        "directory": agent.directory, "enabled": agent.enabled, "automatic": agent.preset != nil,
+                        "connection": connection.status, "connectionError": error ?? "", "needsLogin": needsLogin,
+                        "canLogin": needsLogin && ACPDiscovery.loginCommand(agent) != nil] as [String: Any]
+             } as Any? ?? NSNull(),
              "configured": value.agent?.enabled ?? (ai.keyedProviders.contains(value.id) && value.endpoint != nil && !value.models.isEmpty)]
         }
         func search(_ value: AISearchConfiguration) -> [String: Any] {
@@ -49,6 +58,17 @@ extension SettingsPageBridge {
         }
         return [
             "providers": ai.providers.map(provider),
+            "agentTemplates": ACPDiscovery.Preset.allCases.map { preset in
+                ["id": preset.rawValue, "name": preset.title,
+                 "added": ai.providers.contains { $0.agent.map(preset.matches) == true }] as [String: Any]
+            },
+            "agentTemplate": selectedAgentTemplate?.rawValue ?? "",
+            "agentCandidate": agentCandidate.map { candidate in
+                ["detected": candidate.detected, "needsAdapter": candidate.needsAdapter,
+                 "needsNode": candidate.needsNode, "needsNPM": candidate.needsNPM,
+                 "canPrepare": candidate.canPrepare] as [String: Any]
+            } as Any? ?? NSNull(),
+            "preparingAgent": preparingAgent,
             "draftProvider": providerDraft.map(provider) as Any? ?? NSNull(),
             "draftSearch": searchDraft.map(search) as Any? ?? NSNull(),
             "types": AIProvider.allCases.map(\.rawValue), "protocols": AIProtocol.allCases.map(\.rawValue),
@@ -65,6 +85,45 @@ extension SettingsPageBridge {
         ]
     }
 
+    private func selectAgentTemplate(_ preset: ACPDiscovery.Preset) {
+        clearAgentTemplate()
+        selectedAgentTemplate = preset
+        agentScan = Task { [weak self] in
+            let candidate = await Task.detached(priority: .utility) { ACPDiscovery.scan(preset) }.value
+            guard let self, !Task.isCancelled else { return }
+            self.agentScan = nil
+            self.agentCandidate = candidate
+            self.update()
+        }
+    }
+
+    private func clearAgentTemplate() {
+        agentScan?.cancel(); agentScan = nil
+        selectedAgentTemplate = nil; agentCandidate = nil
+    }
+
+    func refreshAgentLogin() {
+        guard SettingsRoute(web?.url) == .ai, let ai = store?.ai else { return }
+        for provider in ai.providers where ai.agentSetupState(provider.id).needsLogin {
+            ai.retryAgentSetup(provider.id)
+        }
+        guard agentLoginRefresh == nil else { return }
+        let configs = ai.providers.compactMap { provider -> (UUID, ACPConfiguration)? in
+            guard let agent = provider.agent, agent.preset == .claude, agent.enabled else { return nil }
+            return (provider.id, agent)
+        }
+        guard !configs.isEmpty else { return }
+        agentLoginRefresh = Task { [weak self] in
+            let statuses = await Task.detached(priority: .utility) {
+                configs.compactMap { id, agent in ACPDiscovery.claudeNeedsLogin(agent).map { (id, agent, $0) } }
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.agentLoginRefresh = nil
+            for (id, agent, required) in statuses { self.claudeLogin[id] = (agent, required) }
+            self.update()
+        }
+    }
+
     func aiAction(_ action: String, body: [String: Any], store: Store) throws {
         let ai = store.ai
         let id = (body["id"] as? String).flatMap(UUID.init(uuidString:))
@@ -73,8 +132,44 @@ extension SettingsPageBridge {
             throw PerchError("密钥过长或包含换行。")
         }
         switch action {
+        case "selectAgentTemplate":
+            guard !ai.needsReset, !preparingAgent,
+                  let raw = body["preset"] as? String, let preset = ACPDiscovery.Preset(rawValue: raw),
+                  !ai.providers.contains(where: { $0.agent.map(preset.matches) == true }) else { return }
+            selectAgentTemplate(preset)
+        case "cancelAgentTemplate":
+            if !preparingAgent { clearAgentTemplate() }
+        case "useDetectedAgent":
+            guard !ai.needsReset, !preparingAgent, let preset = selectedAgentTemplate,
+                  body["preset"] as? String == preset.rawValue, let candidate = agentCandidate,
+                  candidate.canPrepare, !candidate.needsNode, !candidate.needsNPM,
+                  !ai.providers.contains(where: { $0.agent.map(preset.matches) == true }) else { return }
+            preparingAgent = true
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.preparingAgent = false; self.update() }
+                do {
+                    let launch = try await Task.detached(priority: .utility) { try ACPDiscovery.prepare(candidate) }.value
+                    guard !ai.providers.contains(where: { $0.agent.map(preset.matches) == true }) else { return }
+                    var provider = ai.newAgentConfiguration()
+                    provider.name = preset.title; provider.agent = launch
+                    guard ai.saveAgent(provider) else { throw PerchError(ai.settingsError ?? "无法保存 Agent。") }
+                    self.clearAgentTemplate()
+                    self.refreshAgentLogin()
+                } catch {
+                    self.errors[.ai] = (error as? PerchError)?.message ?? "无法准备 \(preset.title)，请重试。"
+                }
+            }
+        case "retryAgentSetup":
+            if let id { ai.retryAgentSetup(id) }
+        case "loginAgent":
+            guard let id, let agent = ai.providers.first(where: { $0.id == id })?.agent,
+                  let command = ACPDiscovery.loginCommand(agent) else { return }
+            try openAgentLogin(command, configuration: agent)
         case "addAgent":
             guard !ai.needsReset else { throw PerchError(ai.settingsError ?? "AI 配置无法读取。") }
+            guard !preparingAgent else { return }
+            clearAgentTemplate()
             providerDraft = ai.newAgentConfiguration(); searchDraft = nil
         case "cancelEdit":
             capabilityTask?.cancel(); capabilityTask = nil
@@ -94,9 +189,12 @@ extension SettingsPageBridge {
                   let arguments = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String],
                   let enabled = body["enabled"] as? Bool else { throw PerchError("请检查 Agent 字段；参数需为 JSON 字符串数组。") }
             config.name = name
-            config.agent = ACPConfiguration(executable: executable, arguments: arguments, directory: directory, enabled: enabled)
+            let preset = config.agent?.executable == executable && config.agent?.arguments == arguments ? config.agent?.preset : nil
+            config.agent = ACPConfiguration(executable: executable, arguments: arguments, directory: directory,
+                                            enabled: enabled, preset: preset)
             guard ai.saveAgent(config) else { throw PerchError(ai.settingsError ?? "无法保存 Agent。") }
             if providerDraft?.id == id { providerDraft = nil }
+            if preset == .claude { refreshAgentLogin() }
         case "addProvider":
             guard let raw = body["kind"] as? String, let type = AIProvider(rawValue: raw), !ai.needsReset else {
                 throw PerchError("无法创建供应商草稿。")
@@ -215,9 +313,31 @@ extension SettingsPageBridge {
             guard NSWorkspace.shared.open(directory) else { throw PerchError("无法打开存储文件夹。") }
         default: return
         }
-        if !["models", "detectCapability", "cancelCapability", "addAgent", "addProvider", "addSearch", "cancelEdit"].contains(action),
+        if !["models", "detectCapability", "cancelCapability", "addAgent", "addProvider", "addSearch", "cancelEdit",
+             "selectAgentTemplate", "cancelAgentTemplate", "useDetectedAgent"].contains(action),
            let message = action.contains("Search") ? ai.searchSettingsError : ai.settingsError {
             throw PerchError(message)
+        }
+    }
+
+    private func openAgentLogin(_ command: [String], configuration: ACPConfiguration) throws {
+        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("Perch Agent Login \(UUID()).command")
+        let path = ACPDiscovery.launchEnvironment(URL(fileURLWithPath: configuration.executable))["PATH"] ?? "/usr/bin:/bin"
+        let contents = """
+        #!/bin/sh
+        /bin/rm -f -- "$0"
+        export PATH=\(quote(path))
+        cd -- \(quote(configuration.directory)) || exit 1
+        exec \(command.map(quote).joined(separator: " "))
+        """
+        try Data((contents + "\n").utf8).write(to: script, options: .withoutOverwriting)
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            guard NSWorkspace.shared.open(script) else { throw PerchError("无法打开终端登录。") }
+        } catch {
+            try? FileManager.default.removeItem(at: script)
+            throw error
         }
     }
 

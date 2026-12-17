@@ -214,7 +214,9 @@ def agent():
                 good = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})
                 assert "Synthetic browser content" in good["result"]["content"][0]["text"]
                 address = json.loads(prompt.split("available_pages: ", 1)[1].splitlines()[0])[0]["url"]
-                opened = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
+                original = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
+                assert "已引用的页面" in original["result"]["content"][0]["text"]
+                opened = mcp("tools/call", {"name": "open_page", "arguments": {"url": address.rstrip("/") + "/linked"}})
                 page = json.loads(opened["result"]["content"][0]["text"])
                 assert page["status"] == "ready" and "Synthetic browser content" in page["text"], page
                 scrolled = mcp("tools/call", {"name": "scroll_page", "arguments": {
