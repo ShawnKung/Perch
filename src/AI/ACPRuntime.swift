@@ -136,6 +136,26 @@ final class ACPRuntime {
         try updateOptions(result["configOptions"])
     }
 
+    func restoreOptions(_ saved: [ACPConfigOption]) async throws {
+        // Model changes can replace the available reasoning and other choices.
+        let ordered = saved.filter { $0.category == "model" } + saved.filter { $0.category != "model" }
+        for selected in ordered {
+            try Task.checkCancellation()
+            guard let current = options.first(where: { $0.id == selected.id }),
+                  current.options.contains(where: { $0.value == selected.currentValue }) else {
+                throw PerchError("新 Agent 会话不支持原先选择的「\(selected.name)」，请重新选择后发送。")
+            }
+            if current.currentValue != selected.currentValue {
+                try await setOption(selected.id, value: selected.currentValue)
+            }
+        }
+        guard saved.allSatisfy({ selected in
+            options.contains { $0.id == selected.id && $0.currentValue == selected.currentValue }
+        }) else {
+            throw PerchError("Agent 未保留所选配置，请重新选择后发送。")
+        }
+    }
+
     private func updateOptions(_ value: Any?) throws {
         options = try ACPConfigOption.parse(value)
         if active { updateProviderLabel() }

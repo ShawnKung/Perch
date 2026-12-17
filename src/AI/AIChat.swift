@@ -957,7 +957,9 @@ final class AIController: ObservableObject {
         return preparedAgents[provider.id]?.runtime.options ?? []
     }
     private func connectedAgent(_ provider: AIConfiguration, sessionID: UUID,
-                                binding: ACPSessionBinding?) async throws -> ACPRuntime {
+                                binding: ACPSessionBinding?, restoreSavedOptions: Bool = true) async throws -> ACPRuntime {
+        let savedOptions = sessions.values.first(where: { $0.id == sessionID })?.agentOptions ?? []
+        let restoreOptions = restoreSavedOptions && (binding == nil || binding?.copiedHistoryPending == true)
         if agents[sessionID] == nil, binding == nil,
            let prepared = preparedAgents[provider.id], prepared.runtime.configuration == provider.agent {
             let connected = await prepared.task?.value
@@ -975,7 +977,25 @@ final class AIController: ObservableObject {
                 prepareAgent(provider)
             }
         }
-        return agentRuntime(provider, sessionID: sessionID)
+        let runtime = agentRuntime(provider, sessionID: sessionID)
+        if restoreOptions && !savedOptions.isEmpty {
+            do {
+                let connected = try await runtime.connect(providerID: provider.id, binding: binding)
+                for owner in Array(sessions.keys) where sessions[owner]?.id == sessionID {
+                    sessions[owner]?.agentBinding = connected
+                }
+                try await runtime.restoreOptions(savedOptions)
+            } catch {
+                // Keep the requested choices available for correction or retry.
+                if !Task.isCancelled, agents[sessionID] === runtime {
+                    for owner in Array(sessions.keys) where sessions[owner]?.id == sessionID {
+                        sessions[owner]?.agentOptions = savedOptions
+                    }
+                }
+                throw error
+            }
+        }
+        return runtime
     }
     func configureAgent(tab: UUID, option: String? = nil, value: String? = nil) {
         let provider = provider(for: tab)
@@ -1007,7 +1027,8 @@ final class AIController: ObservableObject {
                 self.configuringAgents.remove(tab)
             }
             do {
-                let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding)
+                let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding,
+                    restoreSavedOptions: option == nil)
                 let connected = try await runtime.connect(providerID: provider.id, binding: self.sessions[tab]?.agentBinding)
                 try Task.checkCancellation()
                 guard self.sessions[tab]?.id == sessionID else { return }

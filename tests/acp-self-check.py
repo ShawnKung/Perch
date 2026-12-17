@@ -111,7 +111,8 @@ def agent():
                 return
         elif method == "session/set_config_option":
             assert params["sessionId"] == current
-            if params["value"] == "rejected":
+            if params["value"] == "rejected" or (
+                    params["configId"] == "model" and pathlib.Path(".reject-model-restore").exists()):
                 send({"id": request["id"], "error": {"code": -32602, "message": "synthetic secret"}})
                 continue
             if params["configId"] == "effort":
@@ -127,6 +128,10 @@ def agent():
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if any(content.get("text", "").startswith(value) for content in params["prompt"] for value in (
+                    "later edited fixture", "edited fixture", "explicit fork options fixture")):
+                assert (config_file / current).read_text() == "smart", "prompt used default model after edit"
+                assert efforts.get(current) == "high", "prompt lost reasoning after edit"
             if "standard subagents fixture" in prompt:
                 update("agent_message_chunk", "worker", content={"type": "text", "text": "UNANNOUNCED"})
                 update("subagent_update", sessionId="worker", title="调查员", capabilities={"cancel": {}},
