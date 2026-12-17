@@ -35,10 +35,11 @@ enum AISelfCheck {
             throw PerchError("Reference did not reuse the original in-memory document and snapshot")
         }
         let pages = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
-        let configuration = AIConfiguration(provider: .custom, baseURL: baseURL + "/agent-pages", model: "fixture")
+        var configuration = AIConfiguration(provider: .custom, baseURL: baseURL + "/agent-pages", model: "fixture")
+        configuration.nativeSearch = .deepSeek
         let input = AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: nil,
-            key: "synthetic-key", search: nil, searchKey: nil, route: .off, history: [],
-            content: "Agent browser fixture", attachments: [], pages: pages,
+            key: "synthetic-key", search: nil, searchKey: nil, route: .native, history: [],
+            content: "Read \(baseURL)/agent-pages/read", attachments: [], pages: pages,
             assistant: AIMessage(role: "assistant", text: ""))
         var answer = input.assistant
         var sawLiveTool = false

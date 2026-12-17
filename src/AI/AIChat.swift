@@ -1648,7 +1648,7 @@ final class AIController: ObservableObject {
                 let tokens = Dictionary(uniqueKeysWithValues: referenceIDs.compactMap { id in registry[id - 1].documentToken.map { (id, $0) } })
                 let input = AITurnInput(configuration: configuration, model: model, reasoningEffort: effort, key: key,
                     search: search, searchKey: searchKey, route: route, history: history,
-                    content: content, attachments: attachments,
+                    content: content, question: question, attachments: attachments,
                     pages: AIBrowserAccess(references: toolReferences, referenceIDs: referenceIDs, available: available, store: self.browserStore,
                         snapshots: snapshots, referencedURLs: registry.compactMap(\.url), documentTokens: tokens),
                     assistant: self.sessions[tab]!.messages.last!)

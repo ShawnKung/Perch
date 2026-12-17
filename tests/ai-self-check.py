@@ -840,8 +840,10 @@ class Provider(BaseHTTPRequestHandler):
         assert {"open_page", "read_page", "scroll_page"} <= names and not {"click", "type"} & names
         base = f"http://127.0.0.1:{self.server.server_port}/agent-pages/"
         step = last.get("tool_call_id")
+        assert ("request_web_search" in names) == (step != "enable-search")
+        assert any(tool["type"] == "deepseek_web_search" for tool in offered) == (step == "enable-search")
         if step is None:
-            assert content == "Agent browser fixture"
+            assert content == "Read " + base + "read"
             name, args, next_id = "open_page", {"url": base + "read"}, "open"
         else:
             result = json.loads(content)
@@ -863,9 +865,10 @@ class Provider(BaseHTTPRequestHandler):
                 name, args, next_id = "close_page", {"page_id": result["page_id"]}, "close"
             elif step == "close":
                 assert result["status"] == "closed", result
-                name = None
+                name, args, next_id = "request_web_search", {}, "enable-search"
             else:
-                raise AssertionError(step)
+                assert step == "enable-search" and result["status"] == "available_in_next_request", result
+                name = None
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
