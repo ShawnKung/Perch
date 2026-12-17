@@ -324,10 +324,12 @@
     });
     root.querySelectorAll('pre').forEach(pre => {
       const code = pre.querySelector('code'), tools = node('div','code-tools');
+      const language = Array.from(code?.classList || []).find(c => c.startsWith('language-'))?.slice(9) || '';
+      if (language) pre.dataset.language = language;
       const copy = button('复制代码',() => { window.perchMarkdown({copy:code?.textContent || ''}); copy.textContent = '已复制'; });
       tools.append(copy); pre.prepend(tools);
       if (code && !code.classList.contains('language-mermaid')) tools.append(button('另存为',() =>
-        window.perchMarkdown({saveCode:code.textContent,language:Array.from(code.classList).find(c => c.startsWith('language-'))?.slice(9) || ''})));
+        window.perchMarkdown({saveCode:code.textContent,language})));
     });
     root.querySelectorAll('table').forEach(enhanceTable);
     root.querySelectorAll('a').forEach(a => {
