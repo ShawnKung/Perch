@@ -3,7 +3,7 @@ import ServiceManagement
 
 // Register persistent layout preferences here; capture and restore enumerate the same keys.
 enum LayoutPreference: String, CaseIterable {
-    case sidebarHidden, sidebarWidth, aiSidebarWidth, chatHistoryWidth, previewContentSize, windowFrame
+    case sidebarHidden, sidebarWidth, aiSidebarWidth, chatHistoryWidth, previewContentSize, windowFrame, windowScreenBounds
 
     enum Value: Codable {
         case flag(Bool), number(Double), text(String)
@@ -21,7 +21,7 @@ enum LayoutPreference: String, CaseIterable {
         switch self {
         case .sidebarHidden: return .flag(defaults.bool(forKey: rawValue))
         case .sidebarWidth, .aiSidebarWidth, .chatHistoryWidth: return .number(defaults.double(forKey: rawValue))
-        case .previewContentSize, .windowFrame: return defaults.string(forKey: rawValue).map(Value.text)
+        case .previewContentSize, .windowFrame, .windowScreenBounds: return defaults.string(forKey: rawValue).map(Value.text)
         }
     }
 
@@ -34,7 +34,7 @@ enum LayoutPreference: String, CaseIterable {
         case (.previewContentSize, .text(let raw)):
             let size = NSSizeFromString(raw)
             if [size.width, size.height].allSatisfy({ $0.isFinite && (100...10000).contains($0) }) { return }
-        case (.windowFrame, .text(let raw)):
+        case (.windowFrame, .text(let raw)), (.windowScreenBounds, .text(let raw)):
             let rect = NSRectFromString(raw)
             if [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ $0.isFinite && abs($0) <= 100000 }),
                rect.width >= 100, rect.height >= 100 { return }

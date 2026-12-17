@@ -72,6 +72,7 @@
 - 中键关闭不等待行擦除结束：命中保留的关闭行时顺延到下一个仍打开的标签，遇到分组标题停止；按下期间只发生补位且指针未移动时保留原目标，重排、拖动、滚动及分组动画仍取消点击。目标有效性直接读取 Store，避免 SwiftUI 尚未重绘时重复关闭同一标签。
 - 标签重命名将可选自定义名称与自动标题分开保存。导航和标题通知继续更新自动标题，清空自定义名称即可恢复；标签列表、分组视图、复制标签与从标签加入书签使用用户看到的名称。
 - 窗口只由主动操作收起，失焦不隐藏。保留多屏位置、可用区域、快速反向动画及系统减少动态效果。
+- 跨屏时位置和宽高均按屏幕 `visibleFrame` 的比例映射；布局同时保存 `windowFrame` 与源屏 `windowScreenBounds`，兼容旧布局与备份。原生跨屏通知使用保留的源屏几何，避免提前覆盖和重复缩放；跟随鼠标时先换算尺寸，再定位。
 - 设置可开启「主窗口跟随鼠标显示」，默认关闭；所有唤出入口在鼠标所在屏幕定位并收敛到可用区域，全屏期间不重定位。
 - AppKit 为较高 sheet 抬升父窗口后，会在关闭时动画恢复旧坐标；`Panel.setPlacement` 标记 sheet 期间的显式定位，仅在该 sheet 的 `endSheet` 调用期间由公开的 [`constrainFrameRect(_:to:)`](https://developer.apple.com/documentation/appkit/nswindow/constrainframerect(_:to:)) 约束父窗口保持最新 frame，防止动画先回旧屏。没有显式定位的 sheet 保留系统恢复行为；不在动画结束后移动补偿。回归通过实际「完成」点击观察整个关闭过程的窗口移动通知。
 - WebKit 的导航与新窗口委托统一携带后台打开标志，⌘点击/中键保持当前标签；`WKNavigationAction.buttonNumber` 实际是位掩码，中键为 `1 << 2`（参见 [WebEventFactory](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/Shared/mac/WebEventFactory.mm)），不同于 `NSEvent.buttonNumber == 2`。Option 预览的「在 Perch 中打开」由预览控制器回调创建标签并关闭预览。

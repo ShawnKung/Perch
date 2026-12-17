@@ -180,17 +180,29 @@ enum SelfTests {
         precondition(ScreenPlacement.screenIndex(for: NSRect(x: 3000, y: 3000, width: 200, height: 200),
                                                 in: [source, target]) == nil)
         let moved = ScreenPlacement.fit(original, from: source, to: target)
-        precondition(moved == NSRect(x: -1360, y: 340, width: 800, height: 560))
-        precondition(ScreenPlacement.fit(moved, from: target, to: source) == original)
+        let expected = NSRect(x: -1920 + 320.0 / 1440 * 1920, y: 287.2,
+                              width: 800.0 / 1440 * 1920, height: 665.6)
+        func close(_ a: NSRect, _ b: NSRect) -> Bool {
+            zip([a.minX, a.minY, a.width, a.height], [b.minX, b.minY, b.width, b.height])
+                .allSatisfy { abs($0 - $1) < 0.000001 }
+        }
+        precondition(close(moved, expected))
+        precondition(close(ScreenPlacement.fit(moved, from: target, to: source), original))
+        let smaller = NSRect(x: 150, y: -900, width: 600, height: 450)
+        let shrunk = ScreenPlacement.fit(original, from: source, to: smaller)
+        precondition(close(ScreenPlacement.fit(shrunk, from: smaller, to: source), original),
+                     "Moving to a smaller screen must retain both size ratios for the return trip")
+        precondition(ScreenPlacement.fit(original, from: source, to: source) == original)
         precondition(ScreenPlacement.fit(NSRect(x: 100, y: -20, width: 1500, height: 1100),
                                         from: source, to: target) == target)
         for screen in [source, target, NSRect(x: 150, y: -900, width: 600, height: 450)] {
             for frame in [original, NSRect(x: -3000, y: 3000, width: 500, height: 300)] {
                 let fitted = ScreenPlacement.fit(frame, from: source, to: screen)
-                precondition(screen.contains(fitted), "Window must fit within the target usable screen")
+                precondition(screen.insetBy(dx: -0.000001, dy: -0.000001).contains(fitted),
+                             "Proportional frames must fit within the target screen allowing floating-point roundoff")
             }
         }
-        print("PASS: multi-monitor relative position, negative coordinates, edge clamping and oversized screen fill")
+        print("PASS: multi-monitor proportional position and size, smaller-screen round trips, negative coordinates and edge clamping")
         let iconSuite = "dev.perch.icon-tests.\(UUID().uuidString)"
         let iconDefaults = UserDefaults(suiteName: iconSuite)!
         defer { iconDefaults.removePersistentDomain(forName: iconSuite) }
@@ -4135,6 +4147,8 @@ final class WindowSelfCheck {
         let didRestore = restored.restorePlacement(from: defaults)
         precondition(didRestore && restored.frame == savedFrame,
                      "Window frame restore: expected \(savedFrame), got \(restored.frame), restored=\(didRestore)")
+        precondition(restored.placement?.bounds == panel.placement?.bounds,
+                     "Saved placement must retain the source screen bounds")
         defaults.set("invalid", forKey: "windowFrame")
         precondition(!restored.restorePlacement(from: defaults), "Invalid frame data must be ignored")
         let store = Store(defaults: defaults)
@@ -4152,7 +4166,12 @@ final class WindowSelfCheck {
         let followed = restored.frame
         restored.setFrameOrigin(NSPoint(x: followed.minX + 30, y: followed.minY + 30))
         delegate.show()
-        precondition(restored.frame == followed, "Every explicit show must reposition near the mouse")
+        let nextMouse = NSEvent.mouseLocation
+        let nextScreen = NSScreen.screens.first { $0.frame.contains(nextMouse) } ?? NSScreen.main!
+        let nextExpected = ScreenPlacement.nearMouse(nextMouse, size: restored.frame.size, in: nextScreen.visibleFrame)
+        precondition(abs(restored.frame.minX - nextExpected.minX) <= 1 &&
+                     abs(restored.frame.minY - nextExpected.minY) <= 1,
+                     "Every explicit show must reposition near the current mouse location")
         store.settings.followMouseOnShow = false
         let manual = NSRect(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10, width: 232, height: 176)
         restored.setFrame(manual, display: false)
@@ -4173,6 +4192,33 @@ final class WindowSelfCheck {
                      "Fullscreen transition must defer placement without overwriting imported coordinates")
         delegate.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: restored))
         precondition(restored.frame == deferredFrame, "Leaving fullscreen must apply pending imported placement")
+        let destination = screen.visibleFrame
+        let source = NSRect(x: -3000, y: 50, width: destination.width * 2, height: destination.height * 2)
+        let sourceFrame = NSRect(x: source.minX + source.width * 0.2, y: source.minY + source.height * 0.15,
+                                 width: source.width * 0.6, height: source.height * 0.65)
+        restored.setPlacement(sourceFrame, display: false)
+        let recordedSourceFrame = restored.frame
+        restored.recordPlacement(in: source)
+        restored.savePlacement(to: defaults)
+        precondition(restored.restorePlacement(from: defaults) && restored.placement?.bounds == source)
+        // Simulate AppKit moving the native frame before delivering didChangeScreen.
+        restored.setFrameOrigin(NSPoint(x: destination.minX + 20, y: destination.minY + 20))
+        delegate.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: restored))
+        precondition(restored.placement?.frame == recordedSourceFrame,
+                     "An early move notification must not replace the source-screen snapshot")
+        delegate.windowDidChangeScreen(Notification(name: NSWindow.didChangeScreenNotification, object: restored))
+        let proportional = ScreenPlacement.fit(recordedSourceFrame, from: source, to: destination)
+        precondition(abs(restored.frame.width - proportional.width) <= 1 &&
+                     abs(restored.frame.height - proportional.height) <= 1 &&
+                     abs(restored.frame.minX - proportional.minX) <= 1 &&
+                     abs(restored.frame.minY - proportional.minY) <= 1,
+                     "Native screen changes must map the saved source position and size: \(restored.frame), expected \(proportional)")
+        let mappedFrame = restored.frame
+        delegate.windowDidChangeScreen(Notification(name: NSWindow.didChangeScreenNotification, object: restored))
+        precondition(restored.frame == mappedFrame, "Repeated screen notifications must not scale again")
+        defaults.removeObject(forKey: LayoutPreference.windowScreenBounds.rawValue)
+        precondition(restored.restorePlacement(from: defaults) && restored.placement == nil,
+                     "Legacy frame-only layouts must remain readable")
         for bounds in [NSRect(x: -1600, y: 30, width: 1600, height: 900),
                        NSRect(x: 100, y: -700, width: 700, height: 600)] {
             for point in [NSPoint(x: bounds.minX, y: bounds.minY), NSPoint(x: bounds.maxX, y: bounds.maxY),

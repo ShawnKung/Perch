@@ -2905,14 +2905,14 @@ enum ScreenPlacement {
     }
     static func fit(_ frame: NSRect, from source: NSRect, to target: NSRect) -> NSRect {
         guard target.width > 0, target.height > 0 else { return frame }
-        if frame.width > target.width || frame.height > target.height { return target }
         var result = frame
-        if source != target {
-            let x = max(0, min(1, (frame.minX - source.minX) / max(1, source.width - frame.width)))
-            let y = max(0, min(1, (frame.minY - source.minY) / max(1, source.height - frame.height)))
-            result.origin = NSPoint(x: target.minX + x * (target.width - frame.width),
-                                    y: target.minY + y * (target.height - frame.height))
+        if source != target, source.width > 0, source.height > 0 {
+            result = NSRect(x: target.minX + (frame.minX - source.minX) / source.width * target.width,
+                            y: target.minY + (frame.minY - source.minY) / source.height * target.height,
+                            width: min(1, frame.width / source.width) * target.width,
+                            height: min(1, frame.height / source.height) * target.height)
         }
+        if result.width > target.width || result.height > target.height { return target }
         result.origin.x = max(target.minX, min(result.minX, target.maxX - result.width))
         result.origin.y = max(target.minY, min(result.minY, target.maxY - result.height))
         return result
@@ -2922,6 +2922,11 @@ enum ScreenPlacement {
 final class Panel: NSPanel {
     private weak var relocatedSheet: NSWindow?
     private var sheetDismissalFrame: NSRect?
+    private(set) var placement: (frame: NSRect, bounds: NSRect)?
+
+    func recordPlacement(in bounds: NSRect) {
+        placement = (frame, bounds)
+    }
 
     func setPlacement(_ rect: NSRect, display: Bool) {
         if rect != frame, let attachedSheet { relocatedSheet = attachedSheet }
@@ -3093,17 +3098,31 @@ final class Panel: NSPanel {
 
     func restorePlacement(from defaults: UserDefaults = .standard) -> Bool {
         // AppKit frame autosave can relocate to the current main screen; retain global coordinates.
+        placement = nil
         guard let raw = defaults.string(forKey: LayoutPreference.windowFrame.rawValue) else { return false }
         let frame = NSRectFromString(raw)
         guard [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
               frame.width > 0, frame.height > 0 else { return false }
         setPlacement(frame, display: false)
+        if let rawBounds = defaults.string(forKey: LayoutPreference.windowScreenBounds.rawValue) {
+            let bounds = NSRectFromString(rawBounds)
+            if [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy(\.isFinite),
+               bounds.width > 0, bounds.height > 0 {
+                placement = (frame, bounds)
+            }
+        }
         return true
     }
 
     func savePlacement(to defaults: UserDefaults = .standard) {
         guard !styleMask.contains(.fullScreen) else { return }
         defaults.set(NSStringFromRect(frame), forKey: LayoutPreference.windowFrame.rawValue)
+        if let bounds = placement?.bounds ?? screen?.visibleFrame {
+            recordPlacement(in: bounds)
+            defaults.set(NSStringFromRect(bounds), forKey: LayoutPreference.windowScreenBounds.rawValue)
+        } else {
+            defaults.removeObject(forKey: LayoutPreference.windowScreenBounds.rawValue)
+        }
     }
 
     override func becomeKey() {
@@ -3435,12 +3454,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fittingScreen = true
         defer { fittingScreen = false }
         let bounds = screen.visibleFrame
-        let source = currentScreen()?.visibleFrame ?? bounds
-        let frame = point.map { ScreenPlacement.nearMouse($0, size: panel.frame.size, in: bounds) }
-            ?? ScreenPlacement.fit(panel.frame, from: source, to: bounds)
+        // Screen-change notifications arrive after AppKit has moved the window onto the new screen.
+        let source = panel.placement?.bounds ?? currentScreen()?.visibleFrame ?? bounds
+        let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
+        let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
+        let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
         panel.minSize = NSSize(width: min(640, bounds.width), height: min(520, bounds.height))
         panel.maxSize = bounds.size
         if panel.frame != frame { panel.setPlacement(frame, display: true) }
+        panel.recordPlacement(in: bounds)
     }
 
     @objc private func screenConfigurationChanged() {
@@ -3456,12 +3478,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func applyPendingPlacement() {
         guard pendingPlacementRestore, !panel.styleMask.contains(.fullScreen), !changingFullScreen else { return }
         pendingPlacementRestore = false
+        fittingScreen = true
         hasWindowPlacement = panel.restorePlacement(from: store.defaults)
+        fittingScreen = false
         clampToScreen()
     }
 
     private func saveWindowPlacement() {
-        guard !changingFullScreen, !pendingPlacementRestore else { return }
+        guard !changingFullScreen, !pendingPlacementRestore, !fittingScreen else { return }
+        // A move notification may precede the screen-change notification; retain the source geometry.
+        if let bounds = panel.placement?.bounds, bounds != currentScreen()?.visibleFrame { return }
         panel.savePlacement(to: store.defaults)
     }
 
