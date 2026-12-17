@@ -903,13 +903,14 @@ enum AIChatPageSelfCheck {
 
         let referencedPage = Tab(title: "Reference fixture", address: "http://127.0.0.1:9/reference")
         store.tabs.append(referencedPage)
+        store.activate(referencedPage.id, select: false)
         try await type("请查看@Reference", fixture: fixture, web: web)
         try await waitFor(web, "!document.getElementById('mentions').hidden && document.querySelectorAll('#mention-list button').length===1")
         try await fixture.key(36, "\r")
         try await AISelfCheck.wait { store.ai.draftReferences[owner] == [referencedPage.id] && store.ai.drafts[owner] == "请查看" }
         guard store.ai.sessions[owner]!.messages.count == messageCount else { throw PerchError("@ selection sent a message") }
         store.close(referencedPage.id)
-        try await waitFor(web, "document.getElementById('draft-items').textContent.includes('发送时恢复引用')")
+        try await waitFor(web, "document.getElementById('draft-items').textContent.includes('原页面不可用')")
         _ = try await web.evaluateJavaScript("""
             document.addEventListener('click',event=>{window.lastFixtureClick={tag:event.target.outerHTML,trusted:event.isTrusted}},true);
             const hover=window.updateChatHover;

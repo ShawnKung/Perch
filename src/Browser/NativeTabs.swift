@@ -1667,7 +1667,7 @@ struct NativeTabList: NSViewRepresentable {
             if let value = sender.identifier?.rawValue, let id = UUID(uuidString: value) { store.close(id) }
         }
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-            guard rows.indices.contains(row) else { return nil }
+            guard rows.indices.contains(row), rows[row] != .group(TabGroup.agentID) else { return nil }
             let item = NSPasteboardItem()
             item.setString(rows[row].id.uuidString, forType: .string)
             return item

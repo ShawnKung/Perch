@@ -209,9 +209,19 @@ def agent():
             elif "browser fixture" in prompt:
                 assert server
                 assert mcp("initialize", {"protocolVersion": "2025-03-26"})["result"]["capabilities"]["tools"] == {}
-                assert mcp("tools/list")["result"]["tools"][0]["name"] == "get_page_html"
+                assert [tool["name"] for tool in mcp("tools/list")["result"]["tools"]] == [
+                    "get_page_html", "open_page", "read_page", "scroll_page", "close_page"]
                 good = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})
                 assert "Synthetic browser content" in good["result"]["content"][0]["text"]
+                address = json.loads(prompt.split("available_pages: ", 1)[1].splitlines()[0])[0]["url"]
+                opened = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
+                page = json.loads(opened["result"]["content"][0]["text"])
+                assert page["status"] == "ready" and "Synthetic browser content" in page["text"], page
+                scrolled = mcp("tools/call", {"name": "scroll_page", "arguments": {
+                    "page_id": page["page_id"], "direction": "down"}})
+                assert json.loads(scrolled["result"]["content"][0]["text"])["scroll"]["at_bottom"]
+                closed = mcp("tools/call", {"name": "close_page", "arguments": {"page_id": page["page_id"]}})
+                assert json.loads(closed["result"]["content"][0]["text"])["status"] == "closed"
                 unknown = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 999}})
                 assert "error" in unknown["result"]["content"][0]["text"]
                 for headers in [{"Authorization": "Bearer wrong"}, {"Origin": "https://fixture.invalid"}]:

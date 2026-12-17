@@ -196,6 +196,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     var onBookmark: (() -> Void)?
     var onAskAI: ((WebSelection) -> Void)?
     var isBookmarked: (() -> Bool)?
+    var isAgentBackground: () -> Bool = { false }
     let selectionTracker = WebSelectionTracker()
     let pageFrames = PageFrames()
     var clipboard = NSPasteboard.general
@@ -212,8 +213,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     init(url: URL, userAgent: String? = nil, dataStore: WKWebsiteDataStore? = nil,
          trackHoverLinks: Bool = false, previewDefaults: UserDefaults = .standard, startsAtHome: Bool = false,
-         downloads: DownloadController? = nil, nextAfterInitialLoad: URL? = nil) {
+         downloads: DownloadController? = nil, nextAfterInitialLoad: URL? = nil,
+         viewport: NSSize = .zero, isAgentBackground: @escaping () -> Bool = { false }) {
         self.downloads = downloads
+        self.isAgentBackground = isAgentBackground
         self.nextAfterInitialLoad = startsAtHome ? url : nextAfterInitialLoad
         self.previewDefaults = previewDefaults
         let tracker = trackHoverLinks ? HoverLinkTracker() : nil
@@ -241,7 +244,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             configuration.userContentController.addUserScript(WKUserScript(source: HoverLinkTracker.script,
                 injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         }
-        webView = PageWebView(frame: .zero, configuration: configuration)
+        webView = PageWebView(frame: NSRect(origin: .zero, size: viewport), configuration: configuration)
         downloadsPage.web = webView
         downloadsPage.downloads = downloads
         historyPage.web = webView
@@ -534,6 +537,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if isAgentBackground(), navigationAction.targetFrame?.isMainFrame != false,
+           (!["http", "https"].contains(navigationAction.request.url?.scheme?.lowercased() ?? "") ||
+            navigationAction.request.url?.user != nil || navigationAction.request.url?.password != nil ||
+            (navigationAction.request.httpMethod ?? "GET") != "GET" || navigationAction.shouldPerformDownload) {
+            decisionHandler(.cancel)
+            return
+        }
         guard let url = navigationAction.request.url,
               ["http", "https", "about"].contains(url.scheme?.lowercased() ?? "") ||
                 (downloads != nil && ["blob", "data"].contains(url.scheme?.lowercased() ?? "")) ||
@@ -547,12 +557,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             decisionHandler(.cancel)
             return
         }
-        if navigationAction.navigationType == .linkActivated, opensInBackground(navigationAction) {
+        if !isAgentBackground(), navigationAction.navigationType == .linkActivated, opensInBackground(navigationAction) {
             onNewTab?(url, true)
             decisionHandler(.cancel)
             return
         }
-        decisionHandler(navigationAction.shouldPerformDownload && downloads != nil ? .download : .allow)
+        decisionHandler(navigationAction.shouldPerformDownload && downloads != nil && !isAgentBackground() ? .download : .allow)
     }
 
     private func opensInBackground(_ action: WKNavigationAction) -> Bool {
@@ -566,7 +576,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             .value(forHTTPHeaderField: "Content-Disposition")?
             .components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if navigationResponse.canShowMIMEType && disposition != "attachment" { decisionHandler(.allow) }
-        else if downloads != nil { decisionHandler(.download) }
+        else if downloads != nil && !isAgentBackground() { decisionHandler(.download) }
         else {
             error = "此内容需要下载，请在 Perch 标签页中打开。"
             decisionHandler(.cancel)
@@ -593,7 +603,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+        if !isAgentBackground(), navigationAction.targetFrame == nil, let url = navigationAction.request.url,
            ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             onNewTab?(url, opensInBackground(navigationAction))
         }
@@ -602,6 +612,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        guard !isAgentBackground() else { completionHandler(); return }
         let alert = NSAlert()
         alert.messageText = webView.url?.host ?? "网页提示"
         alert.informativeText = message
@@ -611,6 +622,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard !isAgentBackground() else { completionHandler(false); return }
         let alert = NSAlert()
         alert.messageText = webView.url?.host ?? "网页确认"
         alert.informativeText = message
@@ -622,6 +634,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (String?) -> Void) {
+        guard !isAgentBackground() else { completionHandler(nil); return }
         let alert = NSAlert()
         alert.messageText = webView.url?.host ?? "网页输入"
         alert.informativeText = prompt
@@ -718,6 +731,7 @@ final class Store: ObservableObject {
     }
     @Published var selected: UUID? { didSet {
         if oldValue != selected, let oldValue { browsers[oldValue]?.settingsPage.deactivate() }
+        if let selected { agentToolTabs.remove(selected) }
         if oldValue != selected {
             if bookmarkEditRequest != nil { bookmarkEditRequest = nil }
             bookmarkEditor.close()
@@ -745,6 +759,8 @@ final class Store: ObservableObject {
     @Published var settings: BrowserSettings
     @Published var icons: [UUID: NSImage] = [:]
     private var browsers: [UUID: Browser] = [:]
+    private var agentToolTabs = Set<UUID>()
+    private lazy var websiteDataStore: WKWebsiteDataStore = defaults === UserDefaults.standard ? .default() : .nonPersistent()
     private(set) var pendingInternalPageLoads: Set<UUID> = []
     var hasWindowedTabList: (() -> Bool)?
     private var activationHistory: [UUID] = []
@@ -855,6 +871,7 @@ final class Store: ObservableObject {
             activate(id, select: false)
         }
         if tabs != restoredTabs { persistTabs() }
+        ai.browserStore = self
         ai.restoreAgentSession(fullChatOwner)
         if aiVisible { ai.restoreAgentSession(chatOwner) }
     }
@@ -903,10 +920,15 @@ final class Store: ObservableObject {
         if icons[id] == nil { icons[id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         if browsers[id] == nil, !pendingInternalPageLoads.contains(id),
            let url = URLInput.parseNavigation(tab.address, search: false) {
+            let agent = tab.groupID == TabGroup.agentID
+            let currentViewport = browser?.webView.bounds.size ?? .zero
+            let viewport = currentViewport.width > 0 && currentViewport.height > 0 ?
+                currentViewport : NSSize(width: 1024, height: 768)
             let view = Browser(url: url, userAgent: settings.userAgent,
-                               dataStore: defaults === UserDefaults.standard ? .default() : .nonPersistent(),
+                               dataStore: websiteDataStore,
                                trackHoverLinks: true, previewDefaults: defaults, startsAtHome: startsAtHome, downloads: downloads,
-                               nextAfterInitialLoad: nextAfterInitialLoad)
+                               nextAfterInitialLoad: nextAfterInitialLoad, viewport: agent ? viewport : .zero,
+                               isAgentBackground: { [weak self] in agent && self?.selected != id })
             view.historyPage.store = self
             view.settingsPage.store = self
             view.onHomeChanged = { [weak self, weak view] home in
@@ -1018,6 +1040,30 @@ final class Store: ObservableObject {
         activate(id, select: false)
     }
 
+    func openAgentPage(_ url: URL) -> UUID {
+        let groupID = TabGroup.agentID
+        if tabGroups.contains(where: { $0.id == groupID && $0.hidden }) {
+            openTabGroup(groupID, select: false)
+        }
+        if !tabGroups.contains(where: { $0.id == groupID }) {
+            tabGroups.append(TabGroup(id: groupID, name: "Agent 打开的页面", color: .blue, collapsed: true))
+        }
+        var tab = Tab(title: url.host ?? "", address: url.absoluteString)
+        tab.groupID = groupID
+        let index = tabs.lastIndex { $0.groupID == groupID }.map { $0 + 1 } ?? tabs.filter(\.pinned).count
+        tabs.insert(tab, at: index)
+        agentToolTabs.insert(tab.id)
+        activate(tab.id, select: false)
+        persistTabs()
+        return tab.id
+    }
+
+    func agentPage(_ id: UUID) -> Browser? {
+        guard agentToolTabs.contains(id), selected != id,
+              tabs.contains(where: { $0.id == id && $0.groupID == TabGroup.agentID }) else { return nil }
+        return browsers[id]
+    }
+
     func renameTab(_ id: UUID, to title: String) {
         guard !protectedKeys.contains("tabs"), let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let name = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
@@ -1123,31 +1169,16 @@ final class Store: ObservableObject {
     }
     func referenceBrowser(_ id: UUID) -> Browser? {
         guard tabs.contains(where: { $0.id == id && !$0.isHome && !$0.isChat }) else { return nil }
-        activate(id, select: false); return browsers[id]
+        return browsers[id]
     }
     var loadedReferencePages: [Browser] { tabs.filter { !$0.isHome && !$0.isChat }.compactMap { browsers[$0.id] } }
-    func restoreReference(_ reference: AIPageReference) -> Browser? {
-        func matches(_ tab: Tab) -> Bool {
-            guard !tab.isChat, let url = URL(string: tab.address) else { return false }
-            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            parts?.user = nil; parts?.password = nil; parts?.query = nil; parts?.fragment = nil
-            return parts?.url == reference.url
-        }
-        if let page = tabs.first(where: matches) { return referenceBrowser(page.id) }
-        let address = recentlyClosed.last(where: matches)?.address ?? reference.url?.absoluteString
-        guard let address, let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              url.host != nil, url.user == nil, url.password == nil else { return nil }
-        let page = Tab(title: reference.title, address: address)
-        tabs.append(page)
-        return referenceBrowser(page.id)
-    }
-
     func close(_ id: UUID) {
         closeTabs([id], remember: true)
     }
 
     private func closeTabs(_ ids: Set<UUID>, remember: Bool) {
         guard let index = tabs.firstIndex(where: { ids.contains($0.id) }) else { return }
+        agentToolTabs.subtract(ids)
         let removed = tabs.filter { ids.contains($0.id) }
         tabs.removeAll { ids.contains($0.id) }
         let remaining = Set(tabs.map(\.id))
@@ -1285,7 +1316,7 @@ final class Store: ObservableObject {
         persistTabs()
     }
 
-    func openTabGroup(_ id: UUID, tabID: UUID? = nil) {
+    func openTabGroup(_ id: UUID, tabID: UUID? = nil, select: Bool = true) {
         guard let group = tabGroups.first(where: { $0.id == id }) else { return }
         if let saved = group.hiddenTabs {
             guard let index = tabGroups.firstIndex(where: { $0.id == id }) else { return }
@@ -1301,9 +1332,9 @@ final class Store: ObservableObject {
             }
             tabs.append(contentsOf: restored)
             tabGroups[index].hiddenTabs = nil
-            tabGroups[index].collapsed = false
+            tabGroups[index].collapsed = !select
             normalizeTabGroups()
-            if let member = restored.first(where: { $0.id == selection }) ?? restored.first { activate(member.id) }
+            if select, let member = restored.first(where: { $0.id == selection }) ?? restored.first { activate(member.id) }
         } else {
             if let index = tabGroups.firstIndex(where: { $0.id == id }) { tabGroups[index].collapsed = false }
             if let member = tabs.first(where: { $0.groupID == id && $0.id == tabID }) ??
@@ -1353,6 +1384,7 @@ final class Store: ObservableObject {
     }
 
     func previewMovingGroup(_ id: UUID, to insertion: Int) -> [Tab]? {
+        guard id != TabGroup.agentID else { return nil }
         let members = tabs.filter { $0.groupID == id }
         guard !members.isEmpty, (tabs.filter(\.pinned).count...tabs.count).contains(insertion) else { return nil }
         var result = tabs.filter { $0.groupID != id }
@@ -1605,7 +1637,7 @@ final class Store: ObservableObject {
     func bookmarkPreviewBrowser(for site: Site) -> Browser? {
         guard let url = URLInput.parse(site.address, search: false) else { return nil }
         let browser = Browser(url: url, userAgent: settings.userAgent,
-                              dataStore: defaults === UserDefaults.standard ? .default() : .nonPersistent(),
+                              dataStore: websiteDataStore,
                               previewDefaults: defaults, downloads: downloads)
         browser.onNewTab = { [weak self, weak browser] url, background in
             if background { self?.newTab(address: url.absoluteString, select: false) }
@@ -3507,6 +3539,14 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         setbuf(stdout, nil)
         app.activate(ignoringOtherApps: true)
         do { try await AISelfCheck.markdown(); exit(0) }
+        catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
+    }
+    app.run()
+} else if let index = CommandLine.arguments.firstIndex(of: "--ai-browser-self-test"), CommandLine.arguments.count > index + 1 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        do { try await AISelfCheck.agentBrowserChecks(baseURL: CommandLine.arguments[index + 1]); exit(0) }
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()

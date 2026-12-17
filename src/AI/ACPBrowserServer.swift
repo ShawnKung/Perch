@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// A per-session Streamable HTTP MCP endpoint. It grants read-only access only
-/// while a turn is active; no navigation, cookies, filesystem or terminal tools.
+/// while a turn is active; navigation and scrolling are scoped to Agent pages.
 @MainActor
 final class ACPBrowserServer {
     private var listener: NWListener?
@@ -115,17 +115,23 @@ final class ACPBrowserServer {
                 "capabilities": ["tools": [:]], "serverInfo": ["name": "Perch Browser", "version": "1"]]
         case "ping": response["result"] = [:] as [String: Any]
         case "tools/list":
-            let definition = AIPageToolStream.definition(protocol: .anthropic)
-            response["result"] = ["tools": [["name": "get_page_html", "description": definition["description"] ?? "",
-                "inputSchema": definition["input_schema"] ?? [:],
-                "annotations": ["readOnlyHint": true, "destructiveHint": false, "openWorldHint": false]]]]
+            let definitions = [AIPageToolStream.definition(protocol: .anthropic)] +
+                AIPageToolStream.navigationDefinitions(protocol: .anthropic)
+            response["result"] = ["tools": definitions.map { definition -> [String: Any] in
+                let name = definition["name"] as? String ?? ""
+                return ["name": name, "description": definition["description"] ?? "",
+                        "inputSchema": definition["input_schema"] ?? [:],
+                        "annotations": ["readOnlyHint": name == "get_page_html" || name == "read_page",
+                                        "destructiveHint": false, "openWorldHint": name != "get_page_html"]]
+            }]
         case "tools/call":
             do {
-                guard params["name"] as? String == "get_page_html", let pages else {
+                guard let name = params["name"] as? String, let pages,
+                      name == "get_page_html" || (pages.canNavigate && AIBrowserAccess.navigationTools.contains(name)) else {
                     throw PerchError("本轮未授权读取网页。")
                 }
                 let data = try JSONSerialization.data(withJSONObject: params["arguments"] as? [String: Any] ?? [:])
-                let call = AIPageToolCall(id: UUID().uuidString, name: "get_page_html", arguments: String(decoding: data, as: UTF8.self))
+                let call = AIPageToolCall(id: UUID().uuidString, name: name, arguments: String(decoding: data, as: UTF8.self))
                 let result = try await pages.result(call)
                 response["result"] = ["content": [["type": "text", "text": result]]]
             } catch {

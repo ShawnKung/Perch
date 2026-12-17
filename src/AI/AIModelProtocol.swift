@@ -154,7 +154,23 @@ struct AIPageToolStream {
             "reference_id": ["type": "integer", "description": "会话内稳定的网页编号，见 available_pages。请使用编号，不要传网址或标签页 UUID。"],
             "offset": ["type": "integer", "minimum": 0, "description": "首次为 0；继续读取时使用结果中的 next_offset"]
         ], "required": ["reference_id"], "additionalProperties": false]
-        let function: [String: Any] = ["name": "get_page_html", "description": "按需读取会话中已引用且仍打开网页的渲染 HTML 和 HTTP(S) 链接。只读，不导航或另行加载。默认只有文字；上下文不足以回答结构或链接问题时调用。HTML 分页，继续调用直到 next_offset 为 null。包含开放 Shadow DOM 和当前已加载的可见 iframe 内部；排除脚本、表单输入、隐藏及未加载内容。", "parameters": schema, "strict": false]
+        return definition("get_page_html", description: "按需读取会话中已引用且仍打开网页的渲染 HTML 和 HTTP(S) 链接。只读，不导航或另行加载。默认只有文字；上下文不足以回答结构或链接问题时调用。HTML 分页，继续调用直到 next_offset 为 null。包含开放 Shadow DOM 和当前已加载的可见 iframe 内部；排除脚本、表单输入、隐藏及未加载内容。", schema: schema, protocol: apiProtocol)
+    }
+    static func navigationDefinitions(protocol apiProtocol: AIProtocol) -> [[String: Any]] {
+        let pageID = ["type": "string", "description": "本轮 open_page 返回的 page_id。"]
+        let tools: [(String, String, [String: Any])] = [
+            ("open_page", "在 Perch 后台打开另一个 HTTP(S) 网页，返回渲染视口的正文、链接和 page_id。不得重新打开引用页；引用页用 get_page_html。超时返回已有部分内容。", ["url": ["type": "string"]]),
+            ("read_page", "读取本轮已打开 Agent 网页的当前渲染视口和链接。", ["page_id": pageID]),
+            ("scroll_page", "向上或向下滚动本轮已打开的 Agent 网页约一个视口，返回滚动后的渲染内容。", ["page_id": pageID, "direction": ["type": "string", "enum": ["up", "down"]]]),
+            ("close_page", "关闭本轮由你打开且未由用户接手的后台标签页。", ["page_id": pageID])
+        ]
+        return tools.map { name, description, properties in
+            definition(name, description: description, schema: ["type": "object", "properties": properties,
+                "required": properties.keys.sorted(), "additionalProperties": false], protocol: apiProtocol)
+        }
+    }
+    static func definition(_ name: String, description: String, schema: [String: Any], protocol apiProtocol: AIProtocol) -> [String: Any] {
+        let function: [String: Any] = ["name": name, "description": description, "parameters": schema, "strict": false]
         switch apiProtocol {
         case .openAI: return ["type": "function", "function": function]
         case .responses: return function.merging(["type": "function"]) { _, new in new }

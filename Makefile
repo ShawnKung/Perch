@@ -51,6 +51,7 @@ test: verify verify-self-test
 
 check: test
 	@python3 tests/acp-self-check.py "$(BIN)"
+	@python3 tests/ai-self-check.py "$(BIN)" --browser-only
 	@"$(BIN)" --history-page-self-test
 	@"$(BIN)" --settings-page-self-test
 	@"$(BIN)" --ai-history-self-test
@@ -72,6 +73,7 @@ test-web: verify-self-test
 	@"$(BIN)" --scroll-self-test
 
 test-ai: verify-self-test
+	@python3 tests/ai-self-check.py "$(BIN)" --browser-only
 	@python3 tests/ai-self-check.py "$(BIN)" --research-only
 	@"$(BIN)" --ai-history-self-test
 	@"$(BIN)" --ai-typography-self-test

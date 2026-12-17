@@ -84,6 +84,25 @@ struct AIAgentBlock: Codable, Identifiable {
     var sessionMessage: ACPSessionMessage?
 }
 
+extension AIMessage {
+    mutating func recordBrowserActivity(_ tool: AIAgentTool) {
+        if let index = agentTools?.firstIndex(where: { $0.id == tool.id }) {
+            agentTools?[index] = tool
+        } else {
+            guard (agentTools?.count ?? 0) < 128 else { return }
+            if agentBlocks == nil {
+                agentBlocks = []
+                if let reasoning, !reasoning.isEmpty {
+                    agentBlocks?.append(AIAgentBlock(kind: "thought", end: reasoning.utf16.count))
+                }
+                if !text.isEmpty { agentBlocks?.append(AIAgentBlock(kind: "text", end: text.utf16.count)) }
+            }
+            agentTools = (agentTools ?? []) + [tool]
+            agentBlocks?.append(AIAgentBlock(kind: "tool", toolID: tool.id))
+        }
+    }
+}
+
 struct ACPSessionMessage: Codable {
     let remoteID: String
     var text = ""

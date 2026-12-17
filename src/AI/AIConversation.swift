@@ -4,6 +4,12 @@ struct AIPageReference: Codable, Identifiable, Equatable {
     var id = UUID()
     let title: String
     let url: URL?
+    var documentToken: String? = nil
+
+    @MainActor func matches(_ browser: Browser) -> Bool {
+        guard let documentToken, let url else { return false }
+        return browser.pageFrames.mainToken == documentToken && browser.webView.url.flatMap(AIController.pageURL) == url
+    }
 }
 
 struct AIQuote: Codable, Equatable {

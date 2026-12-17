@@ -24,6 +24,36 @@ class Provider(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global frame_requests
+        if self.path.startswith("/agent-pages/"):
+            page = self.path.removeprefix("/agent-pages/")
+            if page == "slow-image":
+                time.sleep(12)
+                self.send_error(404)
+                return
+            authenticated = "agent_fixture=allowed" in self.headers.get("Cookie", "")
+            body = {
+                "login": "<p>Login fixture</p>",
+                "read": f"""<h1>{'Authenticated viewport' if authenticated else 'Login required'}</h1>
+                    <p id="animated" style="opacity:0">Animation frame evidence</p>
+                    <p style="opacity:0">Permanently invisible text</p>
+                    <a href="/agent-pages/link">Visible link</a><div style="height: 970px"></div>
+                    <h2>Second viewport evidence</h2><div style="height: 700px"></div>
+                    <script>
+                      requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#animated').style.opacity = 1));
+                      alert('Background fixture'); window.open('/agent-pages/unexpected')
+                    </script>""",
+                "slow": '<p>Partial viewport evidence</p><img src="/agent-pages/slow-image">',
+            }.get(page, "<p>Unexpected page</p>")
+            data = ("<!doctype html><title>Browser fixture</title>" + body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            if page == "login":
+                self.send_header("Set-Cookie", "agent_fixture=allowed; Path=/; HttpOnly; SameSite=Lax")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.startswith("/frames/"):
             if self.path == "/frames/count":
                 data = json.dumps({"count": frame_requests}).encode()
@@ -206,6 +236,9 @@ class Provider(BaseHTTPRequestHandler):
                 isinstance(content, list) and any(p.get("type") == "tool_result" for p in content)
             )
             offered = payload.get("tools", [])
+            if self.path == "/agent-pages/chat/completions":
+                self.agent_browsing_reply(offered, last, content)
+                return
             if self.path == "/research/chat/completions":
                 self.research_reply(payload, content, tool_result)
                 return
@@ -802,6 +835,48 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
 
+    def agent_browsing_reply(self, offered, last, content):
+        names = {tool.get("function", tool).get("name") for tool in offered}
+        assert {"open_page", "read_page", "scroll_page"} <= names and not {"click", "type"} & names
+        base = f"http://127.0.0.1:{self.server.server_port}/agent-pages/"
+        step = last.get("tool_call_id")
+        if step is None:
+            assert content == "Agent browser fixture"
+            name, args, next_id = "open_page", {"url": base + "read"}, "open"
+        else:
+            result = json.loads(content)
+            assert "error" not in result, result
+            if step == "open":
+                assert result["status"] == "ready" and "Authenticated viewport" in result["text"], result
+                assert "Animation frame evidence" in result["text"] and "Permanently invisible text" not in result["text"], result
+                assert "Second viewport evidence" not in result["text"] and base + "link" in result["urls"], result
+                name, args, next_id = "scroll_page", {"page_id": result["page_id"], "direction": "down"}, "scroll"
+            elif step == "scroll":
+                assert result["status"] == "ready" and result["scroll"]["moved"], result
+                assert "Second viewport evidence" in result["text"] and "Authenticated viewport" not in result["text"], result
+                name, args, next_id = "read_page", {"page_id": result["page_id"]}, "read"
+            elif step == "read":
+                assert "Second viewport evidence" in result["text"], result
+                name, args, next_id = "open_page", {"url": base + "slow"}, "slow"
+            elif step == "slow":
+                assert result["status"] == "timeout" and "Partial viewport evidence" in result["text"], result
+                name, args, next_id = "close_page", {"page_id": result["page_id"]}, "close"
+            elif step == "close":
+                assert result["status"] == "closed", result
+                name = None
+            else:
+                raise AssertionError(step)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if name:
+            self.sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": next_id,
+                "function": {"name": name, "arguments": json.dumps(args)}}]}}]})
+        else:
+            self.event("Browser tools verified")
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
     def research_reply(self, payload, content, tool_result):
         tools = [tool.get("function", tool).get("name") for tool in payload.get("tools", [])]
         assert payload["reasoning_effort"] == "high" and payload["thinking"] == {"type": "enabled"}
@@ -907,9 +982,12 @@ experience_only = "--experience-only" in sys.argv
 streaming_only = "--streaming-only" in sys.argv
 background_only = "--background-only" in sys.argv
 research_only = "--research-only" in sys.argv
+browser_only = "--browser-only" in sys.argv
 arguments = ["--ai-chat-style-self-test" if chat_style_only else "--ai-chat-html-self-test" if chat_html_only else "--navigation-self-test" if navigation else "--ai-background-self-test" if background_only else "--ai-streaming-self-test" if streaming_only else "--ai-experience-self-test" if experience_only else "--ai-files-self-test" if files_only else "--ai-search-self-test" if search_only else "--ai-composer-self-test" if composer_only else "--ai-self-test", f"http://127.0.0.1:{server.server_port}"]
 if research_only:
     arguments[0] = "--ai-research-self-test"
+if browser_only:
+    arguments[0] = "--ai-browser-self-test"
 if chat_research_only:
     arguments.append("--chat-research-only")
 result = subprocess.run([sys.argv[1]] + arguments, timeout=120)
@@ -917,7 +995,7 @@ if result.returncode == 0 and navigation_ui:
     result = subprocess.run([sys.argv[1], "--ui-preview", "--verify-preview", "--verify-home-navigation",
                              f"http://127.0.0.1:{server.server_port}"], timeout=60)
 server.shutdown()
-if not navigation and not search_only and not composer_only and not chat_html_only and not files_only and not experience_only and not streaming_only and not background_only and not research_only and (title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles):
+if not navigation and not search_only and not composer_only and not chat_html_only and not files_only and not experience_only and not streaming_only and not background_only and not research_only and not browser_only and (title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles):
     failures.append("Conversation title was not generated exactly once")
 if failures:
     print("FAIL: synthetic provider:", failures, file=sys.stderr)

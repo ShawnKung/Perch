@@ -1097,7 +1097,7 @@
   function referenceChip(ref, closed = false) {
     const row=node('div','chip'+(closed ? ' closed-reference' : ''));
     row.append(icon('globe'),node('span',closed ? 'grow truncate' : 'truncate',ref.title));
-    if (closed) row.append(node('span','muted','发送时恢复引用'));
+    if (closed && !ref.available) row.append(node('span','muted','原页面不可用'));
     const remove=iconButton('close','移除引用',() => send('removeReference',{id:ref.id}));
     remove.classList.add('reference-close');row.append(remove);return row;
   }

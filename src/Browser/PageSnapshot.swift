@@ -91,6 +91,7 @@ enum PageSnapshot {
     const escape = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     function append(value) {
+      if (viewportOnly) return;
       if (html.length + value.length > htmlLimit) htmlTruncated = true;
       html += value.slice(0, Math.max(0, htmlLimit - html.length));
     }
@@ -114,16 +115,21 @@ enum PageSnapshot {
     if (exporting) attributes.push('lang', 'dir', 'start', 'type', 'reversed');
     const urlAttributes = ['href', 'src', 'poster', 'cite'];
     const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-    function snapshot(node, depth = 0, shadow = false) {
+    function intersects(rect, clip) {
+      return rect.right > clip.left && rect.left < clip.right && rect.bottom > clip.top && rect.top < clip.bottom;
+    }
+    const viewport = viewportOnly ? {left: 0, top: 0, right: innerWidth, bottom: innerHeight} : null;
+    function snapshot(node, depth = 0, shadow = false, clip = viewport) {
       if (++nodes > nodeLimit || depth > 128) { htmlTruncated = true; urlsTruncated = true; return; }
       if (node.nodeType === Node.TEXT_NODE) {
         if (validation) return;
         const rendered = document.createRange(); rendered.selectNodeContents(node);
-        if (!rendered.getClientRects().length) return;
+        const rects = rendered.getClientRects();
+        if (!rects.length || (clip && !Array.from(rects).some(rect => intersects(rect, clip)))) return;
         if (!htmlTruncated) append(escape(node.textContent.slice(0, htmlLimit + 1)));
         {
           if (text.length < 12001) text += node.textContent.trim().slice(0, 12001 - text.length) + '\\n';
-          if (selection && !selection.isCollapsed && selectedText.length < 12001) {
+        if (!viewportOnly && selection && !selection.isCollapsed && selectedText.length < 12001) {
             for (let i = 0; i < selection.rangeCount; i++) {
               const range = selection.getRangeAt(i);
               if (range.intersectsNode(node)) {
@@ -143,6 +149,23 @@ enum PageSnapshot {
       if (!node.getClientRects().length && style.display !== 'contents') return;
       const originalTag = node.localName;
       const isFrame = originalTag === 'iframe' || originalTag === 'frame';
+      if (clip) {
+        const bounds = node.getBoundingClientRect();
+        if (isFrame && !intersects(bounds, clip)) return;
+        if (node !== document.scrollingElement && node !== document.body && style.display !== 'contents') {
+          const clipX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
+          const clipY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
+          if (clipX || clipY) {
+            clip = {
+              left: clipX ? Math.max(clip.left, bounds.left) : clip.left,
+              right: clipX ? Math.min(clip.right, bounds.right) : clip.right,
+              top: clipY ? Math.max(clip.top, bounds.top) : clip.top,
+              bottom: clipY ? Math.min(clip.bottom, bounds.bottom) : clip.bottom
+            };
+            if (clip.right <= clip.left || clip.bottom <= clip.top) return;
+          }
+        }
+      }
       // Custom elements have no definitions in the saved document; preserve their rendered box.
       const tag = exporting && originalTag.includes('-') ? 'div' : (exporting && originalTag === 'frame' ? 'iframe' : originalTag);
       shadow = shadow || !!node.shadowRoot;
@@ -165,11 +188,12 @@ enum PageSnapshot {
             if (source.startsWith('blob:')) blobs.add(source);
             continue;
           }
-          const url = recordURL(source);
+          const url = !clip || intersects(node.getBoundingClientRect(), clip) ? recordURL(source) : null;
           if (url) attrs += ' ' + name + '="' + escape(url) + '"';
         }
       }
-      if (!exporting && !validation && node.hasAttribute('srcset') && !/data:/i.test(node.getAttribute('srcset'))) {
+      if (!exporting && !validation && node.hasAttribute('srcset') && !/data:/i.test(node.getAttribute('srcset')) &&
+          (!clip || intersects(node.getBoundingClientRect(), clip))) {
         const sources = [];
         for (const item of node.getAttribute('srcset').split(',')) {
           const parts = item.trim().split(/\\s+/);
@@ -194,7 +218,7 @@ enum PageSnapshot {
         : (tag === 'slot' && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
       for (const child of (isFrame ? [] : children)) {
         if (nodes >= nodeLimit) { htmlTruncated = true; urlsTruncated = true; break; }
-        snapshot(child, depth + 1, shadow);
+        snapshot(child, depth + 1, shadow, clip);
       }
       if (!validation && !isFrame && !voidTags.has(tag) && !htmlTruncated) append('</' + tag + '>');
     }
@@ -235,7 +259,7 @@ enum PageSnapshot {
     return {title: document.title, html, htmlTruncated, urls: Array.from(urls), urlsTruncated, text, selectedText, frames, nodes};
     """
 
-    static func capture(_ browser: Browser, expectedURL: URL, exporting: Bool = false) async throws -> [String: Any] {
+    static func capture(_ browser: Browser, expectedURL: URL, exporting: Bool = false, viewportOnly: Bool = false) async throws -> [String: Any] {
         let bridge = browser.pageFrames, web = browser.webView
         guard web.url == expectedURL, let main = bridge.mainToken else { throw PerchError("网页尚未就绪或已切换，请重试。") }
         let registered = bridge.frames
@@ -244,7 +268,7 @@ enum PageSnapshot {
             _ = try? await web.callAsyncJavaScript(PageFrames.identifyScript,
                 arguments: ["expected": token], in: frame, contentWorld: .defaultClient)
         }
-        let htmlLimit = exporting ? 16777216 : 2097152
+        let htmlLimit = exporting ? 16777216 : viewportOnly ? 0 : 2097152
         var remainingNodes = exporting ? 500000 : 100000, remainingHTML = htmlLimit, visited = Set<String>()
         var validations: [(String, WKFrameInfo?, [String], Int)] = []
         func read(_ token: String, frame: WKFrameInfo?, depth: Int) async throws -> [String: Any] {
@@ -254,7 +278,7 @@ enum PageSnapshot {
             try Task.checkCancellation()
             let nodeBudget = remainingNodes
             guard var page = try await web.callAsyncJavaScript(htmlScript,
-                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": remainingHTML, "validation": false, "exporting": exporting],
+                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": remainingHTML, "validation": false, "exporting": exporting, "viewportOnly": viewportOnly],
                 in: frame, contentWorld: .defaultClient) as? [String: Any] else { throw PerchError("无法读取网页。") }
             remainingNodes -= page["nodes"] as? Int ?? remainingNodes
             var html = page["html"] as? String ?? "", text = page["text"] as? String ?? ""
@@ -290,7 +314,7 @@ enum PageSnapshot {
         // Reject snapshots whose document or visible frame tree changed during asynchronous reads.
         for (token, frame, children, nodeBudget) in validations {
             let current = try await web.callAsyncJavaScript(htmlScript,
-                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": 0, "validation": true, "exporting": exporting],
+                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": 0, "validation": true, "exporting": exporting, "viewportOnly": viewportOnly],
                 in: frame, contentWorld: .defaultClient) as? [String: Any]
             let currentChildren = (current?["frames"] as? [[String: String]] ?? []).map { $0["token"] ?? "" }
             guard currentChildren == children else { throw PerchError("网页框架已变化，请重试。") }

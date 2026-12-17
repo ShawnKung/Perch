@@ -401,6 +401,7 @@ enum TabGroupColor: String, Codable, CaseIterable {
 }
 
 struct TabGroup: Identifiable, Codable, Equatable {
+    static let agentID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
     var id = UUID()
     var name = "新分组"
     var color: TabGroupColor = .blue
@@ -436,7 +437,9 @@ enum TabListRow: Equatable {
         let groups = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
         var seen = Set<UUID>()
         var result: [TabListRow] = []
-        for tab in tabs {
+        let ordered = groups[TabGroup.agentID] == nil ? tabs :
+            tabs.filter { $0.groupID == TabGroup.agentID } + tabs.filter { $0.groupID != TabGroup.agentID }
+        for tab in ordered {
             if let id = tab.groupID, let group = groups[id] {
                 if seen.insert(id).inserted {
                     result.append(.group(id))

@@ -261,7 +261,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["quote"] = encoded(ai.draftQuotes[owner])
         state["files"] = files
         state["references"] = (ai.draftReferences[owner] ?? []).map(\.uuidString)
-        state["closedReferences"] = encoded(ai.draftClosedReferences[owner] ?? [])
+        let loadedReferences = store.loadedReferencePages
+        state["closedReferences"] = (ai.draftClosedReferences[owner] ?? []).map { ref in
+            ["id": ref.id.uuidString, "title": ref.title, "available": loadedReferences.contains(where: ref.matches)] as [String: Any]
+        }
         state["pages"] = pages.map { ["id": $0.id.uuidString, "title": $0.title, "address": $0.address] }
         state["edit"] = ai.pendingEdits[owner]?.messageID.uuidString ?? ""
         state["fork"] = ai.pendingEdits[owner]?.fork == true
@@ -479,10 +482,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         guard text.count <= 8000, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         let references = ai.draftReferences[owner] ?? []
         var pages = references.compactMap { store.referenceBrowser($0) }
-        guard pages.count == references.count else { fail(PerchError("引用的标签页无法读取，请重试。")); return }
+        guard pages.count == references.count else { fail(PerchError("引用的网页未加载，请先在原标签页查看，或移除引用。")); return }
         for reference in ai.draftClosedReferences[owner] ?? [] {
-            guard let browser = store.restoreReference(reference) else {
-                fail(PerchError("无法恢复引用「\(reference.title)」，请移除或重新选择后发送。")); return
+            guard let browser = store.loadedReferencePages.first(where: reference.matches) else {
+                fail(PerchError("引用「\(reference.title)」的原页面已不可用，请移除或重新选择。")); return
             }
             if !pages.contains(where: { $0 === browser }) { pages.append(browser) }
         }
@@ -628,8 +631,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ai.draftQuotes[owner] = nil
         case "reference":
             guard canEdit, let id, store.tabs.contains(where: { $0.id == id && !$0.address.isEmpty && !$0.isChat }) else { return }
+            guard store.referenceBrowser(id) != nil else {
+                fail(PerchError("请先在该标签页查看网页，再添加引用。")); return
+            }
             if !(ai.draftReferences[owner] ?? []).contains(id) { ai.draftReferences[owner, default: []].append(id) }
-            _ = store.referenceBrowser(id)
         case "edit", "fork":
             guard let id, ai.editMessage(id, tab: owner, fork: action == "fork") != nil else { return }
             cancelFiles(); fileError = nil; focus()

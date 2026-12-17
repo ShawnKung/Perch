@@ -5,6 +5,93 @@ import WebKit
 // Synthetic provider and page only; never touches the production defaults or Keychain.
 @MainActor
 enum AISelfCheck {
+    static func agentBrowserChecks(baseURL: String) async throws {
+        guard URL(string: baseURL)?.host == "127.0.0.1" else { throw PerchError("Browser self-check requires loopback") }
+        let suite = "Perch.BrowserFixture.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        store.newTab(address: baseURL + "/agent-pages/login")
+        let original = store.selected!
+        store.pin(original)
+        try await wait { store.browser?.webView.isLoading == false && store.browser?.pageFrames.mainToken != nil }
+        let live = store.browser!
+        let originalURL = live.webView.url!
+        _ = try await live.webView.evaluateJavaScript("document.body.textContent = 'Original live DOM'")
+        let (body, _, reference, snapshot) = try await AIBrowserContext.referenceContext(live)
+        let sameURL = Browser(url: originalURL, dataStore: .nonPersistent())
+        try await wait { sameURL.pageFrames.mainToken != nil && !sameURL.webView.isLoading }
+        _ = try await live.webView.evaluateJavaScript("document.body.textContent = 'Later DOM'")
+        let referenced = AIBrowserAccess(references: [(live, originalURL)], referenceIDs: [1],
+            available: [["reference_id": 1, "url": originalURL.absoluteString]], store: store, snapshots: [1: snapshot],
+            documentTokens: [1: reference.documentToken!])
+        let html = try await referenced.result(AIPageToolCall(id: "read-original", name: "get_page_html",
+            arguments: #"{"reference_id":1}"#))
+        let duplicate = try await referenced.result(AIPageToolCall(id: "no-reopen", name: "open_page",
+            arguments: "{\"url\":\"\(originalURL.absoluteString)?alternate=1\"}"))
+        guard body.contains("Original live DOM"), html.contains("Original live DOM"), !html.contains("Later DOM"),
+              duplicate.contains("请用 get_page_html"), store.tabs(inGroup: TabGroup.agentID).isEmpty,
+              reference.matches(live), !reference.matches(sameURL) else {
+            throw PerchError("Reference did not reuse the original in-memory document and snapshot")
+        }
+        let pages = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        let configuration = AIConfiguration(provider: .custom, baseURL: baseURL + "/agent-pages", model: "fixture")
+        let input = AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: nil,
+            key: "synthetic-key", search: nil, searchKey: nil, route: .off, history: [],
+            content: "Agent browser fixture", attachments: [], pages: pages,
+            assistant: AIMessage(role: "assistant", text: ""))
+        var answer = input.assistant
+        var sawLiveTool = false
+        try await AIModelRuntime().run(input) {
+            if case .message(let message, _) = $0 {
+                answer = message
+                sawLiveTool = sawLiveTool || message.agentTools?.contains { $0.status == "in_progress" } == true
+            }
+        }
+        let ids = store.tabs(inGroup: TabGroup.agentID).map(\.id)
+        guard answer.text == "Browser tools verified", ids.count == 1, store.selected == original,
+              sawLiveTool, answer.agentTools?.map(\.status) == Array(repeating: "completed", count: 5),
+              answer.agentBlocks?.map(\.kind) == ["tool", "tool", "tool", "tool", "tool", "text"],
+              answer.agentTools?.last?.title.hasPrefix("关闭标签页") == true,
+              store.tabRows == [.group(TabGroup.agentID), .tab(original)],
+              let id = ids.first, let page = store.agentPage(id),
+              page.webView.window == nil,
+              store.previewMovingGroup(TabGroup.agentID, to: store.tabs.count) == nil
+        else { throw PerchError("Agent tabs escaped their pinned group or changed the selected tab") }
+        let mcp = ACPBrowserServer()
+        let endpoint = try await mcp.start()
+        defer { mcp.close() }
+        mcp.pages = pages
+        func rpc(_ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
+            var request = URLRequest(url: URL(string: endpoint["url"] as! String)!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            for header in endpoint["headers"] as! [[String: String]] {
+                request.setValue(header["value"], forHTTPHeaderField: header["name"]!)
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return response?["result"] as? [String: Any] ?? [:]
+        }
+        let list = try await rpc("tools/list")
+        let names = (list["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        let scrolled = try await rpc("tools/call", ["name": "scroll_page", "arguments": ["page_id": id.uuidString, "direction": "up"]])
+        let toolText = (scrolled["content"] as? [[String: String]])?.first?["text"] ?? ""
+        guard names == ["get_page_html", "open_page", "read_page", "scroll_page", "close_page"],
+              toolText.contains("Authenticated viewport") else { throw PerchError("HTTP MCP did not list or execute browser tools") }
+        store.activate(id)
+        let call = AIPageToolCall(id: "handoff", name: "close_page", arguments: "{\"page_id\":\"\(id)\"}")
+        let denied = try await pages.result(call)
+        guard denied.contains("正在由用户查看"), store.selected == id else { throw PerchError("Agent closed a page taken over by the user") }
+        pages.invalidate()
+        do {
+            _ = try await pages.result(call)
+            throw PerchError("Invalidated access still allowed browser tools")
+        } catch is CancellationError { }
+        print("PASS: native grouped background browsing, shared HttpOnly login, read and scroll, soft timeout, user takeover")
+    }
+
     static func wait(timeout: TimeInterval = 8, file: StaticString = #fileID, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
@@ -3110,14 +3197,10 @@ enum AISelfCheck {
         store.ai.draftReferences[editOwner] = [closedPage.id]
         store.close(closedPage.id)
         precondition(store.ai.draftClosedReferences[editOwner]?.last?.title == "Reopen fixture")
-        let selectedChat = store.selected
-        let restored = store.restoreReference(store.ai.draftClosedReferences[editOwner]!.last!)
-        precondition(restored != nil && store.selected == selectedChat && store.chatOwner == editOwner)
-        let tabsAfterReopen = store.tabs.count
-        precondition(store.restoreReference(store.ai.draftClosedReferences[editOwner]!.last!) === restored && store.tabs.count == tabsAfterReopen)
-        precondition(store.restoreReference(AIPageReference(title: "invalid", url: URL(string: "file:///tmp"))) == nil)
+        let closedReference = store.ai.draftClosedReferences[editOwner]!.last!
+        precondition(store.referenceBrowser(closedPage.id) == nil && !store.loadedReferencePages.contains(where: closedReference.matches))
         precondition(forkOwner != editOwner)
-        print("PASS: rewind/Fork preview and native Esc, Ctrl/Shift selection, same-tab new conversation, contained plus, hover archive and reference recovery")
+        print("PASS: rewind/Fork preview and native Esc, Ctrl/Shift selection, same-tab new conversation, contained plus, hover archive and closed reference remains unavailable")
         // Long-answer native wheel coverage runs in readingUI below against this same page.
         var queueConfig = config
         queueConfig.baseURL = config.baseURL.replacingOccurrences(of: "/v1", with: "/slow")
