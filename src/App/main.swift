@@ -190,7 +190,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     var onVisit: ((String, String) -> Void)?
     var onTitleChanged: ((String) -> Void)?
-    var onHomeChanged: ((Bool) -> Void)?
+    var onPageChanged: ((Bool) -> Void)?
     var onNewTab: ((URL, Bool) -> Void)?
     var onOpenInPerch: ((URL) -> Void)?
     var onBookmark: (() -> Void)?
@@ -262,7 +262,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         super.init()
         settingsPage.onRouteChanged = { [weak self] url in
             guard let self else { return }
-            if self.pendingHistoryItem === self.webView.backForwardList.currentItem { self.pendingHistoryItem = nil }
             self.address = self.displayAddress(url)
             self.syncNavigationState()
             self.onVisit?(url.absoluteString, self.title)
@@ -432,12 +431,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return provisionalFailure || (webView.isLoading && current.url != webView.url)
     }
     private func syncNavigationState() {
+        if let target = pendingHistoryItem, target === webView.backForwardList.currentItem, webView.url == target.url {
+            pendingHistoryItem = nil
+        }
         loading = webView.isLoading
         if let target = pendingHistoryItem, let index = historyItems.firstIndex(where: { $0 === target }) {
             canGoBack = index > 0; canGoForward = index < historyItems.count - 1
         } else {
             canGoBack = webView.canGoBack || canCancelNewNavigation
             canGoForward = webView.canGoForward
+        }
+        // URL can change before the current history item; publish when native navigation state agrees.
+        if nextAfterInitialLoad == nil, let url = webView.url, url == webView.backForwardList.currentItem?.url,
+           address == displayAddress(url) {
+            onPageChanged?(isHome)
         }
     }
     func goBack() { navigateHistory(-1) }
@@ -498,7 +505,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if SettingsRoute(webView.url) != nil { settingsPage.start() }
         address = displayAddress(webView.url)
         favicon.commit(webView.url)
-        if nextAfterInitialLoad == nil { onHomeChanged?(isHome) }
         syncNavigationState()
     }
 
@@ -616,7 +622,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
         address = displayAddress(document); error = nil; syncNavigationState()
-        onHomeChanged?(document == nil || document == HomeHistoryPage.url || HomeHistoryPage.matches(document))
+        onPageChanged?(document == nil || document == HomeHistoryPage.url || HomeHistoryPage.matches(document))
     }
 
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
@@ -963,7 +969,7 @@ final class Store: ObservableObject {
             view.onUserNavigation = { [weak self] in self?.releaseAgentPage(id) }
             view.historyPage.store = self
             view.settingsPage.store = self
-            view.onHomeChanged = { [weak self, weak view] home in
+            view.onPageChanged = { [weak self, weak view] home in
                 guard let self, let view, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 let title = home ? (view.address.isEmpty ? "新标签页" : HomeHistoryPage.title) :
                     (view.title.isEmpty ? URL(string: view.address)?.host ?? view.address : view.title)

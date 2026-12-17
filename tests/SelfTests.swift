@@ -4273,6 +4273,41 @@ enum NavigationSelfCheck {
         let homeBrowser = store.browser!
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.webView.title == "a" && !homeBrowser.loading && homeBrowser.canGoBack }
         print("PASS: first home URL navigation establishes a back entry")
+        func checkSavedAddress(_ path: String) async throws {
+            let expected = baseURL + "/nav/" + path
+            do { try await wait { store.tabs.first(where: { $0.id == homeID })?.address == expected } }
+            catch {
+                throw PerchError("Expected saved URL \(expected); tab=\(store.tabs.first(where: { $0.id == homeID })?.address ?? "missing"), browser=\(homeBrowser.address), current=\(homeBrowser.webView.url?.absoluteString ?? "nil")")
+            }
+            let saved = try JSONDecoder().decode([Tab].self, from: defaults.data(forKey: "tabs")!)
+            guard saved.first(where: { $0.id == homeID })?.address == expected else {
+                throw PerchError("Committed URL was not persisted: \(path)")
+            }
+        }
+        _ = try await homeBrowser.webView.evaluateJavaScript("history.pushState({}, '', '/nav/conversation-2'); true")
+        try await checkSavedAddress("conversation-2")
+        _ = try await homeBrowser.webView.evaluateJavaScript("history.replaceState({}, '', '/nav/conversation-3'); true")
+        try await checkSavedAddress("conversation-3")
+        homeBrowser.goBack()
+        try await checkSavedAddress("a")
+        homeBrowser.goForward()
+        try await checkSavedAddress("conversation-3")
+        let historyCount = store.history.count
+        store.settings.historyRecordingEnabled = false
+        _ = try await homeBrowser.webView.evaluateJavaScript("location.hash = 'reply'; true")
+        try await checkSavedAddress("conversation-3#reply")
+        guard store.history.count == historyCount else { throw PerchError("URL persistence changed disabled browsing history") }
+        let restored = Store(defaults: defaults)
+        guard restored.tabs.first(where: { $0.id == homeID })?.address == baseURL + "/nav/conversation-3#reply" else {
+            throw PerchError("Restart restored an outdated same-document URL")
+        }
+        restored.browser?.webView.stopLoading()
+        store.settings.historyRecordingEnabled = true
+        homeBrowser.goBack()
+        try await checkSavedAddress("conversation-3")
+        homeBrowser.goBack()
+        try await checkSavedAddress("a")
+        print("PASS: pushState, replaceState, hash and back/forward persist committed tab URLs independently of browsing history and restore on restart")
         homeBrowser.goBack()
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && homeBrowser.isHome && !homeBrowser.loading }
         print("PASS: first back restores native home")
