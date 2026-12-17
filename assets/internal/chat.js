@@ -371,7 +371,7 @@
     }
     card.pendingReasoning=null;
     const atBottom=root.scrollHeight-root.clientHeight-root.scrollTop<4;
-    value ||= '';
+    value = (value || '').trimStart();
     const previous = root.textContent;
     if (previous !== value) {
       const animate = active && atBottom && card.reasoning.open && root.isConnected && canReveal();

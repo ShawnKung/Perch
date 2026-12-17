@@ -604,6 +604,25 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         web.controller?.update()
         try await waitFor(web, "!!window.fixtureState")
+        _ = try await web.callAsyncJavaScript(#"""
+            const saved=window.fixtureState, state=JSON.parse(JSON.stringify(saved));
+            const answer={...state.messages.find(m=>m.role==='assistant'),id:'thought-gap-fixture'};
+            state.messages.push(answer);
+            const first='第一段思考', second='\n\n第二段思考\n保留段内换行';
+            answer.reasoning=first+second;
+            answer.agentTools=[{id:'read',title:'读取网页',status:'completed'}];
+            answer.agentBlocks=[{id:'first',kind:'thought',start:0,end:first.length},
+                {id:'tool',kind:'tool',toolID:'read'},
+                {id:'second',kind:'thought',start:first.length,end:answer.reasoning.length},
+                {id:'answer',kind:'text',start:0,end:answer.text.length}];
+            try {
+              window.perchUpdate(state);
+              const steps=document.querySelectorAll('[data-id="thought-gap-fixture"] .message-timeline [data-block="thought"]');
+              steps[1].open=true;
+              const text=steps[1].querySelector('.reasoning-text');
+              if(text.textContent!=='第二段思考\n保留段内换行')throw new Error('Thought after tool displays a leading blank line');
+            } finally {window.perchUpdate(saved);}
+            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, """
             document.querySelectorAll('.markdown math').length===2 &&
             document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
