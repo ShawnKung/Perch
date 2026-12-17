@@ -879,6 +879,19 @@
   const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
   const choiceLabel = (option,choice) => option?.category==='thought_level'&&/^provider default$/i.test(choice?.name||'')?'Default':choice?.name||'';
   const selectedOption = option => choiceLabel(option,option?.options.find(o=>o.value===option.currentValue));
+  function positionModels() {
+    const menu=$('models'), button=$('model-button');
+    if(!popupOpen(menu)||button.hidden)return;
+    const anchor=button.getBoundingClientRect();
+    const right=Math.max(12,Math.min(innerWidth-anchor.right,innerWidth-menu.offsetWidth-12));
+    menu.style.right=`${right}px`;
+    menu.style.bottom=`${innerHeight-anchor.top+6}px`;
+    menu.style.setProperty('--model-space',`${Math.max(0,anchor.top-18)}px`);
+  }
+  const modelAnchorObserver=new ResizeObserver(positionModels);
+  for(const id of ['composer-area','toolbar','model-button'])modelAnchorObserver.observe($(id));
+  window.addEventListener('resize',positionModels);
+  $('composer-area').addEventListener('scroll',positionModels,{passive:true});
   function closeModels(restoreFocus=false, immediate=false) {
     const menu=$('models');
     $('model-button').setAttribute('aria-expanded','false');
@@ -928,6 +941,7 @@
   $('model-search').oninput = renderModels;
   function renderModels() {
     if (!state) return;
+    positionModels();
     if(pendingModelChoice && !state.agentConfiguring) {
       const choice=pendingModelChoice, option=(state.agentOptions||[]).find(o=>o.id===choice.option);
       if(choice.provider!==state.providerID||choice.owner!==state.owner||state.error)pendingModelChoice=null;

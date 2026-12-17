@@ -499,6 +499,12 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(web,
             "document.getElementById('models').getAnimations().every(animation=>animation.playState!=='running')")
         try await AIChatPageSelfCheck.check(web, """
+            (()=>{const button=document.getElementById('model-button').getBoundingClientRect();
+              const popup=document.getElementById('models').getBoundingClientRect();
+              return popup.width>0 && Math.abs(button.top-popup.bottom-6)<1 &&
+                Math.abs(popup.right-Math.min(innerWidth-12,Math.max(button.right,popup.width+12)))<1;})()
+            """, "模型菜单没有贴住输入栏的模型按钮")
+        try await AIChatPageSelfCheck.check(web, """
             (()=>{const toggle=document.getElementById('model-agent-switch'), header=document.getElementById('model-header');
               const t=toggle.getBoundingClientRect(), h=header.getBoundingClientRect();
               return !toggle.hidden && toggle.querySelectorAll('button').length===2 && Math.abs(t.right-h.right)<1 &&
