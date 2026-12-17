@@ -1262,6 +1262,30 @@ final class AIController: ObservableObject {
         }
         saveConversations()
     }
+    func rememberTableWidths(conversationID: UUID, messageID: UUID, key: String, widths: [Double]) {
+        guard !key.isEmpty, key.utf8.count <= 16384, !widths.isEmpty, widths.count <= 100,
+              widths.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 100000 }),
+              conversations[conversationID] != nil || sessions.values.contains(where: { $0.id == conversationID }) else { return }
+        func updateMessages(_ messages: inout [AIMessage]) {
+            for index in messages.indices {
+                if messages[index].id == messageID {
+                    if messages[index].tableWidths == nil { messages[index].tableWidths = [:] }
+                    messages[index].tableWidths?[key] = widths
+                }
+                if let tasks = messages[index].researchTasks {
+                    for task in tasks.indices where messages[index].researchTasks?[task].thread != nil {
+                        updateMessages(&messages[index].researchTasks![task].thread!.messages)
+                    }
+                }
+            }
+        }
+        updateConversations([conversationID]) { session in
+            updateMessages(&session.messages)
+            if let children = session.acpChildren {
+                for child in children.indices { updateMessages(&session.acpChildren![child].messages) }
+            }
+        }
+    }
     func renameConversation(_ id: UUID, title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }

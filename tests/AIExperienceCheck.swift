@@ -2238,6 +2238,14 @@ extension AISelfCheck {
         })()
         """) as? Bool
         precondition(tableResult == true)
+        try await AIChatPageSelfCheck.resizeTable(web, world: .page)
+        let preservedWidths = try await web.callAsyncJavaScript("""
+            const before=[...document.querySelectorAll('col')].map(c=>c.style.width);
+            await renderMarkdown(text);
+            return JSON.stringify(before)===JSON.stringify([...document.querySelectorAll('col')].map(c=>c.style.width));
+            """, arguments: ["text": bridge.text + "\n\nColumn resize continuation"], in: nil, contentWorld: .page) as? Bool
+        precondition(preservedWidths == true, "Markdown rerenders must retain user column widths")
+        _ = try await web.evaluateJavaScript("document.querySelector('.table-wrap').scrollLeft=0")
         try await AIChatPageSelfCheck.check(web, """
             [...document.querySelectorAll('button')].every(button=>
                 ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
@@ -2369,10 +2377,12 @@ extension AISelfCheck {
         precondition(!nativeAnchor.preview.popover.isShown,
                      "Removing a source row must cancel its pending native preview")
         print("PASS: native source anchors reuse citation previews and cancel them when leaving the view lifecycle")
-        let viewer = AITable.open(rows: [["Name", "Count"], ["A", "2"]], from: window)!
+        let viewer = AITable.open(rows: [["Name", "Description"],
+            ["A", String(repeating: "长内容拉宽后应该减少换行。", count: 12)]], from: window)!
         try await wait { viewer.loaded }
         let expanded = try await viewer.web.evaluateJavaScript("window.tableExpanded && document.querySelectorAll('.table-tools button').length===2") as? Bool
         precondition(expanded == true && viewer.window.level == window.level)
+        try await AIChatPageSelfCheck.resizeTable(viewer.web, world: .page)
         viewer.window.close()
         print("PASS: WebKit sorting/CSV, 0.6-second citation preview, cancellation, stable message height, popover hover, citation switching and original-link action")
 

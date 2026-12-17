@@ -42,6 +42,7 @@ struct AIMessage: Identifiable, Codable {
     var id = UUID()
     let role: String
     var text: String
+    var tableWidths: [String: [Double]]?
     var quote: AIQuote?
     var source: String?
     var sourceURL: URL?

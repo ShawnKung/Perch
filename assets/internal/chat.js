@@ -101,7 +101,7 @@
       if (root) send('quote',{id:root.closest('.message').dataset.id,text:payload.quote,range:payload.range});
     } else if (payload.removeQuote) {
       send('removeQuote',{id:payload.messageID,text:payload.text});
-    } else send('markdown',{payload});
+    } else send('markdown',{id:payload.messageID,payload});
   };
   window.updateDiagramBounds = () => {};
   const style = node('style'); style.textContent = ''; document.head.append(style);
@@ -296,6 +296,7 @@
 
   async function markdown(card, value, active = false) {
     if (!window.marked || !window.DOMPurify) {text(card.body,'Markdown 组件缺失，请重新安装应用。');return;}
+    window.restoreTableWidths(card.body, value.tableWidths);
     if (card.markdownText === value.text && card.sourcesKey === signature(value.searchSources || [])) return;
     const selection = window.answerSelection?.();
     if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(card.body)) {
@@ -1190,6 +1191,7 @@
       fadePopup($('mentions'),false,{immediate:true});
     }
     state=next;window.quoteEnabled=!state.archived&&!state.child;
+    document.documentElement.dataset.parentConversation = state.parentConversation;
     if(changed && (history.state?.child!==state.child || history.state?.parent!==state.parentConversation)) {
       history.replaceState({parent:state.parentConversation,child:state.child},'',state.child?`#subagent/${state.child}`:location.pathname || '/');
     }

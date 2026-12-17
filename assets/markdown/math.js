@@ -61,6 +61,7 @@
       tokenizer(src) {return formula(src);},renderer:placeholder}
   ]});
   window.perchRenderMarkdown = (root,text,options,sanitizeOptions) => {
+    window.preserveTableSizes?.(root);
     formulas = [];
     key = Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
     const html = marked.parse(text,options), captured = formulas;
