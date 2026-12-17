@@ -177,6 +177,7 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - `chat.js` 使用 Marked 扩展兼容 `**中文句子。**后续中文` 的加粗边界，不改 vendor 或预处理代码/转义文本；背景见 [CommonMark 中文标点讨论](https://talk.commonmark.org/t/bold-failure-in-chinese-sentence-because-of-the-usage-of-chinese-punctuation-is-different-from-english/3478)。来源卡片优先匹配搜索元数据，普通 HTTP(S) 链接使用标题/域名回退，按实际行框定位。搜索列表复用同一原生来源弹窗；正文链接、列表按钮和卡片原链接通过显式回调交给 Store.openReferencedPage，网页菜单与预览同样在 Perch 内打开。
 - Markdown 网页视图进入窗口时与浏览器网页视图一样开启 acceptsMouseMovedEvents。实机已观察到嵌入 SwiftUI 滚动容器的 WebKit 在正确原生命中、DOM 坐标命中链接时仍不更新 DOM 悬停状态；正文引用因此在现有原生事件监听中通过实际鼠标位置和 DOM 命中判定悬停，不拦截鼠标事件，不依赖 WebKit 私有跟踪区 owner。非嵌入网页保留 DOM 悬停，键盘聚焦共用同一引用状态；移动到同一链接不重置 600 毫秒延迟，离开、拖动选择、重绘及滚动清理预览。来源链接保留行内排版，纵向内边距覆盖文字下沿和虚线下划线附近的命中区域。悬停回归使用完整 Panel、RootHostingView 和 RootView，确认窗口命中正文后通过 NSApp.sendEvent 派发连续 NSEvent，验证停留、切换与离开；不能用直接调用 WebKit 跟踪区 owner 或 JavaScript dispatchEvent 代替应用事件路径。
 - 内嵌 WKWebView 不吞掉正文纵向滚轮；图表区域保留 WebKit 缩放，代码和表格保留横向滚动。交互区域按当前可见视口判断，监听按生命周期清理。
+- 聊天、独立 Markdown 和展开窗口共用 `tables.js` 的列宽调整：表头分隔线通过 Pointer Events 与指针捕获处理拖动，首次调整冻结各列当前宽度，以 `colgroup` 和固定表格布局只改变目标列；最小列宽 64px，超宽在表格容器中横向滚动。分隔线支持左右键微调，与表头排序分开。`perchRenderMarkdown` 替换正文前保存列宽和横向位置，仅对位置及表头一致的表格恢复，不修改正文或导出数据。消息可选字段 `tableWidths` 按表格位置与表头保存列宽，拖动结束或键盘微调完成后复用对话存档原子写入；旧存档兼容，切换和重启恢复，删除对话一并清理。展开窗口复制原对话、消息和表格身份，切换对话后仍保存回原消息，已删除对话不会被重新创建。
 - 图表平移和缩放不改变消息高度，源码切换保留状态；PNG 从完整净化 SVG 导出，不保存平移后的截屏。
 - 图表窗口独立于 Markdown 生命周期，关闭移除桥和引用。HTML/SVG 文件预览使用 nonPersistent WebKit 和 sandbox=allow-scripts，不允许 same-origin、网络、文件系统、弹窗、下载或宿主桥。
 - 主题通过 PerchTheme 同步原生 UI 与应用自身 Markdown/图表，原生标签显式刷新；不重建网页或聊天、不改变阅读位置和图表状态，不向真实网页注入主题。

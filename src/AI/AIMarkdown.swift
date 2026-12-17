@@ -373,6 +373,7 @@ struct AIMarkdownView: View {
         var text = ""
         var sources: [AISearchSource] = []
         var quote: ((String) -> Void)?
+        var tableResize: ((String, [Double]) -> Void)?
         var openURL: ((URL) -> Void)? {
             didSet { citationPreview.openURL = openURL }
         }
@@ -473,6 +474,10 @@ struct AIMarkdownView: View {
             handle(body, web: message.webView)
         }
         func handle(_ body: [String: Any], web: WKWebView?) {
+            if let resize = body["tableResize"] as? [String: Any],
+               let key = resize["key"] as? String, let widths = resize["widths"] as? [Double] {
+                tableResize?(key, widths)
+            }
             if let selected = body["quote"] as? String,
                !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, selected.count <= 12000 {
                 quote?(selected)
@@ -508,7 +513,12 @@ struct AIMarkdownView: View {
             if let copy = body["copy"] as? String {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copy, forType: .string)
             }
-            if let rows = body["table"] as? [[String]] { _ = AITable.open(rows: rows, from: web?.window) }
+            if let rows = body["table"] as? [[String]] {
+                let key = body["tableKey"] as? String
+                let save = tableResize
+                _ = AITable.open(rows: rows, from: web?.window, widths: body["tableWidths"] as? [Double],
+                    onResize: { _, widths in if let key { save?(key, widths) } })
+            }
             if let csv = body["csv"] as? String, csv.utf8.count <= 1024 * 1024 {
                 AIGeneratedFile(name: "table.csv", content: "\u{FEFF}" + csv).saveAs(window: web?.window) { result in
                     if case .failure(let error) = result {

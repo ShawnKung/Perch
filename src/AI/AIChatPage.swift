@@ -144,6 +144,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         let messages: [[String: Any]] = value.messages.map { message in
             var result: [String: Any] = [
                 "id": message.id.uuidString, "role": message.role, "text": message.text,
+                "tableWidths": message.tableWidths ?? [:],
                 "providerName": message.providerName ?? acpChild?.displayTitle ?? provider.name, "quote": encoded(message.quote),
                 "references": encoded(message.references), "source": message.source ?? "",
                 "sourceURL": message.sourceURL?.absoluteString ?? "", "reasoning": message.reasoning ?? "",
@@ -506,8 +507,22 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                                     in: nil, in: .defaultClient, completionHandler: nil)
             update(); return
         }
+        if action == "markdown", let payload = body["payload"] as? [String: Any],
+           let resize = payload["tableResize"] as? [String: Any],
+           let parent = (payload["parentConversation"] as? String).flatMap(UUID.init(uuidString:)),
+           let messageID = (payload["messageID"] as? String).flatMap(UUID.init(uuidString:)),
+           let key = resize["key"] as? String, let widths = resize["widths"] as? [Double] {
+            ai.rememberTableWidths(conversationID: parent, messageID: messageID, key: key, widths: widths)
+            update(); return
+        }
         guard body["owner"] as? String == owner.uuidString else { return }
         let id = (body["id"] as? String).flatMap(UUID.init(uuidString:))
+        let parentID = session.id
+        markdown.tableResize = id.map { messageID in
+            { [weak ai = self.ai] key, widths in
+                ai?.rememberTableWidths(conversationID: parentID, messageID: messageID, key: key, widths: widths)
+            }
+        }
         if action == "conversationPath" {
             guard web.window != nil, body["parent"] as? String == session.id.uuidString else { return }
             if body["id"] != nil {
