@@ -127,7 +127,58 @@
     path.setAttribute('d','M8 2 2 8l6 6');icon.append(path);
     button.classList.add('settings-back');button.prepend(icon);return button;
   }
-  let openMenu;
+  let openMenu, openHint;
+  function hintPopup(...content) {
+    const wrap=make('span','','hint'), trigger=make('button','','hint-trigger'), popup=make('span','','hint-popup'),
+      svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+      ring=document.createElementNS(svg.namespaceURI,'circle'),
+      stem=document.createElementNS(svg.namespaceURI,'path'),
+      dot=document.createElementNS(svg.namespaceURI,'circle');
+    trigger.type='button';
+    trigger.setAttribute('aria-label','查看缺少的依赖与安装方式');
+    trigger.setAttribute('aria-expanded','false');
+    svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');
+    ring.setAttribute('cx','8');ring.setAttribute('cy','8');ring.setAttribute('r','6.25');
+    stem.setAttribute('d','M8 4.6v4');
+    dot.setAttribute('cx','8');dot.setAttribute('cy','11.05');dot.setAttribute('r','.7');
+    dot.setAttribute('fill','currentColor');dot.setAttribute('stroke','none');
+    svg.append(ring,stem,dot);trigger.append(svg);
+    popup.setAttribute('role','tooltip');popup.hidden=true;popup.append(...content);
+    wrap.append(trigger,popup);
+    let hideTimer;
+    const hint={wrap,trigger,popup,setOpen};
+    function place() {
+      const anchor=trigger.getBoundingClientRect(), margin=8;
+      popup.style.left='0px';popup.style.top='0px';
+      const size=popup.getBoundingClientRect();
+      const left=Math.max(margin,Math.min(anchor.left-6,innerWidth-size.width-margin));
+      let top=anchor.bottom+8;
+      if(top+size.height>innerHeight-margin)top=anchor.top-size.height-8;
+      popup.style.left=`${left}px`;popup.style.top=`${Math.max(margin,top)}px`;
+    }
+    function setOpen(open, immediate=false) {
+      clearTimeout(hideTimer);
+      if(open) {
+        if(openHint&&openHint!==hint)openHint.setOpen(false,true);
+        openHint=hint;
+        if(!popup.hidden&&!popup.inert)return;
+        popup.hidden=false;popup.inert=true;
+        trigger.setAttribute('aria-expanded','true');
+        place();
+      } else {
+        if(openHint===hint)openHint=null;
+        if(popup.hidden||popup.inert)return;
+        trigger.setAttribute('aria-expanded','false');
+      }
+      window.perchFadePopup(popup,open,{immediate,duration:open?160:200});
+    }
+    const schedule=()=>{clearTimeout(hideTimer);hideTimer=setTimeout(()=>setOpen(false),320);};
+    wrap.addEventListener('pointerenter',()=>setOpen(true));
+    wrap.addEventListener('pointerleave',schedule);
+    wrap.addEventListener('focusin',()=>setOpen(true));
+    wrap.addEventListener('focusout',event=>{if(!wrap.contains(event.relatedTarget))schedule();});
+    return hint;
+  }
   function dropdown(node, trigger, panel, position) {
     const popup={node, trigger, panel, setOpen};
     panel.hidden=true;
@@ -158,6 +209,7 @@
     });
   }
   document.addEventListener('click',event=>{
+    if(openHint&&!openHint.wrap.contains(event.target))openHint.setOpen(false);
     if(!openMenu||event.target.closest('.perch-select-options'))return;
     if(!openMenu.node.contains(event.target))openMenu.setOpen(false);
     else if(openMenu.panel.contains(event.target)&&event.target.closest('button')) {
@@ -166,14 +218,24 @@
     }
   });
   document.addEventListener('keydown',event=>{
-    if(!openMenu||event.key!=='Escape')return;
+    if(event.key!=='Escape')return;
+    if(openHint) {
+      event.preventDefault();
+      const trigger=openHint.trigger, focused=openHint.wrap.contains(document.activeElement);
+      openHint.setOpen(false,true);
+      if(focused)trigger.focus({preventScroll:true});
+      return;
+    }
+    if(!openMenu)return;
     event.preventDefault();
     const {trigger,setOpen}=openMenu;
     setOpen(false);trigger.focus({preventScroll:true});
   });
   document.addEventListener('scroll',event=>{
+    if(openHint&&!openHint.popup.contains(event.target))openHint.setOpen(false,true);
     if(openMenu&&!openMenu.panel.contains(event.target))openMenu.setOpen(false);
   },true);
+  window.addEventListener('resize',()=>{if(openHint)openHint.setOpen(false,true);});
   // WebKit does not preserve the order of keys in dictionaries from Swift.
   const snapshotKey = value => JSON.stringify(value, (_, item) =>
     item && typeof item === 'object' && !Array.isArray(item)
@@ -346,6 +408,56 @@
     animation('动画时长',slider('aiRevealDuration','动画时长',1000,'ms'),()=>'设为 0 时立即显示新内容。');
     animation('柔边宽度',slider('aiRevealWidth','柔边宽度',1000,'px'),()=>'设为 0 时保留平滑出字，不显示柔边。');
 
+    function hintCode(text, block=false) {
+      const node=make('code',text); if(block)node.className='cmd'; return node;
+    }
+    function hintLine(...parts) {
+      const node=make('span');
+      node.append(...parts.map(part=>typeof part==='string'?document.createTextNode(part):part));
+      return node;
+    }
+    function agentHint(template, p) {
+      const id=template.id;
+      if(id!=='codex'&&id!=='claude')return null;
+      const info=p.install||{}, spec=`${info.package}@${info.version}`;
+      if(p.canPrepare&&p.needsNode)return id==='claude'?[
+        make('strong','缺少 Node.js'),
+        hintLine('检测到的是 JavaScript 版 ',hintCode('claude-agent-acp'),'，需要 Node.js 才能运行。'),
+        hintLine('可自行运行 ',hintCode('brew install node'),' 或安装 Node.js LTS，装好后重新检测。')
+      ]:[
+        make('strong','缺少 Node.js'),
+        hintLine('需要安装 Node.js LTS（自带 npm），没有它无法安装或运行 Codex 适配器。'),
+        hintLine('可自行运行 ',hintCode('brew install node'),' 或下载 Node.js 安装包，装好后重新检测。')
+      ];
+      if(p.canPrepare&&p.needsNPM)return [
+        make('strong','缺少 npm'),
+        hintLine('需要安装 npm，用于安装 Codex 适配器；npm 通常随 Node.js 一起安装。'),
+        hintLine('可自行重新安装 Node.js，或运行 ',hintCode('brew install node'),'，装好后重新检测。')
+      ];
+      if(p.canPrepare&&!p.detected)return id==='claude'?[
+        make('strong','缺少 Claude Code'),
+        hintLine('需要安装 ',hintCode('claude-agent-acp'),'（预编译包，自带匹配的 Claude CLI），不需要 Node.js 和 npm。'),
+        hintLine('按下「安装并添加」会下载 ',hintCode(info.asset),' 并校验 SHA-256，解压到 Perch 应用支持目录；也可自行下载同版本压缩包，把 ',hintCode('claude-agent-acp'),' 和 ',hintCode('claude'),' 放进 PATH。')
+      ]:[
+        make('strong','缺少 Codex'),
+        hintLine('需要安装 ',hintCode(spec),'（自带匹配的 Codex CLI）。'),
+        hintLine('按下「安装并添加」会执行：'),
+        hintCode(`npm install --ignore-scripts --save-exact ${spec}`,true),
+        hintLine('装到 Perch 应用支持目录；也可自行运行 ',hintCode(`npm install -g ${spec}`),'。')
+      ];
+      if(p.needsAdapter)return id==='claude'?[
+        make('strong','缺少 ACP 适配器'),
+        hintLine('需要安装 ',hintCode('claude-agent-acp'),'（已检测到 Claude CLI）。'),
+        hintLine('按下「安装并添加」会下载 ',hintCode(info.asset),' 并校验 SHA-256，解压到 Perch 应用支持目录；也可自行下载同版本压缩包，把 ',hintCode('claude-agent-acp'),' 和 ',hintCode('claude'),' 放进 PATH。')
+      ]:[
+        make('strong','缺少 ACP 适配器'),
+        hintLine('需要安装 ',hintCode(spec),'（已检测到 Codex CLI）。'),
+        hintLine('按下「安装并添加」会执行：'),
+        hintCode(`npm install --ignore-scripts --save-exact ${spec}`,true),
+        hintLine('装到 Perch 应用支持目录；也可自行运行 ',hintCode(`npm install -g ${spec}`),'。')
+      ];
+      return null;
+    }
     function openAgentTemplate(template) {
       let rendered;
       const cancel=act('取消',()=>{
@@ -360,7 +472,9 @@
       refreshTemplate=replaceTemplate;
       function replaceTemplate() {
         if(state.ai.agentTemplate!==template.id){
-          refreshTemplate=null;agentSetup.hidden=true;agentSetup.replaceChildren();return;
+          refreshTemplate=null;
+          if(openHint&&agentSetup.contains(openHint.wrap))openHint.setOpen(false,true);
+          agentSetup.hidden=true;agentSetup.replaceChildren();return;
         }
         const p=state.ai.agentCandidate, busy=state.ai.preparingAgent;
         const key=JSON.stringify([p,busy]);
@@ -373,8 +487,18 @@
         const use=act(p?.needsAdapter?'安装并添加':'添加',()=>send('useDetectedAgent',{preset:template.id}),'primary');
         use.disabled=busy;
         const actions=p?.canPrepare&&!p.needsNode&&!p.needsNPM?[cancel,use]:[cancel];
-        const card=panel(template.name,description,...actions);
-        card.querySelector('.desc').setAttribute('role','status');
+        const hint=busy||!p?null:agentHint(template,p);
+        const meta=make('div','','ai-meta'), desc=make('small',description,'desc');
+        desc.setAttribute('role','status');
+        meta.append(make('strong',template.name));
+        if(hint) {
+          const row=make('div','','desc-row');
+          row.append(hintPopup(...hint).wrap,desc);
+          meta.append(row);
+        } else meta.append(desc);
+        const card=make('div','','ai-panel');
+        card.append(meta,group(...actions));
+        if(openHint&&agentSetup.contains(openHint.wrap))openHint.setOpen(false,true);
         agentSetup.replaceChildren(card);
       }
     }
@@ -1167,6 +1291,7 @@
       old.focus = old.content.contains(document.activeElement) ? document.activeElement : null;
       old.leave?.();
       openMenu?.setOpen(false,true);
+      openHint?.setOpen(false,true);
       window.perchClearSettingsSecrets();
       old.link.removeAttribute('aria-current');
       old.content.replaceWith(page.content);

@@ -176,7 +176,16 @@ enum ACPIntegrationCheck {
         let legacy = try JSONDecoder().decode(ACPConfiguration.self,
             from: Data(#"{"executable":"/some/bin/traex","arguments":["--acp"],"directory":"/tmp","enabled":true}"#.utf8))
         precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy))
-        print("PASS: discovers executable files and symlinks, generates four ACP launches, preserves legacy configurations")
+        precondition(ACPDiscovery.installInfo(.codex) == ["package": "@agentclientprotocol/codex-acp", "version": "2.16.1"])
+        let claudeInfo = ACPDiscovery.installInfo(.claude)
+        #if arch(arm64)
+        let claudeArch = "arm64"
+        #else
+        let claudeArch = "x64"
+        #endif
+        precondition(claudeInfo == ["version": "0.118.1", "asset": "claude-agent-acp-darwin-\(claudeArch).zip"])
+        precondition(ACPDiscovery.installInfo(.traex).isEmpty && ACPDiscovery.installInfo(.dsh).isEmpty)
+        print("PASS: discovers executable files and symlinks, generates four ACP launches, preserves legacy configurations, exposes adapter install metadata")
     }
 
     static func run(python: String, script: String, pageURL: String) async throws {

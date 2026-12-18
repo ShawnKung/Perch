@@ -66,7 +66,8 @@ extension SettingsPageBridge {
             "agentCandidate": agentCandidate.map { candidate in
                 ["detected": candidate.detected, "needsAdapter": candidate.needsAdapter,
                  "needsNode": candidate.needsNode, "needsNPM": candidate.needsNPM,
-                 "canPrepare": candidate.canPrepare] as [String: Any]
+                 "canPrepare": candidate.canPrepare,
+                 "install": ACPDiscovery.installInfo(candidate.preset)] as [String: Any]
             } as Any? ?? NSNull(),
             "preparingAgent": preparingAgent,
             "draftProvider": providerDraft.map(provider) as Any? ?? NSNull(),

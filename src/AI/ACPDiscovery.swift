@@ -63,6 +63,21 @@ enum ACPDiscovery {
     }
     // Stable releases from the ACP Registry. Upgrade deliberately, independent of launching a session.
     private static let codexVersion = "2.16.1", claudeVersion = "0.118.1"
+    private static let codexPackage = "@agentclientprotocol/codex-acp"
+    private static var claudeAsset: String {
+        #if arch(arm64)
+        return "claude-agent-acp-darwin-arm64.zip"
+        #else
+        return "claude-agent-acp-darwin-x64.zip"
+        #endif
+    }
+    static func installInfo(_ preset: Preset) -> [String: String] {
+        switch preset {
+        case .codex: return ["package": codexPackage, "version": codexVersion]
+        case .claude: return ["version": claudeVersion, "asset": claudeAsset]
+        default: return [:]
+        }
+    }
 
     private static func managedAdapter(_ preset: Preset, home: URL = home) -> URL? {
         let root = agentDirectory(home)
@@ -197,7 +212,7 @@ enum ACPDiscovery {
             try files.createDirectory(at: staged, withIntermediateDirectories: false)
             try run(node, [npm.resolvingSymlinksInPath().path, "install", "--prefix", staged.path,
                            "--registry", "https://registry.npmjs.org", "--no-audit", "--no-fund",
-                           "--ignore-scripts", "--save-exact", "@agentclientprotocol/codex-acp@\(codexVersion)"],
+                           "--ignore-scripts", "--save-exact", "\(codexPackage)@\(codexVersion)"],
                     directory: staging, environment: launchEnvironment(node), timeout: 120)
             guard files.isExecutableFile(atPath: staged.appendingPathComponent("node_modules/.bin/codex-acp").path) else {
                 throw PerchError("Codex 适配器安装不完整。")
@@ -205,12 +220,12 @@ enum ACPDiscovery {
             release = staged
         } else {
             #if arch(arm64)
-            let arch = "arm64", hash = "70b58429c886114e06c808ae7f3fa5367999920d2859eceaff6321aa431cabf0"
+            let hash = "70b58429c886114e06c808ae7f3fa5367999920d2859eceaff6321aa431cabf0"
             #else
-            let arch = "x64", hash = "e3a36cbbeb9bd322ece5c8acd032a07858ad50a3a2f6b26a796caf1d8d7c54a5"
+            let hash = "e3a36cbbeb9bd322ece5c8acd032a07858ad50a3a2f6b26a796caf1d8d7c54a5"
             #endif
             let archive = staging.appendingPathComponent("adapter.zip")
-            let url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v\(claudeVersion)/claude-agent-acp-darwin-\(arch).zip"
+            let url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v\(claudeVersion)/\(claudeAsset)"
             let env = ProcessInfo.processInfo.environment
             try run(URL(fileURLWithPath: "/usr/bin/curl"), ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
                     "--max-filesize", "250000000", "-o", archive.path, url], directory: staging, environment: env, timeout: 120)
