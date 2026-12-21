@@ -402,13 +402,13 @@ struct DownloadToolbarButton: View {
     var body: some View {
         Group {
         if !downloads.records.isEmpty {
-            PerchPopupButton(trigger: {
+            PerchPopupButton(circularFeedback: true, trigger: {
                 ZStack {
                     if let record = downloads.progressRecord {
                         Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
                         DownloadRing(fraction: record.fraction)
                     } else {
-                        Image(systemName: "tray.and.arrow.down").font(.system(size: 12, weight: .medium))
+                        ToolbarIcon(kind: .download)
                     }
                 }.frame(width: 28, height: 28).contentShape(Rectangle())
                     .overlay {

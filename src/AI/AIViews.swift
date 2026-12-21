@@ -393,6 +393,7 @@ struct AIChatSidebar: View {
     @ObservedObject var ai: AIController
     var fullPage = false
     var owner: UUID? = nil
+    var joinedPage = false
     let close: () -> Void
     @State private var showArchived = false
     @State private var confirmClearArchive = false
@@ -404,8 +405,14 @@ struct AIChatSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !fullPage { header; Divider() }
-            GeometryReader { geometry in
+            if !fullPage { header }
+            if fullPage { content }
+            else { content.modifier(ContentChrome(joinedLeading: joinedPage)) }
+        }.font(.system(size: theme.chatFontSize)).clipped()
+            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22), value: store.chatHistoryVisible)
+    }
+    private var content: some View {
+        GeometryReader { geometry in
             HStack(spacing: 0) {
                 if fullPage && store.chatHistoryVisible {
                     history.frame(width: liveHistoryWidth ?? Self.historySize(historyWidth, available: geometry.size.width))
@@ -439,9 +446,7 @@ struct AIChatSidebar: View {
                     }
             }.clipped()
                 .transaction { if historyDragWidth != nil { $0.animation = nil; $0.disablesAnimations = true } }
-            }
-        }.font(.system(size: theme.chatFontSize)).clipped()
-            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22), value: store.chatHistoryVisible)
+        }
     }
     static func historySize(_ width: Double, available: Double) -> Double {
         min(max(width.isFinite ? width : 240, 180), min(360, max(180, available - 285)))
@@ -451,11 +456,10 @@ struct AIChatSidebar: View {
                 Image(systemName: "sparkles").foregroundStyle(Style.accent)
                 Text("AI 聊天").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    Button(action: newChat) { Image(systemName: "square.and.pencil") }.toolbarHint("新对话")
-                        .accessibilityLabel("新对话")
-                    PerchDropdown(trigger: {
-                        Image(systemName: "clock").frame(width: 22, height: 24)
+                HStack(spacing: 3) {
+                    ToolbarIconButton(kind: .compose, label: "新对话", action: newChat)
+                    PerchDropdown(circularFeedback: true, trigger: {
+                        ToolbarIcon(kind: .history).frame(width: 28, height: 28)
                     }) { dismiss in
                         let records = ai.conversations(for: store.currentPageURL)
                         if records.isEmpty { Text("此网页暂无历史对话").font(.caption).foregroundStyle(Style.muted).padding(8) }
@@ -472,14 +476,12 @@ struct AIChatSidebar: View {
                         }
                         Divider()
                         PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab) }) { Text("全部历史对话…") }
-                    }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话")
-                    Button { store.openChat(owner: tab) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .toolbarHint("打开完整 Chat").accessibilityLabel("打开完整 Chat")
-                    Button(action: close) { Image(systemName: "sidebar.right") }
-                        .toolbarHint("收起 AI 侧栏").accessibilityLabel("收起 AI 侧栏")
+                    }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话").arrowCursor()
+                    ToolbarIconButton(kind: .expand, label: "打开完整 Chat") { store.openChat(owner: tab) }
+                    ToolbarIconButton(kind: .sidebar, label: "收起 AI 侧栏", action: close)
                 }.frame(height: 28).toolbarHints()
             }.buttonStyle(.plain).padding(.horizontal, 12)
-                .frame(minHeight: 40).background(Style.paper).zIndex(10)
+                .frame(height: RootView.topBarHeight(chat: false)).background(Style.paper).zIndex(10)
     }
     private var chatContent: some View {
         AIChatPage(controller: page, store: store, ai: ai, owner: tab, fullPage: fullPage)

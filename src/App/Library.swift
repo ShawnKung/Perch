@@ -97,44 +97,18 @@ struct WindowControls: NSViewRepresentable {
     }
 }
 
-private struct SidebarChromeShape: Shape {
-    var width: CGFloat
-    let top: CGFloat
-    let filled: Bool
-    var animatableData: CGFloat {
-        get { width }
-        set { width = newValue }
-    }
-    func path(in rect: CGRect) -> Path {
-        let radius = min(Style.chromeRadius, width)
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: top))
-        path.addLine(to: CGPoint(x: width - radius, y: top))
-        path.addArc(tangent1End: CGPoint(x: width, y: top),
-                    tangent2End: CGPoint(x: width, y: top + radius), radius: radius)
-        if filled {
-            path.addLine(to: CGPoint(x: width, y: rect.height))
-            path.addLine(to: CGPoint(x: 0, y: rect.height))
-            path.closeSubpath()
-        }
-        return path
-    }
-}
-
 struct TabSidebar: View, Animatable {
     @ObservedObject private var theme = PerchTheme.shared
     @State private var newTabHovered = false
     @ObservedObject var store: Store
     var compact = false
     var expansion: CGFloat = 1
-    var topBarHeight: CGFloat = 44
     var contentHeight: CGFloat
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(expansion, contentHeight) }
         set { expansion = newValue.first; contentHeight = newValue.second }
     }
     var body: some View {
-        let palette = theme.selection
         GeometryReader { geometry in
             let availableHeight = max(0, geometry.size.height - 81 - (store.availableUpdate == nil ? 0 : 40))
             VStack(alignment: .leading, spacing: 4) {
@@ -173,13 +147,6 @@ struct TabSidebar: View, Animatable {
             }
             .padding(.bottom, 4)
         }.padding(.horizontal, 8).padding(.top, 12)
-            .frame(maxHeight: .infinity).background {
-                GeometryReader { geometry in
-                        let width = geometry.size.width
-                        Style.paper
-                        SidebarChromeShape(width: width, top: topBarHeight, filled: true).fill(Color(palette.sidebar))
-                        SidebarChromeShape(width: width, top: topBarHeight, filled: false).stroke(Color(palette.line), lineWidth: 1)
-                    }.allowsHitTesting(false)
-            }
+            .frame(maxHeight: .infinity)
     }
 }

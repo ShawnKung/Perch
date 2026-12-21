@@ -187,7 +187,7 @@ struct FullChatContent: View {
     let store: Store
     var body: some View {
         AIChatSidebar(store: store, ai: store.ai, fullPage: true, close: {})
-            .modifier(ContentTopChrome(enabled: true))
+            .modifier(ContentChrome())
             .defaultAppStorage(store.defaults)
             .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
     }
@@ -263,23 +263,26 @@ struct TabContentView: View {
             }
             .frame(height: 28).toolbarHints().padding(.horizontal, 8).padding(.leading, controlsInset)
             .padding(.vertical, 8).background(Style.paper).background(WindowDragArea()).zIndex(10)
-            ZStack {
-                if tab?.isChat == true {
-                    Color.clear
-                } else if let browser {
-                    VStack(spacing: 0) {
-                        if let use = store.agentPageUses[tabID] {
-                            AgentPageControls(use: use) { store.toggleAgentPageControl(tabID) }
+            if tab?.isChat == true {
+                // Full Chat is hosted separately and owns the only content outline.
+                Color.clear
+            } else {
+                ZStack {
+                    if let browser {
+                        VStack(spacing: 0) {
+                            if let use = store.agentPageUses[tabID] {
+                                AgentPageControls(use: use) { store.toggleAgentPageControl(tabID) }
+                            }
+                            ZStack { BrowserTabContent(browser: browser) }
                         }
-                        ZStack { BrowserTabContent(browser: browser) }
-                    }
-                    .overlay {
-                        AgentPageGlow(active: store.agentPageUses[tabID]?.agentControlsPage == true)
-                    }
-                } else if tab?.isHome == false {
-                    Style.paper
-                } else { HomeScreen(page: page) }
-            }.modifier(ContentTopChrome(enabled: true))
+                        .overlay {
+                            AgentPageGlow(active: store.agentPageUses[tabID]?.agentControlsPage == true)
+                        }
+                    } else if tab?.isHome == false {
+                        Style.paper
+                    } else { HomeScreen(page: page) }
+                }.modifier(ContentChrome(joinedTrailing: store.aiVisible))
+            }
         }
         .overlayPreferenceValue(BookmarkButtonAnchor.self) { anchor in
             GeometryReader { geometry in

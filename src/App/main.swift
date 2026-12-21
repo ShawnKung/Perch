@@ -12,7 +12,8 @@ enum Style {
     static var hover: Color { Color(PerchTheme.shared.selection.hover) }
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
-    static let chromeRadius: CGFloat = 10
+    static let windowBody = Color(red: 245.0 / 255, green: 247.0 / 255, blue: 250.0 / 255)
+    static let chromeRadius: CGFloat = 8
 }
 
 struct Site: Identifiable, Codable {
@@ -2049,11 +2050,12 @@ extension View {
 }
 
 struct PerchDropdown<Trigger: View, Rows: View>: View {
+    var circularFeedback = false
     @ViewBuilder let trigger: () -> Trigger
     @ViewBuilder let rows: (@escaping () -> Void) -> Rows
 
     var body: some View {
-        PerchPopupButton(maxHeight: 290, trigger: trigger) { dismiss in
+        PerchPopupButton(maxHeight: 290, circularFeedback: circularFeedback, trigger: trigger) { dismiss in
             VStack(alignment: .leading, spacing: 2) { rows(dismiss) }
                 .frame(minWidth: 150, maxWidth: 290).fixedSize(horizontal: true, vertical: true)
                 .padding(5)
@@ -2064,6 +2066,7 @@ struct PerchDropdown<Trigger: View, Rows: View>: View {
 struct PerchPopupButton<Trigger: View, Content: View>: View {
     @StateObject private var dropdown = PerchDropdownWindow()
     var maxHeight: CGFloat? = nil
+    var circularFeedback = false
     @ViewBuilder let trigger: () -> Trigger
     @ViewBuilder let content: (@escaping () -> Void) -> Content
 
@@ -2072,7 +2075,11 @@ struct PerchPopupButton<Trigger: View, Content: View>: View {
             if dropdown.presented { dropdown.dismiss(); return }
             dropdown.show(content { [weak controller = dropdown] in controller?.dismiss() }, maxHeight: maxHeight)
         } label: {
-            trigger().contentShape(Rectangle())
+            if circularFeedback {
+                trigger().modifier(ToolbarCircleFeedback(active: dropdown.presented))
+            } else {
+                trigger().contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityValue(dropdown.presented ? "已展开" : "已收起")
@@ -2235,6 +2242,111 @@ struct GlyphButton: View {
     }
 }
 
+struct ToolbarCircleFeedback: ViewModifier {
+    var active = false
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(active ? Style.accent : Style.muted)
+            .background(active ? Style.mint : hovered ? Style.hover : Color.clear, in: Circle())
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
+    }
+}
+
+struct ToolbarIcon: View {
+    enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar }
+    let kind: Kind
+
+    var body: some View {
+        Canvas { context, size in
+            var context = context
+            context.scaleBy(x: size.width / 24, y: size.height / 24)
+            var path = Path()
+            var filled = Path()
+            func line(_ points: CGPoint...) {
+                guard let first = points.first else { return }
+                path.move(to: first)
+                for point in points.dropFirst() { path.addLine(to: point) }
+            }
+            switch kind {
+            case .ai:
+                let top = CGPoint(x: 10.5, y: 3.5)
+                path.move(to: top)
+                path.addQuadCurve(to: CGPoint(x: 18.5, y: 11.5), control: CGPoint(x: 12, y: 10))
+                path.addQuadCurve(to: CGPoint(x: 10.5, y: 19.5), control: CGPoint(x: 12, y: 13))
+                path.addQuadCurve(to: CGPoint(x: 2.5, y: 11.5), control: CGPoint(x: 9, y: 13))
+                path.addQuadCurve(to: top, control: CGPoint(x: 9, y: 10))
+                line(.init(x: 19, y: 3), .init(x: 19, y: 8))
+                line(.init(x: 16.5, y: 5.5), .init(x: 21.5, y: 5.5))
+            case .pin, .pinned:
+                line(.init(x: 8, y: 3), .init(x: 16, y: 3))
+                line(.init(x: 9, y: 3), .init(x: 9, y: 9), .init(x: 6, y: 13), .init(x: 6, y: 15),
+                     .init(x: 18, y: 15), .init(x: 18, y: 13), .init(x: 15, y: 9), .init(x: 15, y: 3))
+                if kind == .pinned { filled = path }
+                line(.init(x: 12, y: 15), .init(x: 12, y: 21))
+            case .download:
+                line(.init(x: 12, y: 3.5), .init(x: 12, y: 14.5))
+                line(.init(x: 8, y: 10.5), .init(x: 12, y: 14.5), .init(x: 16, y: 10.5))
+                line(.init(x: 5, y: 16), .init(x: 5, y: 20), .init(x: 19, y: 20), .init(x: 19, y: 16))
+            case .more:
+                for y in [4.0, 10.35, 16.7] {
+                    filled.addEllipse(in: CGRect(x: 10.35, y: y, width: 3.3, height: 3.3))
+                }
+            case .compose:
+                path.move(to: .init(x: 12, y: 5))
+                path.addLine(to: .init(x: 6, y: 5))
+                path.addQuadCurve(to: .init(x: 4, y: 7), control: .init(x: 4, y: 5))
+                path.addLine(to: .init(x: 4, y: 18))
+                path.addQuadCurve(to: .init(x: 6, y: 20), control: .init(x: 4, y: 20))
+                path.addLine(to: .init(x: 17, y: 20))
+                path.addQuadCurve(to: .init(x: 19, y: 18), control: .init(x: 19, y: 20))
+                path.addLine(to: .init(x: 19, y: 12))
+                line(.init(x: 10, y: 14), .init(x: 10.5, y: 11), .init(x: 17.5, y: 4))
+                path.addQuadCurve(to: .init(x: 20, y: 6.5), control: .init(x: 20, y: 3.5))
+                path.addLine(to: .init(x: 13, y: 13.5))
+                path.closeSubpath()
+            case .history:
+                path.addEllipse(in: CGRect(x: 3.5, y: 3.5, width: 17, height: 17))
+                line(.init(x: 12, y: 7.4), .init(x: 12, y: 12.2), .init(x: 8.8, y: 12.2))
+            case .expand:
+                line(.init(x: 9, y: 5), .init(x: 5, y: 5), .init(x: 5, y: 9))
+                line(.init(x: 15, y: 19), .init(x: 19, y: 19), .init(x: 19, y: 15))
+                line(.init(x: 5, y: 5), .init(x: 10, y: 10))
+                line(.init(x: 19, y: 19), .init(x: 14, y: 14))
+            case .sidebar:
+                path.addRoundedRect(in: CGRect(x: 3.5, y: 5, width: 17, height: 14), cornerSize: CGSize(width: 2, height: 2))
+                line(.init(x: 14.8, y: 5), .init(x: 14.8, y: 19))
+                line(.init(x: 17.1, y: 9.2), .init(x: 18, y: 9.2))
+                line(.init(x: 17.1, y: 12.2), .init(x: 18, y: 12.2))
+            }
+            context.fill(filled, with: .foreground)
+            context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 15, height: 15)
+        .rotationEffect(.degrees(kind == .pin ? 37 : 0))
+        .accessibilityHidden(true)
+    }
+}
+
+struct ToolbarIconButton: View {
+    let kind: ToolbarIcon.Kind
+    let label: String
+    var active = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ToolbarIcon(kind: kind).frame(width: 28, height: 28)
+                .modifier(ToolbarCircleFeedback(active: active))
+        }
+        .buttonStyle(.plain).toolbarHint(label).accessibilityLabel(label).arrowCursor()
+    }
+}
+
 struct WebContent: NSViewRepresentable {
     let browser: Browser
     func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
@@ -2346,8 +2458,7 @@ struct BrowserAddressBar: View {
                         .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
                         .padding(.trailing, 3)
                     }
-                }.background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
+                }.background(Style.hover, in: Capsule())
                     .overlay(alignment: .bottomLeading) {
                         if browser.loading {
                             let progress = min(max(browser.progress.isFinite ? browser.progress : 0, 0), 1)
@@ -2378,8 +2489,7 @@ struct HomeAddressBar: View {
         entry
             .id(entry.homeTab)
             .resetToolbarHintOnHover()
-            .background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
+            .background(Style.hover, in: Capsule())
             .toolbarAddressVisibility(visible)
     }
 }
@@ -2490,49 +2600,50 @@ struct BrowserZoomControls: View {
     }
 }
 
-struct ContentTopChrome: ViewModifier {
+struct ContentChrome: ViewModifier {
     @ObservedObject private var theme = PerchTheme.shared
-    var enabled = true
+    var joinedLeading = false
+    var joinedTrailing = false
     func body(content: Content) -> some View {
-        content.clipShape(BrowserTopCorners(rounded: enabled))
-            .background(enabled ? Style.paper : Color.clear)
-            .overlay(alignment: .top) {
-                if enabled {
-                    BrowserTopBorder().stroke(Style.line, lineWidth: 1).frame(height: Style.chromeRadius)
-                        .allowsHitTesting(false)
-                }
+        let outline = ContentOutline(joinedLeading: joinedLeading, joinedTrailing: joinedTrailing)
+        return content
+            .background(Style.paper)
+            .clipShape(outline)
+            .overlay {
+                outline.border
+                    .stroke(Color(red: 57.0 / 255, green: 84.0 / 255, blue: 123.0 / 255).opacity(0.30))
+                    .allowsHitTesting(false)
             }
     }
 }
 
-private struct BrowserTopCorners: Shape {
-    var rounded = true
-    func path(in rect: CGRect) -> Path {
-        if !rounded { return Path(rect) }
-        let radius = min(Style.chromeRadius, rect.width / 2, rect.height)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
-        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX + radius, y: rect.minY), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + radius), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
+private struct ContentOutline: Shape {
+    let joinedLeading: Bool
+    let joinedTrailing: Bool
+    var drawsBorder = false
+    var border: Self { Self(joinedLeading: joinedLeading, joinedTrailing: joinedTrailing, drawsBorder: true) }
 
-private struct BrowserTopBorder: Shape {
-    func path(in rect: CGRect) -> Path {
-        let radius = min(Style.chromeRadius - 0.5, (rect.width - 1) / 2, rect.height - 0.5)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX + 0.5, y: rect.maxY))
-        path.addArc(tangent1End: CGPoint(x: rect.minX + 0.5, y: rect.minY + 0.5),
-                    tangent2End: CGPoint(x: rect.minX + radius + 0.5, y: rect.minY + 0.5), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX - radius - 0.5, y: rect.minY + 0.5))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX - 0.5, y: rect.minY + 0.5),
-                    tangent2End: CGPoint(x: rect.maxX - 0.5, y: rect.maxY), radius: radius)
-        return path
+    func path(in bounds: CGRect) -> Path {
+        let inset: CGFloat = drawsBorder ? 0.5 : 0
+        let leading = joinedLeading ? 0 : inset
+        let rect = CGRect(x: bounds.minX + leading, y: bounds.minY + inset,
+                          width: bounds.width - leading - inset, height: bounds.height - 2 * inset)
+        guard rect.width > 0, rect.height > 0 else { return Path() }
+        let radius = min(Style.chromeRadius - (drawsBorder ? 0.5 : 0), rect.width / 2, rect.height / 2)
+        let left = joinedLeading ? 0 : radius
+        let right = joinedTrailing ? 0 : radius
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + left))
+            func corner(_ x: CGFloat, _ y: CGFloat, to next: CGPoint, radius: CGFloat) {
+                if radius == 0 { path.addLine(to: CGPoint(x: x, y: y)) }
+                else { path.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: next, radius: radius) }
+            }
+            corner(rect.minX, rect.minY, to: CGPoint(x: rect.maxX, y: rect.minY), radius: left)
+            corner(rect.maxX, rect.minY, to: CGPoint(x: rect.maxX, y: rect.maxY), radius: right)
+            corner(rect.maxX, rect.maxY, to: CGPoint(x: rect.minX, y: rect.maxY), radius: right)
+            corner(rect.minX, rect.maxY, to: CGPoint(x: rect.minX, y: rect.minY), radius: left)
+            if !drawsBorder || !joinedLeading { path.closeSubpath() }
+        }
     }
 }
 
@@ -2600,23 +2711,6 @@ struct WindowTools: View {
     private let canClearCookies: Bool
     private static let menuIconSize = NSSize(width: 18, height: 18)
     private static let emptyMenuIcon = NSImage(size: menuIconSize, flipped: false) { _ in true }
-    private static let moreIcon: NSImage = {
-        let symbol = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)!
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))!
-        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { bounds in
-            NSGraphicsContext.saveGraphicsState()
-            let transform = NSAffineTransform()
-            transform.translateX(by: bounds.midX, yBy: bounds.midY)
-            transform.rotate(byDegrees: 90)
-            transform.concat()
-            symbol.draw(in: NSRect(x: -symbol.size.width / 2, y: -symbol.size.height / 2,
-                                  width: symbol.size.width, height: symbol.size.height))
-            NSGraphicsContext.restoreGraphicsState()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
     private static let menuIcons: [String: NSImage] = {
         var icons: [String: NSImage] = [:]
         for name in ["bookmark", "clock.arrow.circlepath", "tray.and.arrow.down", "key", "house", "gearshape"] {
@@ -2655,18 +2749,19 @@ struct WindowTools: View {
     var body: some View {
         HStack(spacing: 3) {
             if fit.ai && !chatPage {
-                GlyphButton(symbol: "sparkles", label: "AI 聊天", active: aiVisible, size: 28, symbolSize: 12) {
+                ToolbarIconButton(kind: .ai, label: "AI 聊天", active: aiVisible) {
                     store.aiVisible.toggle()
                 }
             }
             if fit.pin {
-                GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
-                            size: 28, symbolSize: 12, symbolRotation: pinned ? 0 : 45) {
+                ToolbarIconButton(kind: pinned ? .pinned : .pin, label: "窗口置顶", active: pinned) {
                     store.pinned.toggle(); store.changeWindow?()
                 }
             }
             if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() } }
-            PerchDropdown(trigger: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }) { dismiss in
+            PerchDropdown(circularFeedback: true, trigger: {
+                ToolbarIcon(kind: .more).frame(width: 28, height: 28)
+            }) { dismiss in
                 menuButton("回到首页", icon: "house") { dismiss(); store.goHome() }
                 menuButton("书签管理", icon: "bookmark") { dismiss(); store.openBookmarks() }
                 menuButton("历史记录", icon: "clock.arrow.circlepath") { dismiss(); store.openHistory() }
@@ -2801,12 +2896,12 @@ struct RootView: View {
                 let remainingWidth = sidebarAvailable - tabSidebarWidth - dividerWidth
                 let showsAI = store.aiVisible && !store.isChatPage
                 let preferredAIWidth = showsAI ? aiSize(sidebarAvailable) : 0
-                let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth + 1) : 0
+                let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
                 let controlsInset = Self.controlsInset(tabSidebarWidth)
                 let topBarHeight = Self.topBarHeight(chat: store.isChatPage)
                 HStack(spacing: 0) {
                     TabSidebar(store: store, compact: compactTabs, expansion: compactTabs ? 0 : 1,
-                               topBarHeight: topBarHeight, contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
+                               contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
                         .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
                             .easeInOut(duration: TabListContainer.groupAnimationDuration), value: store.tabRows)
                         .frame(width: tabSidebarWidth)
@@ -2833,16 +2928,6 @@ struct RootView: View {
                         .padding(.horizontal, -3)
                         .frame(width: dividerWidth)
                         .allowsHitTesting(dividerWidth > 0)
-                        .background {
-                            VStack(spacing: 0) {
-                                Style.paper.frame(height: topBarHeight)
-                                Style.sidebar
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            Style.line.frame(width: 1, height: max(0, geometry.size.height - topBarHeight - Style.chromeRadius))
-                                .allowsHitTesting(false)
-                        }
                         .accessibilityLabel("侧栏宽度")
                         .accessibilityAdjustableAction { direction in
                             let width = Self.sidebarDragSize((sidebarCollapsed ? 48 : sidebarWidth) +
@@ -2860,11 +2945,11 @@ struct RootView: View {
                             if aiDragWidth == nil { aiDragWidth = aiSize(geometry.size.width) }
                             aiWidth = min(max(aiDragWidth! - translation, 260), 480)
                         }, ended: { aiDragWidth = nil })
-                            .frame(width: 7).padding(.horizontal, -3)
-                            .background(Style.sidebar)
-                            .overlay(Style.line.frame(width: 1).allowsHitTesting(false))
+                            .frame(width: 7).padding(.horizontal, -3.5)
                             .accessibilityLabel("AI 侧栏宽度")
-                        AIChatSidebar(store: store, ai: store.ai) { store.aiVisible = false }
+                        AIChatSidebar(store: store, ai: store.ai, joinedPage: remainingWidth - aiPanelWidth > 1) {
+                            store.aiVisible = false
+                        }
                             .id(store.chatOwner)
                             .frame(width: preferredAIWidth)
                     }.frame(width: aiPanelWidth, alignment: .leading)
@@ -2873,6 +2958,12 @@ struct RootView: View {
                         .transition(.move(edge: .trailing))
                     }
                 }.frame(width: sidebarAvailable, alignment: .leading)
+                .background {
+                    VStack(spacing: 0) {
+                        Style.paper.frame(height: topBarHeight)
+                        Style.windowBody
+                    }.allowsHitTesting(false)
+                }
                 .overlay(alignment: .topLeading) {
                     ZStack(alignment: .topLeading) {
                         let inset = WindowControls.leadingInset(sidebarAvailable)
