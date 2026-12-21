@@ -19,6 +19,8 @@ struct WindowDragArea: NSViewRepresentable {
 }
 
 struct WindowControls: NSViewRepresentable {
+    static func leadingInset(_ width: CGFloat) -> CGFloat { min(12, max(2, width - 48)) }
+
     func makeNSView(context: Context) -> ControlsView { ControlsView() }
     func updateNSView(_ view: ControlsView, context: Context) { view.positionButtons() }
 
@@ -34,11 +36,12 @@ struct WindowControls: NSViewRepresentable {
             windowObservers.forEach(NotificationCenter.default.removeObserver)
             windowObservers.removeAll()
             guard let window else { return }
-            for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification] {
-                windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+            windowObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification,
+                object: window, queue: .main) { [weak self] _ in self?.positionButtons() })
+            windowObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification,
+                object: window, queue: .main) { [weak self] _ in
                     DispatchQueue.main.async { self?.positionButtons() }
                 })
-            }
             positionButtons()
         }
         override func layout() { super.layout(); positionButtons() }
@@ -59,10 +62,16 @@ struct WindowControls: NSViewRepresentable {
         }
         func positionButtons() {
             guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            let width = window.frame.width
+            let leading = WindowControls.leadingInset(width)
+            let buttons = self.buttons
+            let buttonWidth = buttons.map(\.frame.width).max() ?? 14
+            let stride = min(22, max(buttonWidth, (width - leading - 2 - buttonWidth) / 2))
             // Keep the window's own titlebar group so AppKit draws native hover symbols.
             for (index, button) in buttons.enumerated() {
                 guard let parent = button.superview else { continue }
-                let origin = convert(NSPoint(x: CGFloat(index) * 22, y: 7), to: parent)
+                // Anchor to the window while SwiftUI's toolbar layout catches up during resize.
+                let origin = parent.convert(NSPoint(x: leading + CGFloat(index) * stride, y: window.frame.height - 29), from: nil)
                 if button.frame.origin != origin { button.setFrameOrigin(origin) }
                 button.isHidden = false
                 if index > 0 {

@@ -2305,6 +2305,7 @@ struct BrowserAddressBar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
+    let fit: WindowToolbarFit
 
     private func closeBookmarkEditor() {
         if store.bookmarkEditRequest?.ownerID == tabID { store.bookmarkEditRequest = nil }
@@ -2313,28 +2314,38 @@ struct BrowserAddressBar: View {
 
     var body: some View {
         HStack(spacing: 3) {
-                GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
-                    .disabled(!browser.canGoBack)
-                GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
-                    .disabled(!browser.canGoForward)
-                GlyphButton(symbol: browser.loading ? "xmark" : "arrow.clockwise", label: browser.loading ? "停止加载" : "重新加载", size: 28) {
-                    if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() }
+                if fit.back {
+                    GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
+                        .disabled(!browser.canGoBack)
+                }
+                if fit.forward {
+                    GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
+                        .disabled(!browser.canGoForward)
+                }
+                if fit.reload {
+                    GlyphButton(symbol: browser.loading ? "xmark" : "arrow.clockwise", label: browser.loading ? "停止加载" : "重新加载", size: 28) {
+                        if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() }
+                    }
                 }
                 HStack(spacing: 0) {
-                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID)
+                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address)
                         .resetToolbarHintOnHover()
-                    PasswordFillButton(store: store, browser: browser)
-                        .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
-                    let saved = store.bookmark(for: browser.address) != nil
-                    GlyphButton(symbol: saved ? "star.fill" : "star",
-                                label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
-                        store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
+                    if fit.password {
+                        PasswordFillButton(store: store, browser: browser)
+                            .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
                     }
-                    .disabled(URLInput.parse(browser.address, search: false) == nil)
-                    .accessibilityValue(saved ? "已收藏" : "未收藏")
-                    .anchorPreference(key: BookmarkButtonAnchor.self, value: .bounds) { $0 }
-                    .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
-                    .padding(.trailing, 3)
+                    if fit.bookmark {
+                        let saved = store.bookmark(for: browser.address) != nil
+                        GlyphButton(symbol: saved ? "star.fill" : "star",
+                                    label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
+                            store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
+                        }
+                        .disabled(URLInput.parse(browser.address, search: false) == nil)
+                        .accessibilityValue(saved ? "已收藏" : "未收藏")
+                        .anchorPreference(key: BookmarkButtonAnchor.self, value: .bounds) { $0 }
+                        .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
+                        .padding(.trailing, 3)
+                    }
                 }.background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
                     .overlay(alignment: .bottomLeading) {
@@ -2346,9 +2357,10 @@ struct BrowserAddressBar: View {
                                 .accessibilityLabel("网页加载进度")
                                 .accessibilityValue("\(Int(progress * 100))%")
                         }
-                    }
+                    }.toolbarAddressVisibility(fit.address)
         }
         .onChange(of: browser.address) { _ in closeBookmarkEditor() }
+        .onChange(of: fit.bookmark) { if !$0 { closeBookmarkEditor() } }
         .onDisappear { closeBookmarkEditor() }
     }
 }
@@ -2356,8 +2368,11 @@ struct BrowserAddressBar: View {
 struct HomeAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
     private let entry: AddressEntry
-    init(store: Store, tabID: UUID, address: String = "") {
-        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID)
+    private let visible: Bool
+    init(store: Store, tabID: UUID, address: String = "", visible: Bool) {
+        self.visible = visible
+        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID,
+                             visible: visible)
     }
     var body: some View {
         entry
@@ -2365,6 +2380,7 @@ struct HomeAddressBar: View {
             .resetToolbarHintOnHover()
             .background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
+            .toolbarAddressVisibility(visible)
     }
 }
 
@@ -2372,13 +2388,19 @@ struct HomeHistoryAddressBar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
+    let fit: WindowToolbarFit
     var body: some View {
         HStack(spacing: 3) {
-            GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
-                .disabled(!browser.canGoBack)
-            GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
-                .disabled(!browser.canGoForward)
-            HomeAddressBar(store: store, tabID: tabID, address: HomeHistoryPage.matches(URL(string: browser.address)) ? browser.address : "")
+            if fit.back {
+                GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
+                    .disabled(!browser.canGoBack)
+            }
+            if fit.forward {
+                GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
+                    .disabled(!browser.canGoForward)
+            }
+            HomeAddressBar(store: store, tabID: tabID, address: HomeHistoryPage.matches(URL(string: browser.address)) ? browser.address : "",
+                           visible: fit.address)
         }
     }
 }
@@ -2571,6 +2593,7 @@ struct AddSite: View {
 struct WindowTools: View {
     @ObservedObject private var theme = PerchTheme.shared
     let store: Store
+    let fit: WindowToolbarFit
     private let chatPage: Bool
     private let aiVisible: Bool
     private let pinned: Bool
@@ -2612,8 +2635,9 @@ struct WindowTools: View {
     }()
     @State private var cookieTarget: (host: String, store: WKHTTPCookieStore)?
     @State private var confirmingCookies = false
-    init(store: Store) {
+    init(store: Store, fit: WindowToolbarFit) {
         self.store = store
+        self.fit = fit
         chatPage = store.isChatPage; aiVisible = store.aiVisible; pinned = store.pinned
         let scheme = store.browser?.webView.url?.scheme?.lowercased()
         canClearCookies = scheme == "http" || scheme == "https"
@@ -2630,16 +2654,18 @@ struct WindowTools: View {
     }
     var body: some View {
         HStack(spacing: 3) {
-            if !chatPage {
+            if fit.ai && !chatPage {
                 GlyphButton(symbol: "sparkles", label: "AI 聊天", active: aiVisible, size: 28, symbolSize: 12) {
                     store.aiVisible.toggle()
                 }
             }
-            GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
-                        size: 28, symbolSize: 12, symbolRotation: pinned ? 0 : 45) {
-                store.pinned.toggle(); store.changeWindow?()
+            if fit.pin {
+                GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
+                            size: 28, symbolSize: 12, symbolRotation: pinned ? 0 : 45) {
+                    store.pinned.toggle(); store.changeWindow?()
+                }
             }
-            DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() }
+            if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() } }
             PerchDropdown(trigger: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }) { dismiss in
                 menuButton("回到首页", icon: "house") { dismiss(); store.goHome() }
                 menuButton("书签管理", icon: "bookmark") { dismiss(); store.openBookmarks() }
@@ -2767,12 +2793,19 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                let sidebarAvailable = geometry.size.width - (store.aiVisible && !store.isChatPage ? aiSize(geometry.size.width) : 0)
-                let tabSidebarWidth = liveSidebarWidth ?? (sidebarCollapsed ? 48 : Self.sidebarSize(sidebarWidth, available: sidebarAvailable))
+                let sidebarAvailable = geometry.size.width
+                let tabSidebarWidth = min(sidebarAvailable, liveSidebarWidth ??
+                    (sidebarCollapsed ? 48 : Self.sidebarSize(sidebarWidth, available: sidebarAvailable)))
+                let compactTabs = sidebarCollapsed || sidebarAvailable < 145
+                let dividerWidth = min(1, sidebarAvailable - tabSidebarWidth)
+                let remainingWidth = sidebarAvailable - tabSidebarWidth - dividerWidth
+                let showsAI = store.aiVisible && !store.isChatPage
+                let preferredAIWidth = showsAI ? aiSize(sidebarAvailable) : 0
+                let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth + 1) : 0
                 let controlsInset = Self.controlsInset(tabSidebarWidth)
                 let topBarHeight = Self.topBarHeight(chat: store.isChatPage)
                 HStack(spacing: 0) {
-                    TabSidebar(store: store, compact: sidebarCollapsed, expansion: sidebarCollapsed ? 0 : 1,
+                    TabSidebar(store: store, compact: compactTabs, expansion: compactTabs ? 0 : 1,
                                topBarHeight: topBarHeight, contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
                         .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
                             .easeInOut(duration: TabListContainer.groupAnimationDuration), value: store.tabRows)
@@ -2798,6 +2831,8 @@ struct RootView: View {
                         .frame(width: 7, height: max(0, geometry.size.height - topBarHeight - Style.chromeRadius))
                         .padding(.top, topBarHeight + Style.chromeRadius)
                         .padding(.horizontal, -3)
+                        .frame(width: dividerWidth)
+                        .allowsHitTesting(dividerWidth > 0)
                         .background {
                             VStack(spacing: 0) {
                                 Style.paper.frame(height: topBarHeight)
@@ -2818,8 +2853,9 @@ struct RootView: View {
                             } else if !sidebarCollapsed { sidebarWidth = width }
                         }
                     TabContents(store: store, controlsInset: controlsInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if store.aiVisible && !store.isChatPage { HStack(spacing: 0) {
+                        .frame(width: remainingWidth - aiPanelWidth, height: geometry.size.height, alignment: .topLeading)
+                        .clipped()
+                    if showsAI { HStack(spacing: 0) {
                         SidebarResizeHandle(changed: { translation in
                             if aiDragWidth == nil { aiDragWidth = aiSize(geometry.size.width) }
                             aiWidth = min(max(aiDragWidth! - translation, 260), 480)
@@ -2830,26 +2866,31 @@ struct RootView: View {
                             .accessibilityLabel("AI 侧栏宽度")
                         AIChatSidebar(store: store, ai: store.ai) { store.aiVisible = false }
                             .id(store.chatOwner)
-                            .frame(width: aiSize(geometry.size.width))
-                    }.frame(width: aiSize(geometry.size.width) + 1, alignment: .leading)
+                            .frame(width: preferredAIWidth)
+                    }.frame(width: aiPanelWidth, alignment: .leading)
                         .clipped()
+                        .contentShape(.interaction, Rectangle())
                         .transition(.move(edge: .trailing))
                     }
-                }.overlay(alignment: .topLeading) {
+                }.frame(width: sidebarAvailable, alignment: .leading)
+                .overlay(alignment: .topLeading) {
                     ZStack(alignment: .topLeading) {
-                        WindowControls().frame(width: 64, height: 28)
-                            .offset(x: 12, y: 8)
-                        Button { sidebarCollapsed.toggle() } label: {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
+                        let inset = WindowControls.leadingInset(sidebarAvailable)
+                        WindowControls().frame(width: min(64, max(0, sidebarAvailable - inset)), height: 28)
+                            .offset(x: inset, y: 8)
+                        if sidebarAvailable >= 120 {
+                            Button { sidebarCollapsed.toggle() } label: {
+                                Image(systemName: "sidebar.left")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundStyle(Color.gray)
+                            .toolbarHint(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
+                            .toolbarHints()
+                            .accessibilityLabel("切换侧栏")
+                            .offset(x: 84, y: 6)
                         }
-                        .buttonStyle(.plain).foregroundStyle(Color.gray)
-                        .toolbarHint(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
-                        .toolbarHints()
-                        .accessibilityLabel("切换侧栏")
-                        .offset(x: 84, y: 6)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }.animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22),
@@ -2872,7 +2913,7 @@ struct RootView: View {
     }
 
     static func sidebarSize(_ width: Double, available: Double) -> Double {
-        min(max(width.isFinite ? width : 199, 145), min(360, max(145, available - 285)))
+        min(max(width.isFinite ? width : 199, 145), min(360, available))
     }
     static func controlsInset(_ sidebarWidth: Double) -> Double {
         max(0, 109 - sidebarWidth)
@@ -2884,7 +2925,7 @@ struct RootView: View {
         min(max(aiWidth.isFinite ? aiWidth : 320, 260), min(480, max(260, available - (sidebarCollapsed ? 48 : 145) - 240)))
     }
     static func sidebarDragSize(_ width: Double, available: Double) -> Double {
-        min(max(width.isFinite ? width : 199, 48), min(360, max(145, available - 285)))
+        min(max(width.isFinite ? width : 199, 48), min(360, available))
     }
 }
 
@@ -3236,7 +3277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.minSize = NSSize(width: 640, height: 520)
+        panel.minSize = NSSize(width: 50, height: 50)
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
         panel.contentView = RootHostingView(rootView: RootView(store: store))
         panel.bindTabFocus(to: store)
@@ -3459,7 +3500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
         let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
         let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
-        panel.minSize = NSSize(width: min(640, bounds.width), height: min(520, bounds.height))
+        panel.minSize = NSSize(width: min(50, bounds.width), height: min(50, bounds.height))
         panel.maxSize = bounds.size
         if panel.frame != frame { panel.setPlacement(frame, display: true) }
         panel.recordPlacement(in: bounds)

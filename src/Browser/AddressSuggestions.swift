@@ -97,12 +97,22 @@ extension Store {
     }
 }
 
+extension View {
+    func toolbarAddressVisibility(_ visible: Bool) -> some View {
+        frame(width: visible ? nil : 0)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+    }
+}
+
 struct AddressTextField: NSViewRepresentable {
     @ObservedObject private var theme = PerchTheme.shared
     @Binding var text: String
     @Binding var focused: Bool
     let placeholder: String
     var focusShortcut = true
+    var visible = true
     var ownerTab: UUID?
     var focusRequest: UUID?
     var canFocus: (UUID) -> Bool = { _ in true }
@@ -140,7 +150,10 @@ struct AddressTextField: NSViewRepresentable {
         field.setAccessibilityLabel("网址")
         if focusShortcut {
             context.coordinator.observer = NotificationCenter.default.addObserver(forName: .focusAddress, object: nil, queue: .main) {
-                [weak field] _ in field?.window?.makeFirstResponder(field); field?.selectText(nil)
+                [weak field] _ in
+                guard let field, !field.isHidden else { return }
+                field.window?.makeFirstResponder(field)
+                field.selectText(nil)
             }
         }
         return field
@@ -148,6 +161,9 @@ struct AddressTextField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         (field as? Field)?.ownerTab = ownerTab
+        if !visible, field.currentEditor() != nil { field.window?.makeFirstResponder(nil) }
+        field.isHidden = !visible
+        guard visible else { return }
         context.coordinator.requestFocus(field)
         // State redraws must not replace the input method's uncommitted text.
         guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
@@ -161,7 +177,7 @@ struct AddressTextField: NSViewRepresentable {
         func requestFocus(_ field: NSTextField) {
             guard let request = parent.focusRequest else { return }
             DispatchQueue.main.async { [weak self, weak field] in
-                guard let self, let field, self.parent.focusRequest == request,
+                guard let self, let field, !field.isHidden, self.parent.focusRequest == request,
                       self.parent.canFocus(request), let window = field.window,
                       window.makeFirstResponder(field) else { return }
                 field.selectText(nil)
@@ -195,6 +211,7 @@ struct AddressEntry: View {
     var currentAddress = ""
     var focusShortcut = true
     var homeTab: UUID?
+    let visible: Bool
     private let ownerTab: UUID?
     private let focusRequest: UUID?
     private let suggestionRevision: Int
@@ -209,17 +226,19 @@ struct AddressEntry: View {
         let active: Bool
     }
     init(store: Store, currentAddress: String = "", focusShortcut: Bool = true, homeTab: UUID? = nil,
-         ownerTab: UUID? = nil) {
+         ownerTab: UUID? = nil, visible: Bool = true) {
         self.store = store; self.currentAddress = currentAddress
         self.focusShortcut = focusShortcut; self.homeTab = homeTab
+        self.visible = visible
         self.ownerTab = ownerTab ?? homeTab ?? store.selected
-        focusRequest = focusShortcut && self.ownerTab == store.selected ? store.pendingAddressFocus : nil
+        focusRequest = visible && focusShortcut && self.ownerTab == store.selected ? store.pendingAddressFocus : nil
         suggestionRevision = store.suggestionRevision
     }
     private var request: Request { Request(text: text, revision: suggestionRevision, active: focused && editing) }
     private var showsSuggestions: Bool { focused && editing && !items.isEmpty }
     var body: some View {
         AddressTextField(text: $text, focused: $focused, placeholder: "输入网址或搜索", focusShortcut: focusShortcut,
+                         visible: visible,
                          ownerTab: ownerTab,
                          focusRequest: focusRequest,
                          canFocus: { id in store.pendingAddressFocus == id && store.selected == id && !store.isChatPage },

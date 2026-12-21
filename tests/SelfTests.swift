@@ -353,7 +353,9 @@ enum SelfTests {
         precondition(store.settings == lastValid && Store(defaults: defaults).settings == lastValid)
         precondition(RootView.sidebarSize(212, available: 850) == 212)
         precondition(RootView.sidebarSize(212, available: 640) == 212)
-        precondition(RootView.sidebarSize(999, available: 640) == 355)
+        precondition(RootView.sidebarSize(999, available: 640) == 360)
+        precondition(RootView.sidebarSize(212, available: 310) == 212)
+        precondition(RootView.sidebarSize(212, available: 50) == 50)
         precondition(RootView.controlsInset(48) == 61 && RootView.controlsInset(109) == 0,
                      "Narrow top chrome must clear the fixed sidebar toggle")
         precondition(RootView.topBarHeight(chat: false) == 44 && RootView.topBarHeight(chat: true) == 44,
@@ -1481,6 +1483,10 @@ final class LayoutSelfCheck {
                 if CommandLine.arguments.contains("--verify-tab-insertion") {
                     await verifyTabInsertion()
                 }
+                if CommandLine.arguments.contains("--verify-narrow-tabs") {
+                    await verifyNarrowTabs()
+                    await verifyNarrowToolbar()
+                }
                 if CommandLine.arguments.contains("--compact") && CommandLine.arguments.contains("--verify-preview") {
                     verify(width: 32)
                     print("PASS: collapsed tab icon and highlight centers align")
@@ -1643,6 +1649,103 @@ final class LayoutSelfCheck {
         return find(panel.contentView!)!
     }
     func settle() async { try? await Task.sleep(nanoseconds: 350_000_000) }
+    private func verifyNarrowTabs() async {
+        let originalFrame = panel.frame
+        let originalCompact = defaults.bool(forKey: "sidebarHidden")
+        let target = store.tabs[0].id
+        panel.minSize = NSSize(width: 50, height: 50)
+        for (width, compact, chat) in [(310.0, true, true), (310, false, true), (160, false, false),
+                                       (50, false, true), (50, true, false)] {
+            defaults.set(compact, forKey: "sidebarHidden")
+            store.activate(store.tabs[1].id)
+            if chat { store.openChat() } else { store.aiVisible = true }
+            panel.setContentSize(NSSize(width: width, height: 344))
+            await settle()
+            let root = panel.contentView!
+            let list = table()
+            let row = list.ids.firstIndex(of: target)!
+            let cell = list.view(atColumn: 0, row: row, makeIfNecessary: true) as! TabCell
+            let icon = cell.icon.convert(cell.icon.bounds, to: nil)
+            let viewport = root.convert(root.bounds, to: nil)
+            precondition(abs(viewport.width - width) < 1 && viewport.contains(icon) &&
+                         abs(icon.midX - viewport.minX - 24) < 1,
+                         "Tab icon must stay inside the window and aligned to the left at width \(width)")
+            let point = NSPoint(x: icon.midX, y: icon.midY)
+            let hit = root.hitTest(root.superview!.convert(point, from: nil))
+            precondition(hit === list || hit?.isDescendant(of: list) == true,
+                         "Page and Chat must not cover tab click targets at width \(width)")
+            await clickInPanel(point)
+            await settle()
+            precondition(store.selected == target, "The visible tab must be selectable at width \(width)")
+        }
+        defaults.set(originalCompact, forKey: "sidebarHidden")
+        panel.setFrame(originalFrame, display: true)
+        print("PASS: narrow Chat and AI layouts retain visible, clickable tabs down to 50pt")
+    }
+    private func verifyNarrowToolbar() async {
+        SelfTests.prepareAccessibility()
+        defaults.set(true, forKey: "sidebarHidden")
+        store.openSettings(.general)
+        await settle()
+        let root = panel.contentView!
+        let field = addressField()
+        let draft = "unsent toolbar text"
+        let delegate = field.delegate as! AddressTextField.Coordinator
+        field.stringValue = draft
+        delegate.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        let labels: Set<String> = ["切换侧栏", "更多", "后退", "前进", "重新加载", "停止加载",
+                                   "AI 聊天", "收藏当前网页", "窗口置顶"]
+        func toolbarFrames() -> [String: NSRect] {
+            var frames: [String: NSRect] = [:]
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ node: NSObject) {
+                guard visited.insert(ObjectIdentifier(node)).inserted else { return }
+                if node.responds(to: NSSelectorFromString("accessibilityLabel")),
+                   let label = node.value(forKey: "accessibilityLabel") as? String, labels.contains(label),
+                   node.responds(to: NSSelectorFromString("accessibilityFrame")),
+                   let frame = node.value(forKey: "accessibilityFrame") as? NSValue {
+                    frames[label] = panel.convertFromScreen(frame.rectValue)
+                }
+                if node.responds(to: NSSelectorFromString("accessibilityChildren")) {
+                    (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).forEach(visit)
+                }
+            }
+            visit(root)
+            return frames
+        }
+        let widths = [850, 522, 521, 430, 429, 368, 367, 336, 335, 302, 301, 262, 238, 237, 198, 197,
+                      166, 165, 120, 119, 76, 50, 850]
+        for width in widths {
+            panel.setContentSize(NSSize(width: width, height: width == 50 ? 50 : 344))
+            await settle()
+            let frame = root.convert(root.bounds, to: nil)
+            let fit = WindowToolbarFit(width: max(0, CGFloat(width) - 126))
+            let buttons = toolbarFrames()
+            let lights = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map {
+                let button = panel.standardWindowButton($0)!
+                precondition(!button.isHidden)
+                return button.convert(button.bounds, to: nil)
+            }
+            precondition((buttons["切换侧栏"] != nil) == (width >= 120) &&
+                         (buttons["更多"] != nil) == fit.more &&
+                         (buttons["后退"] != nil) == fit.back &&
+                         (buttons["前进"] != nil) == fit.forward &&
+                         (buttons["窗口置顶"] != nil) == fit.pin &&
+                         field.isHidden == !fit.address, "Unexpected toolbar contents at \(width): \(buttons.keys)")
+            if width == 238 {
+                precondition((30...40).contains(field.frame.width),
+                             "Keep a compact, usable address field until the toolbar runs out of room")
+            }
+            let controls = lights + Array(buttons.values) + (fit.address ? [field.convert(field.bounds, to: nil)] : [])
+            for (index, control) in controls.enumerated() {
+                precondition(frame.insetBy(dx: -0.5, dy: -0.5).contains(control) &&
+                             controls.prefix(index).allSatisfy { !$0.intersects(control) },
+                             "Toolbar targets must fit without overlapping at \(width): \(controls)")
+            }
+        }
+        precondition(addressField() === field && field.stringValue == draft, "Narrowing must preserve the address draft")
+        print("PASS: \(widths.count) toolbar widths retain only complete controls and restore the address draft")
+    }
     func verifyTabRename() async throws {
         let target = store.tabs[0].id, selected = store.selected
         let list = table()
