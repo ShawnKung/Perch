@@ -169,13 +169,14 @@ enum ACPIntegrationCheck {
             let config = try ACPDiscovery.configuration(candidate, adapter: candidate.adapter, workspace: workspace)
             let (program, arguments) = expected[candidate.preset]!
             precondition(config.executable == program.path && config.arguments == arguments &&
-                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config))
+                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config) &&
+                         config.iconPreset == preset.rawValue)
             let restored = try JSONDecoder().decode(ACPConfiguration.self, from: JSONEncoder().encode(config))
             precondition(restored == config)
         }
         let legacy = try JSONDecoder().decode(ACPConfiguration.self,
             from: Data(#"{"executable":"/some/bin/traex","arguments":["--acp"],"directory":"/tmp","enabled":true}"#.utf8))
-        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy))
+        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy) && legacy.iconPreset == "traex")
         precondition(ACPDiscovery.installInfo(.codex) == ["package": "@agentclientprotocol/codex-acp", "version": "2.16.1"])
         let claudeInfo = ACPDiscovery.installInfo(.claude)
         #if arch(arm64)
@@ -463,25 +464,38 @@ enum ACPIntegrationCheck {
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
         try await AIChatPageSelfCheck.waitFor(web, """
-            !document.querySelector('#chat-executor').hidden &&
-            document.querySelector('#chat-executor').value === ''
+            document.querySelector('#chat-executor:not([hidden]) .truncate')?.textContent === 'Chat'
             """)
         try await AIChatPageSelfCheck.check(web, """
             (() => {
                 const picker=document.querySelector('#chat-executor'), status=document.querySelector('#chat-status');
                 const rect=picker.getBoundingClientRect(), container=status.getBoundingClientRect(), style=getComputedStyle(picker);
                 return Math.abs(rect.left+rect.width/2-container.left-container.width/2)<1 &&
-                    rect.width>=170 && rect.height>=42 && style.textAlign==='center' &&
-                    style.paddingLeft===style.paddingRight && style.borderTopWidth==='0px' &&
-                    parseFloat(style.borderTopLeftRadius)>=21 && document.querySelector('#chat-status-detail').hidden;
+                    rect.width>=108 && rect.height===34 && style.borderTopLeftRadius==='9px' &&
+                    picker.querySelector('[data-brand=chat]') && document.querySelector('#chat-status-detail').hidden;
             })()
-            """, "New Chat must show a wide centered capsule with centered text and no hint")
+            """, "New Chat must show the centered, compact picker with a Chat icon")
         try await fixture.click("#chat-executor", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            document.querySelector('#perch-select-options')?.getBoundingClientRect().top >
-                document.querySelector('#chat-executor').getBoundingClientRect().bottom
+            document.activeElement?.id==='executor-search' &&
+            document.querySelector('#executor-menu').getBoundingClientRect().top >
+                document.querySelector('#chat-executor').getBoundingClientRect().bottom &&
+            getComputedStyle(document.activeElement).outlineStyle==='none' &&
+            document.querySelector('#executor-option-chat[aria-selected=true] > svg') &&
+            document.querySelectorAll('#executor-list [role=group]').length===2
             """)
-        try await fixture.click("#perch-select-options [data-option='1']", web: web)
+        try await fixture.key(6, "z")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.executor-empty').hidden && !document.querySelector('.executor-option')")
+        try await fixture.key(53, "\u{1b}")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#executor-menu').inert && document.activeElement?.id==='chat-executor'")
+        try await fixture.click("#chat-executor", web: web)
+        try await fixture.key(1, "s")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#executor-search').value==='s' && !document.querySelector('#executor-option-chat')")
+        try await fixture.key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('.executor-option.active')")
+        try await fixture.key(53, "\u{1b}")
+        try await fixture.click("#chat-executor", web: web)
+        try await fixture.click("#executor-option-\(uiAgent.id.uuidString)", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
         let chatBridge = web.controller!
         let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
@@ -875,6 +889,10 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[snapshotOwner]?.messages.last?.agentNotice?.contains("正文快照") == true)
         print("PASS: no HTTP MCP capability uses explicit page snapshot with notice")
 
+        var branded = store.ai.newAgentConfiguration()
+        branded.name = "Branded fixture"
+        branded.agent = ACPConfiguration(executable: python, directory: directory.path, preset: .codex)
+        precondition(store.ai.saveAgent(branded))
         store.openSettings(.ai)
         // A visible tab strip creates WebKit after its insertion animation.
         try await AISelfCheck.wait { store.browser?.webView.window === panel }
@@ -887,9 +905,19 @@ enum ACPIntegrationCheck {
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
+        try await fixture.click("[data-section=agents] .ai-add-trigger", web: settingsWeb)
+        try await AIChatPageSelfCheck.check(settingsWeb, """
+            (()=>{const section=document.querySelector('[data-section=agents]');
+              const card=section.querySelector('.ai-agent-meta [data-brand=codex]');
+              const items=[...section.querySelectorAll('.agent-template .perch-agent-icon')];
+              const codex=items.find(icon=>icon.dataset.brand==='codex');
+              const image=icon=>getComputedStyle(icon,'::before').backgroundImage;
+              return !!card && items.length===5 && codex.parentElement.disabled &&
+                codex.parentElement.textContent==='Codex · 已添加' && image(card).startsWith('url(') && image(card)===image(codex);
+            })()
+            """, "The Agent card and unavailable template must share the branded SVG")
         _ = try await settingsWeb.callAsyncJavaScript("""
             const menu=document.querySelector('[data-section=agents] .ai-add');
-            menu.querySelector('.ai-add-trigger').click();
             [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='自定义').click();
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")

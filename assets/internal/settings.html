@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>设置</title>
 <style>
 /* internal.css */
@@ -96,6 +96,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-radius:12px;background:var(--settings-panel)}
 .ai-meta{min-width:0;overflow-wrap:anywhere}
 .ai-meta>strong{font-weight:400}
+.ai-agent-meta,.ai-add .agent-template{display:flex;align-items:center;gap:8px}
+.ai-agent-meta{min-width:0}
+.ai-agent-meta .perch-agent-icon{--agent-icon-slot:20px;--agent-traex-size:24px}
 .ai-providers{display:grid;gap:12px}
 .ai-agent-setup{margin-top:12px}
 .ai-add-agent{margin-top:12px}

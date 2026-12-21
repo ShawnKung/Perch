@@ -32,7 +32,8 @@ enum InternalPage {
     static func document(_ name: String, style: String = "") -> Data {
         let html = assets["\(name).html"] ?? ""
         guard !html.isEmpty else { return Data("<p>页面组件缺失，请重新安装 Perch。</p>".utf8) }
-        return Data(html.replacingOccurrences(of: "/* internal.css */", with: (assets["internal.css"] ?? "") + buttonStyle + style).utf8)
+        let agentIcons = name == "chat" || name == "settings" ? assets["agent-icons.css"] ?? "" : ""
+        return Data(html.replacingOccurrences(of: "/* internal.css */", with: (assets["internal.css"] ?? "") + buttonStyle + agentIcons + style).utf8)
     }
     static func install(_ name: String, handler: WKScriptMessageHandler, in configuration: WKWebViewConfiguration,
                         bridge: String = "perchInternal") {
@@ -43,6 +44,10 @@ enum InternalPage {
         }
         if name == "chat" || name == "settings" {
             configuration.userContentController.addUserScript(WKUserScript(source: assets["select.js"] ?? "",
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
+        if name == "chat" {
+            configuration.userContentController.addUserScript(WKUserScript(source: assets["agent-picker.js"] ?? "",
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         }
         configuration.userContentController.addUserScript(WKUserScript(source: assets["\(name).js"] ?? "",

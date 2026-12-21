@@ -60,6 +60,7 @@
     }
     return svg;
   }
+  const executorPicker = window.perchAgentPicker(icon, id => send('chatExecutor', id ? {id} : {mode:'chat'}));
   function iconButton(name, label, run) {
     const b = button('',run,'icon-button'); b.append(icon(name)); b.title = label; b.setAttribute('aria-label',label); return b;
   }
@@ -1177,7 +1178,7 @@
   for (const event of ['select','keyup','mouseup','scroll','focus']) composer.addEventListener(event,saveSelection);
   const updateQuotedText = () => window.updateQuotedText?.(
     Array.from(cards,([id,card])=>({id,root:card.timeline.hidden?card.body:card.timeline})),state?.quote);
-  window.perchSuspend = () => {finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
+  window.perchSuspend = () => {executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
     const pathChanged = !!state && changed && state.parentConversation === next.parentConversation && !!(state.child || next.child);
@@ -1187,7 +1188,7 @@
       hideReferences(true);
       saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
-      closeModels(false,true);composing=false;
+      closeModels(false,true);executorPicker.close();composing=false;
       fadePopup($('mentions'),false,{immediate:true});
     }
     state=next;window.quoteEnabled=!state.archived&&!state.child;
@@ -1226,26 +1227,14 @@
     let status=$('chat-status');
     if (!status) {
       status=node('div');status.id='chat-status';messages.append(status);
-      const executor=node('select');executor.id='chat-executor';executor.setAttribute('aria-label','会话类型');
-      executor.onchange=()=>send('chatExecutor',executor.value ? {id:executor.value} : {mode:'chat'});
-      const picker=node('div','executor-picker');picker.append(executor,icon('chevron'));
-      const detail=node('div');detail.id='chat-status-detail';status.append(picker,detail);
+      const detail=node('div');detail.id='chat-status-detail';status.append(executorPicker.trigger,detail);
     }
-    const executor=$('chat-executor'), detail=$('chat-status-detail');
+    const detail=$('chat-status-detail');
     const agents=state.chatAgents||[];
     const choices=state.agent&&!agents.some(p=>p.id===state.providerID)
-      ? [...agents,{id:state.providerID,name:state.provider,disabled:true}] : agents;
-    executor.hidden=!state.newConversation||state.archived||!choices.length;
-    executor.parentElement.hidden=executor.hidden;
-    executor.disabled=state.busy||state.agentConfiguring;
-    preserve('chatExecutors',executor,signature(choices),()=>{
-      const option=(title,id,disabled=false)=>{
-        const value=node('option','',title);value.value=id;value.disabled=disabled;return value;
-      };
-      executor.replaceChildren(option('Chat',''),...choices.map(p=>option(p.name,p.id,p.disabled)));
-    });
-    const selectedExecutor=state.agent?state.providerID:'';
-    if(executor.value!==selectedExecutor)executor.value=selectedExecutor;
+      ? [...agents,{id:state.providerID,name:state.provider,brand:state.agentBrand,disabled:true}] : agents;
+    executorPicker.update(choices, state.agent?state.providerID:'', !state.newConversation||state.archived,
+      state.busy||state.agentConfiguring);
     const statusText=state.error || '';
     detail.hidden=!statusText&&!state.retryConnection;
     preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
