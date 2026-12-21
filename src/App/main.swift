@@ -2258,7 +2258,7 @@ struct ToolbarCircleFeedback: ViewModifier {
 }
 
 struct ToolbarIcon: View {
-    enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar }
+    enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar, password }
     let kind: Kind
 
     var body: some View {
@@ -2322,6 +2322,15 @@ struct ToolbarIcon: View {
                 line(.init(x: 14.8, y: 5), .init(x: 14.8, y: 19))
                 line(.init(x: 17.1, y: 9.2), .init(x: 18, y: 9.2))
                 line(.init(x: 17.1, y: 12.2), .init(x: 18, y: 12.2))
+            case .password:
+                path.addArc(center: .init(x: 6.81, y: 12), radius: 5, startAngle: .degrees(26.1),
+                            endAngle: .degrees(333.9), clockwise: false)
+                let shaft: [CGPoint] = [.init(x: 20.3, y: 9.8), .init(x: 21.9, y: 12), .init(x: 19.9, y: 14),
+                                        .init(x: 17.6, y: 14), .init(x: 17.6, y: 16), .init(x: 14.7, y: 16),
+                                        .init(x: 14.7, y: 14), .init(x: 11.3, y: 14.2)]
+                for point in shaft { path.addLine(to: point) }
+                path.closeSubpath()
+                filled.addEllipse(in: CGRect(x: 5.65, y: 11.05, width: 1.9, height: 1.9))
             }
             context.fill(filled, with: .foreground)
             context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))

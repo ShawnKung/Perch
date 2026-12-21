@@ -147,6 +147,7 @@ struct AddressTextField: NSViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
         field.setAccessibilityLabel("网址")
         if focusShortcut {
             context.coordinator.observer = NotificationCenter.default.addObserver(forName: .focusAddress, object: nil, queue: .main) {
@@ -195,6 +196,15 @@ struct AddressTextField: NSViewRepresentable {
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                let selection = textView.selectedRange()
+                if selection.length > 0 {
+                    (control.window as? Panel)?.cancelPendingFieldSelection()
+                    let caret = NSRange(location: NSMaxRange(selection), length: 0)
+                    textView.setSelectedRange(caret)
+                    textView.scrollRangeToVisible(caret)
+                }
+            }
             if commandSelector == #selector(NSResponder.insertNewline(_:)), parent.text != textView.string {
                 parent.text = textView.string
                 parent.changed()
