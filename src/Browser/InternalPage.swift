@@ -43,8 +43,10 @@ enum InternalPage {
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         }
         if name == "chat" || name == "settings" {
-            configuration.userContentController.addUserScript(WKUserScript(source: assets["select.js"] ?? "",
-                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            for script in ["select.js", "model-icons.js"] {
+                configuration.userContentController.addUserScript(WKUserScript(source: assets[script] ?? "",
+                    injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            }
         }
         if name == "chat" {
             configuration.userContentController.addUserScript(WKUserScript(source: assets["agent-picker.js"] ?? "",

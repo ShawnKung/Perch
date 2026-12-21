@@ -183,6 +183,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #agent-directory svg{flex:none;width:14px;height:14px}
 #model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}
 #model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
+#model-button .perch-model-icon{--agent-icon-slot:14px}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
 #search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center}
 #search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
@@ -217,6 +218,8 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list button.model-setting{padding-left:9px;gap:8px}
 .model-setting .model-value{margin-left:auto;max-width:60%;color:var(--muted)}
 .model-setting[data-model-pane=model] .model-value{font-size:calc(1em * 14 / 13);color:var(--ink)}
+.model-setting .model-value:has(.perch-model-icon){display:flex;align-items:center;gap:6px;min-width:0}
+#model-list button:has(>.perch-model-icon){gap:8px}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
 </style></head><body>

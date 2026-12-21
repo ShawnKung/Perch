@@ -633,7 +633,7 @@
         const choices=make('div','','model-choices');
         for(const n of names) {
           const box=field('checkbox',models.has(n)), label=make('label','','model-choice');
-          label.title=n; label.append(box,make('span',n));
+          label.title=n; label.append(box,window.perchModelIcon(n),make('span',n));
           box.addEventListener('change',()=>{
             if(box.checked)models.add(n);else models.delete(n);
             updateProbe();

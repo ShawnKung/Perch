@@ -448,7 +448,7 @@ enum ACPIntegrationCheck {
         otherAgent.name = "Second fixture Agent"; precondition(store.ai.saveAgent(otherAgent))
         var direct = AIConfiguration(provider: .custom, baseURL: pageURL + "/v1", model: "fixture")
         direct.name = "Fixture direct"; direct.reasoningOptions = ["fixture": AIReasoningOptions(levels: ["low", "high"], defaultLevel: "high")]
-        direct.models = ["fixture", "alternate"]
+        direct.models = ["fixture", "alternate", "gateway/moonshotai/kimi-fixture"]
         precondition(store.ai.save(direct, key: "synthetic-key"))
         store.ai.select(uiAgent.id)
         let panel = Panel(contentRect: NSRect(x: 120, y: 100, width: 1000, height: 760),
@@ -904,6 +904,13 @@ enum ACPIntegrationCheck {
               add=section.querySelector('.ai-add'), cards=section.querySelector('.ai-providers');
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
+        try await fixture.click("[data-provider='\(direct.id.uuidString)'] button", web: settingsWeb)
+        try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.model-choice [data-brand=model-kimi]')")
+        let settingsMark = try await settingsWeb.evaluateJavaScript("""
+            getComputedStyle(document.querySelector(".model-choice [data-brand=model-kimi]"),'::before').backgroundImage
+            """) as? String ?? ""
+        precondition(settingsMark.hasPrefix("url(\"data:image/png;base64,"))
+        try await fixture.click(".ai-editor .settings-back", web: settingsWeb)
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
         try await fixture.click("[data-section=agents] .ai-add-trigger", web: settingsWeb)
         try await AIChatPageSelfCheck.check(settingsWeb, """
@@ -1044,6 +1051,16 @@ enum ACPIntegrationCheck {
             arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: direct reasoning menu native choice, animated pane height, draft/selection retention and reduced motion")
         try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('agent-directory').hidden", "直连模型仍显示 Agent 目录")
+        try await fixture.click("#model-button", web: directWeb)
+        try await fixture.click("[data-model-pane='model']", web: directWeb)
+        try await fixture.click("#model-list button:has([data-brand=model-kimi])", web: directWeb)
+        try await AIChatPageSelfCheck.waitFor(directWeb, "!!document.querySelector('#model-button [data-brand=model-kimi]')")
+        try await AIChatPageSelfCheck.check(directWeb, """
+            ['#model-button','[data-model-pane=model]'].every(selector=>{
+                const icon=document.querySelector(selector+' [data-brand=model-kimi]');
+                return icon && getComputedStyle(icon,'::before').backgroundImage===settingsMark;
+            })
+            """, "聊天按钮、模型菜单和设置应共用同一张 Kimi 官方圆角方标", arguments: ["settingsMark": settingsMark])
 
         store.openChat(owner: uiOwner)
         let directoryWeb = try await AIChatPageSelfCheck.ready(panel)
