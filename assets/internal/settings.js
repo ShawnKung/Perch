@@ -10,13 +10,13 @@
   const send = (action, data = {}) => window.webkit.messageHandlers.perchSettings.postMessage({action, ...data});
   const motion = ms => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms;
   const categories = [
-    ['general','常规','M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-5 1v4'],
-    ['appearance','外观','M10 3a7 7 0 1 0 0 14h2c2 0 2-2 1-3s0-2 1-2h1a2 2 0 0 0 2-2 7 7 0 0 0-7-7ZM6 10h.1M8 6h.1m4 0h.1m2 3h.1'],
-    ['ai','AI','M10 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z'],
-    ['bookmarks','书签与分组','M5 3h10v14l-5-4-5 4V3Z'],
-    ['passwords','密码','M11 8a4 4 0 1 0-7 3 4 4 0 0 0 5 0l5 5h3v-3l-2-2h-2l-2-2V8Z'],
-    ['importer','导入导出','M4 8H2l2-3 2 3H4v7h12v-3m0-7H6m10 0v4h-2l2 3 2-3h-2'],
-    ['about','关于 Perch','M10 8v6m0-10h.1M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z']
+['general','常规','M3.5 5.5h13m-13 4.5h13m-13 4.5h13M7 3.5v4m6 0.5v4m-5 0.5v4'],
+    ['appearance','外观','M10 3a7 7 0 0 0 0 14h1.2a1.7 1.7 0 0 0 1.4-2.7 1.4 1.4 0 0 1 1.2-2.3h1.1A2.1 2.1 0 0 0 17 9.8 7 7 0 0 0 10 3ZM6.2 9.7h.01m2-3h.01m3.7 0h.01m2 2.8h.01'],
+    ['ai','AI','M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8Z'],
+    ['bookmarks','书签与分组','M5.5 3.5h9v13l-4.5-3.3-4.5 3.3z'],
+    ['passwords','密码','M6.2 8.6V6.8a3.8 3.8 0 1 1 7.6 0v1.8M5.8 8.6h8.4a1.7 1.7 0 0 1 1.7 1.7v4.9a1.7 1.7 0 0 1-1.7 1.7H5.8a1.7 1.7 0 0 1-1.7-1.7v-4.9a1.7 1.7 0 0 1 1.7-1.7ZM10 12v1.7'],
+    ['importer','导入导出','M3.5 6.8h12.7m-2.7-2.7 2.7 2.7-2.7 2.7m3 3.7H3.8m2.7-2.7-2.7 2.7 2.7 2.7'],
+    ['about','关于 Perch','M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM10 9.2v4.1m0-6.75h.01']
   ];
   const currentRoute = () => location.pathname.slice(1) || 'general';
   const main = document.querySelector('main'), pages = new Map();
