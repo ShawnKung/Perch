@@ -31,9 +31,11 @@ h1{font-size:21px;font-weight:600;margin:0}
 .info{display:flex;flex-direction:column;gap:4px;min-width:0}
 .name,.detail{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .name{font-weight:500}.detail{font-size:11px;color:var(--muted)}
-.unavailable .file:disabled,.unavailable .detail,.unavailable .fallback{color:var(--unavailable-ink)}
+/* Match the half-opacity treatment of the native disabled download label. */
+.unavailable .file:disabled{color:var(--unavailable-ink);opacity:.5}
+.unavailable .detail,.unavailable .fallback{color:inherit}
 .unavailable .name{font-weight:400}
-.unavailable .fallback{background:#eee}
+.unavailable .fallback{background:transparent}
 .progress{grid-column:1/-1;height:2px;border-radius:1px;overflow:hidden;background:var(--perch-line);pointer-events:none}
 .progress-fill{display:block;height:100%;border-radius:inherit;background:var(--perch-accent)}
 .paused .progress-fill{background:var(--muted)}
