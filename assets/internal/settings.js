@@ -10,23 +10,23 @@
   const send = (action, data = {}) => window.webkit.messageHandlers.perchSettings.postMessage({action, ...data});
   const motion = ms => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms;
   const categories = [
-['general','常规','M3.5 5.5h13m-13 4.5h13m-13 4.5h13M7 3.5v4m6 0.5v4m-5 0.5v4'],
-    ['appearance','外观','M10 3a7 7 0 0 0 0 14h1.2a1.7 1.7 0 0 0 1.4-2.7 1.4 1.4 0 0 1 1.2-2.3h1.1A2.1 2.1 0 0 0 17 9.8 7 7 0 0 0 10 3ZM6.2 9.7h.01m2-3h.01m3.7 0h.01m2 2.8h.01'],
-    ['ai','AI','M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8Z'],
-    ['bookmarks','书签与分组','M5.5 3.5h9v13l-4.5-3.3-4.5 3.3z'],
-    ['passwords','密码','M6.2 8.6V6.8a3.8 3.8 0 1 1 7.6 0v1.8M5.8 8.6h8.4a1.7 1.7 0 0 1 1.7 1.7v4.9a1.7 1.7 0 0 1-1.7 1.7H5.8a1.7 1.7 0 0 1-1.7-1.7v-4.9a1.7 1.7 0 0 1 1.7-1.7ZM10 12v1.7'],
-    ['importer','导入导出','M3.5 6.8h12.7m-2.7-2.7 2.7 2.7-2.7 2.7m3 3.7H3.8m2.7-2.7-2.7 2.7 2.7 2.7'],
-    ['about','关于 Perch','M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM10 9.2v4.1m0-6.75h.01']
+    ['general','常规'],
+    ['appearance','外观'],
+    ['ai','AI'],
+    ['bookmarks','书签与分组'],
+    ['passwords','密码'],
+    ['importer','导入导出'],
+    ['about','关于 Perch']
   ];
   const currentRoute = () => location.pathname.slice(1) || 'general';
   const main = document.querySelector('main'), pages = new Map();
   let route = currentRoute(), state, building;
-  for (const [id, name, path] of categories) {
+  for (const [id, name] of categories) {
     const link = make('a');
     link.href = 'perch://settings' + (id === 'general' ? '' : '/' + id);
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     const shape = document.createElementNS(svg.namespaceURI, 'path');
-    shape.setAttribute('d', path); svg.setAttribute('viewBox', '0 0 20 20');
+    shape.setAttribute('d', perchNavigationIcons[id] ?? ''); svg.setAttribute('viewBox', '0 0 20 20');
     svg.setAttribute('aria-hidden', 'true'); svg.append(shape);
     link.append(svg, document.createTextNode(name)); $('navigation').append(link);
     const content = route === id ? $('content') : make('div');

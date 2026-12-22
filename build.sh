@@ -70,7 +70,7 @@ import Foundation
 for directory in CommandLine.arguments.dropFirst() {
     let root = URL(fileURLWithPath: directory)
     for source in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        where ["html", "js", "css"].contains(source.pathExtension) {
+        where ["html", "js", "css", "json"].contains(source.pathExtension) {
         let data = try Data(contentsOf: source)
         let packed = try (data as NSData).compressed(using: .lzma)
         let restored = try packed.decompressed(using: .lzma) as Data

@@ -29,6 +29,21 @@ enum InternalPage {
         return contents
     }()
     static var buttonStyle: String { assets["buttons.css"] ?? "" }
+    private static var navigationIcons: String { assets["navigation-icons.json"] ?? "{}" }
+    private static let navigationImages: [String: NSImage] = {
+        guard let paths = try? JSONDecoder().decode([String: String].self, from: Data(navigationIcons.utf8)) else { return [:] }
+        return paths.compactMapValues { path in
+            let svg = """
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">
+                <path d="\(path)" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                """
+            let image = NSImage(data: Data(svg.utf8))
+            image?.isTemplate = true
+            return image
+        }
+    }()
+    static func navigationImage(_ name: String) -> NSImage? { navigationImages[name] }
     private static var agentIconStyle: String { assets["agent-icons.css"] ?? "" }
     static func agentImage(_ brand: String, monochrome: Bool) -> NSImage? {
         guard let images = agentImages[brand] else { return nil }
@@ -77,7 +92,8 @@ enum InternalPage {
             configuration.userContentController.addUserScript(WKUserScript(source: assets["agent-picker.js"] ?? "",
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         }
-        configuration.userContentController.addUserScript(WKUserScript(source: assets["\(name).js"] ?? "",
+        let prefix = name == "settings" ? "const perchNavigationIcons = \(navigationIcons);\n" : ""
+        configuration.userContentController.addUserScript(WKUserScript(source: prefix + (assets["\(name).js"] ?? ""),
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     }
     static func accepts(_ message: WKScriptMessage, web: WKWebView?, matches: (URL?) -> Bool) -> Bool {

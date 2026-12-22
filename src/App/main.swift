@@ -2809,7 +2809,6 @@ struct WindowTools: View {
     private let aiVisible: Bool
     private let pinned: Bool
     private let canClearCookies: Bool
-    private enum MenuIcon { case symbol(String), toolbar(ToolbarIcon.Kind) }
     @State private var cookieTarget: (host: String, store: WKHTTPCookieStore)?
     @State private var confirmingCookies = false
     init(store: Store, fit: WindowToolbarFit) {
@@ -2819,13 +2818,12 @@ struct WindowTools: View {
         let scheme = store.browser?.webView.url?.scheme?.lowercased()
         canClearCookies = scheme == "http" || scheme == "https"
     }
-    private func menuButton(_ title: String, icon: MenuIcon, detail: String? = nil, action: @escaping () -> Void) -> some View {
+    private func menuButton(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
         PerchDropdownRow(action: action) {
             HStack(spacing: 8) {
                 Group {
-                    switch icon {
-                    case .symbol(let name): Image(systemName: name).font(.system(size: 13))
-                    case .toolbar(let kind): ToolbarIcon(kind: kind)
+                    if let image = InternalPage.navigationImage(icon) {
+                        Image(nsImage: image).resizable().frame(width: 15, height: 15)
                     }
                 }.frame(width: 16, height: 16).foregroundStyle(Style.muted).accessibilityHidden(true)
                 Text(title)
@@ -2862,15 +2860,15 @@ struct WindowTools: View {
             }) { dismiss in
                 VStack(alignment: .leading, spacing: 4) {
                     menuGroup("浏览") {
-                        menuButton("回到首页", icon: .symbol("house")) { dismiss(); store.goHome() }
-                        menuButton("书签管理", icon: .symbol("bookmark")) { dismiss(); store.openBookmarks() }
-                        menuButton("历史记录", icon: .symbol("clock.arrow.circlepath")) { dismiss(); store.openHistory() }
-                        menuButton("下载记录", icon: .toolbar(.download)) { dismiss(); store.openDownloads() }
-                        menuButton("密码管理", icon: .toolbar(.password)) { dismiss(); store.openSettings(.passwords) }
+                        menuButton("回到首页", icon: "home") { dismiss(); store.goHome() }
+                        menuButton("书签管理", icon: "bookmarks") { dismiss(); store.openBookmarks() }
+                        menuButton("历史记录", icon: "history") { dismiss(); store.openHistory() }
+                        menuButton("下载记录", icon: "download") { dismiss(); store.openDownloads() }
+                        menuButton("密码管理", icon: "passwords") { dismiss(); store.openSettings(.passwords) }
                     }
                     Divider().opacity(0.65)
                     menuGroup("当前网站") {
-                        menuButton("清除当前网站的 Cookie…", icon: .symbol("ellipsis.circle")) {
+                        menuButton("清除当前网站的 Cookie…", icon: "cookie") {
                             dismiss()
                             guard let browser = store.browser, let url = browser.webView.url,
                                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
@@ -2880,11 +2878,11 @@ struct WindowTools: View {
                     }
                     Divider().opacity(0.65)
                     menuGroup("应用") {
-                        menuButton("设置", icon: .symbol("gearshape")) { dismiss(); store.openSettings() }
-                        menuButton("关于 Perch", icon: .symbol("info.circle"), detail: UpdateCheck.currentVersion) {
+                        menuButton("设置", icon: "settings") { dismiss(); store.openSettings() }
+                        menuButton("关于 Perch", icon: "about", detail: UpdateCheck.currentVersion) {
                             dismiss(); store.openSettings(.about)
                         }
-                        menuButton("退出 Perch", icon: .symbol("rectangle.portrait.and.arrow.right")) { dismiss(); NSApp.terminate(nil) }
+                        menuButton("退出 Perch", icon: "exit") { dismiss(); NSApp.terminate(nil) }
                     }
                 }.padding(6).frame(width: 229)
             }.fixedSize().accessibilityLabel("更多")
