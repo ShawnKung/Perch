@@ -4024,6 +4024,14 @@ final class LayoutSelfCheck {
             return cell.icon.convert(cell.icon.bounds, to: panel.contentView!).midX
         }
         let initialX = iconX(id)
+        func addressX(_ view: NSView) -> CGFloat? {
+            if let field = view as? AddressTextField.Field, field.identifier?.rawValue == "toolbarAddress",
+               !field.isHiddenOrHasHiddenAncestor {
+                return field.convert(field.bounds, to: panel.contentView).minX
+            }
+            return view.subviews.lazy.compactMap(addressX).first
+        }
+        var compactAddressX: CGFloat?
         var widths: [CGFloat] = []
         var groupedPositions: [CGFloat] = []
         var railPositions: [CGFloat] = []
@@ -4048,6 +4056,13 @@ final class LayoutSelfCheck {
                 try? await Task.sleep(nanoseconds: 16_000_000)
                 precondition(defaults.bool(forKey: "sidebarHidden") == compact,
                              "The actual sidebar button must toggle the sidebar")
+                if let edge = compactAddressX {
+                    let x = addressX(panel.contentView!) ?? -1
+                    precondition(x >= edge - 1, "Toolbar jumped left of its compact starting point: \(x) < \(edge)")
+                } else if compact && sample == samples - 1 {
+                    compactAddressX = addressX(panel.contentView!)
+                    precondition(compactAddressX != nil, "The compact address bar must remain mounted")
+                }
                 let x = iconX(id)
                 precondition(abs(x - initialX) < 0.5,
                              "Sidebar animation must keep the icon fixed: expected \(initialX), got \(x)")

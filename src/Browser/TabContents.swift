@@ -24,6 +24,19 @@ final class TabContentState: ObservableObject {
     }
 }
 
+// Match the moving sidebar edge instead of giving the native toolbar its final inset at the start.
+struct TabContentsWithSidebarInset: View, Animatable {
+    let store: Store
+    var sidebarWidth: Double
+    var animatableData: Double {
+        get { sidebarWidth }
+        set { sidebarWidth = newValue }
+    }
+    var body: some View {
+        TabContents(store: store, controlsInset: RootView.controlsInset(sidebarWidth))
+    }
+}
+
 // AppKit selects one child content controller; inactive children retain state off-window.
 struct TabContents: NSViewControllerRepresentable {
     @ObservedObject var store: Store

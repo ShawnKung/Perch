@@ -2931,7 +2931,6 @@ struct RootView: View {
                 let showsAI = store.aiVisible && !store.isChatPage
                 let preferredAIWidth = showsAI ? aiSize(sidebarAvailable) : 0
                 let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
-                let controlsInset = Self.controlsInset(tabSidebarWidth)
                 let topBarHeight = Self.topBarHeight(chat: store.isChatPage)
                 HStack(spacing: 0) {
                     TabSidebar(store: store, compact: compactTabs, expansion: compactTabs ? 0 : 1,
@@ -2971,7 +2970,7 @@ struct RootView: View {
                                 sidebarCollapsed = false; sidebarWidth = 145
                             } else if !sidebarCollapsed { sidebarWidth = width }
                         }
-                    TabContents(store: store, controlsInset: controlsInset)
+                    TabContentsWithSidebarInset(store: store, sidebarWidth: tabSidebarWidth)
                         .frame(width: remainingWidth - aiPanelWidth, height: geometry.size.height, alignment: .topLeading)
                         .clipped()
                     if showsAI { HStack(spacing: 0) {
