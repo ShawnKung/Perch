@@ -861,8 +861,9 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.requestID == nil)
         print("PASS: stop while authorizing")
 
-        let browser = Browser(url: URL(string: pageURL)!, dataStore: .nonPersistent(), previewDefaults: uiDefaults)
-        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil }
+        store.newTab(address: pageURL)
+        let browser = store.browser!
+        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil && browser.pageFrames.mainToken != nil }
         let browserOwner = UUID()
         store.ai.selectNewChatExecutor(uiAgent.id, tab: browserOwner)
         precondition(store.ai.send("browser fixture", tab: browserOwner, browser: browser, usePage: true))
@@ -870,15 +871,26 @@ enum ACPIntegrationCheck {
         let browserSession = store.ai.sessions[browserOwner]!
         precondition(browserSession.error == nil, browserSession.error ?? "")
         precondition(browserSession.messages.last?.text == "Browser verified")
-        let access = AIBrowserAccess(references: [(browser, URL(string: pageURL)!)], referenceIDs: [1], available: [])
-        browser.webView.load(URLRequest(url: URL(string: pageURL + "/changed")!))
-        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url?.path == "/changed" }
+        precondition(store.ai.send("retained-reference fixture", tab: browserOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait(timeout: 15) { store.ai.sessions[browserOwner]?.requestID == nil }
+        precondition(store.ai.sessions[browserOwner]?.messages.last?.text == "Retained reference verified")
+        let token = browser.pageFrames.mainToken!
+        let page = browser.webView.url!
+        let access = AIBrowserAccess(references: [(browser, page)], referenceIDs: [1], available: [], documentTokens: [1: token])
+        browser.webView.reload()
+        try await AISelfCheck.wait {
+            !browser.webView.isLoading && browser.webView.url == page &&
+                browser.pageFrames.mainToken.map { $0 != token } == true
+        }
+        precondition(store.ai.send("empty-reference fixture", tab: browserOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait(timeout: 15) { store.ai.sessions[browserOwner]?.requestID == nil }
+        precondition(store.ai.sessions[browserOwner]?.messages.last?.text == "Unavailable reference verified")
         let invalid = try await access.result(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"))
         precondition(invalid.contains("已切换"))
         access.invalidate()
         do { _ = try await access.result(AIPageToolCall()); preconditionFailure("Ended capability remained active") }
         catch is CancellationError {}
-        print("PASS: MCP initialize/list/call, referenced HTML only, credential/origin rejection, navigation and turn revocation")
+        print("PASS: ACP reference survives follow-up; same-URL reload revokes live access but preserves saved text; MCP status, navigation and turn revocation")
 
         let snapshotConfig = configure(store.ai, mode: "no-http")
         let snapshotOwner = UUID()

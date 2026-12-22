@@ -133,7 +133,9 @@ final class ACPBrowserServer {
                 let data = try JSONSerialization.data(withJSONObject: params["arguments"] as? [String: Any] ?? [:])
                 let call = AIPageToolCall(id: UUID().uuidString, name: name, arguments: String(decoding: data, as: UTF8.self))
                 let result = try await pages.result(call)
-                response["result"] = ["content": [["type": "text", "text": result]]]
+                let payload = (try? JSONSerialization.jsonObject(with: Data(result.utf8))) as? [String: Any]
+                response["result"] = ["content": [["type": "text", "text": result]],
+                                      "isError": payload?["error"] is String || payload?["status"] as? String == "load_failed"]
             } catch {
                 response["result"] = ["content": [["type": "text", "text": (error as? PerchError)?.message ?? "本轮网页授权已结束。"]], "isError": true]
             }
