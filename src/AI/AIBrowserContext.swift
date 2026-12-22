@@ -111,7 +111,7 @@ final class AIBrowserAccess {
             if let page = AIController.pageURL(url), referencedURLs.contains(page) {
                 throw PerchError("这是已引用的页面，请用 get_page_html 读取原标签；原页面不可用时请用户重新引用。")
             }
-            guard agentPages.count < 12 else { throw PerchError("本轮打开的网页已达上限。") }
+            guard agentPages.count < 30 else { throw PerchError("本轮打开的网页已达上限。") }
             id = store.openAgentPage(url, turn: turnID); agentPages[id] = url; direction = nil
         case "scroll_page", "read_page", "close_page":
             let scroll = name == "scroll_page"
