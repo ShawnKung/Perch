@@ -2122,15 +2122,21 @@ final class PerchDropdownWindow: ObservableObject {
         if panel != nil { dismiss(immediate: true, restoreFocus: false) }
         let natural = NSHostingView(rootView: rows).fittingSize
         let size = NSSize(width: natural.width, height: min(natural.height, maxHeight ?? natural.height))
+        let shadowInset: CGFloat = 12
+        let shape = RoundedRectangle(cornerRadius: 9)
         let layout = Group {
             if natural.height > size.height { ScrollView { rows } }
             else { rows }
         }
         .frame(width: size.width, height: size.height)
         .foregroundStyle(Style.ink)
-        .background(Style.paper)
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Style.line).allowsHitTesting(false))
+        .clipShape(shape)
+        .background {
+            shape.fill(Style.paper).shadow(color: .black.opacity(0.12), radius: 5, x: 0, y: 3)
+                .allowsHitTesting(false)
+        }
+        .overlay(shape.strokeBorder(Style.line).allowsHitTesting(false))
+        .padding(shadowInset)
         let content = NSHostingView(rootView: layout)
         content.sizingOptions = []
         let rect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
@@ -2138,10 +2144,11 @@ final class PerchDropdownWindow: ObservableObject {
         let below = rect.minY - size.height - 5
         let frame = NSRect(x: rect.maxX - size.width, y: below >= bounds.minY ? below : rect.maxY + 5,
                            width: size.width, height: size.height)
-        let panel = Panel(contentRect: ScreenPlacement.fit(frame, from: bounds, to: bounds),
+        let bodyFrame = ScreenPlacement.fit(frame, from: bounds, to: bounds)
+        let panel = Panel(contentRect: bodyFrame.insetBy(dx: -shadowInset, dy: -shadowInset),
                           styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear
-        panel.hasShadow = true; panel.animationBehavior = .none
+        panel.hasShadow = false; panel.animationBehavior = .none
         panel.contentView = content
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = reduce ? 1 : 0
@@ -2157,6 +2164,9 @@ final class PerchDropdownWindow: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak panel] event in
             if event.type == .keyDown {
                 if event.window === panel, event.keyCode == 53 { self?.dismiss(); return nil }
+            } else if let panel, event.window === panel {
+                let body = CGRect(origin: .zero, size: panel.frame.size).insetBy(dx: shadowInset, dy: shadowInset)
+                if !body.contains(event.locationInWindow) { self?.dismiss(); return nil }
             } else if event.window !== panel {
                 let inParent = event.window === panel?.parent
                 self?.dismiss(restoreFocus: inParent)
