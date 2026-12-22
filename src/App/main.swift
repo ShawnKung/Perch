@@ -3527,12 +3527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func toggle() {
         let clickedScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
         if NSApp.currentEvent?.type == .rightMouseUp {
-            let menu = NSMenu()
-            let showItem = menu.addItem(withTitle: "打开 Perch", action: #selector(show), keyEquivalent: "")
-            showItem.target = self
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            statusItem.menu = menu
+            statusItem.menu = makeStatusMenu()
             menuScreen = clickedScreen
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -3541,6 +3536,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         toggleWindow(on: clickedScreen)
     }
+    func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ symbol: String?, key: String = "") {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            item.showImageIfSupported()
+        }
+        add(panel.isVisible ? "收起 Perch" : "打开 Perch", #selector(toggleFromStatusMenu), "macwindow")
+        add("新建标签页", #selector(newTabFromStatusMenu), "plus", key: "t")
+        menu.addItem(.separator())
+        add("下载记录", #selector(downloadsFromStatusMenu), nil)
+        menu.items.last?.image = ToolbarIcon.nativeDownloadImage
+        menu.items.last?.showImageIfSupported()
+        add("历史记录", #selector(historyFromStatusMenu), "clock.arrow.circlepath")
+        add("设置", #selector(settingsFromStatusMenu), "gearshape")
+        menu.addItem(.separator())
+        add(store.pinned ? "取消窗口置顶" : "窗口置顶", #selector(pinFromStatusMenu), store.pinned ? "pin.fill" : "pin")
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        quit.image = NSImage(systemSymbolName: "rectangle.portrait.and.arrow.right", accessibilityDescription: nil)
+        quit.showImageIfSupported()
+        return menu
+    }
+    @objc private func toggleFromStatusMenu() {
+        if panel.isVisible { panel.hideAnimated() } else { show() }
+    }
+    private func openFromStatusMenu(_ action: () -> Void) {
+        show()
+        guard !store.adding, panel.attachedSheet == nil else { return }
+        action()
+    }
+    @objc private func newTabFromStatusMenu() { openFromStatusMenu { newTab() } }
+    @objc private func downloadsFromStatusMenu() { openFromStatusMenu { store.openDownloads() } }
+    @objc private func historyFromStatusMenu() { openFromStatusMenu { store.openHistory() } }
+    @objc private func settingsFromStatusMenu() { openFromStatusMenu { settings() } }
+    @objc private func pinFromStatusMenu() { store.pinned.toggle(); updateWindowLevel() }
 
     func toggleWindow(on target: NSScreen? = nil) {
         if let target, target.frame != currentScreen()?.frame {
