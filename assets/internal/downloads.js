@@ -52,6 +52,7 @@
       entry.row.classList.toggle('downloading', record.downloading);
       const canStop = record.downloading || record.paused;
       entry.row.classList.toggle('paused', !!record.paused);
+      entry.row.classList.toggle('unavailable', !record.available && !canStop);
       entry.progress.hidden = !canStop;
       const percent = record.fraction == null ? null : Math.round(record.fraction * 100);
       entry.progress.classList.toggle('indeterminate', record.downloading && percent == null);

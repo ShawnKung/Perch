@@ -7,7 +7,7 @@
 <title>下载记录</title>
 <style>
 /* internal.css */
-main{max-width:860px;margin:auto;padding:24px}
+main{--unavailable-ink:#6d6d6d;max-width:860px;margin:auto;padding:24px}
 header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
 h1{font-size:22px;font-weight:600;margin:0}
 #clear{color:var(--muted);padding:8px}
@@ -23,6 +23,9 @@ h1{font-size:22px;font-weight:600;margin:0}
 .info{display:flex;flex-direction:column;gap:4px;min-width:0}
 .name,.detail{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .name{font-weight:500}.detail{font-size:11px;color:var(--muted)}
+.unavailable .file:disabled,.unavailable .detail,.unavailable .fallback{color:var(--unavailable-ink)}
+.unavailable .name{font-weight:400}
+.unavailable .fallback{background:#eee}
 .progress{grid-column:1/-1;height:2px;border-radius:1px;overflow:hidden;background:var(--perch-line);pointer-events:none}
 .progress-fill{display:block;height:100%;border-radius:inherit;background:var(--perch-accent)}
 .paused .progress-fill{background:var(--muted)}

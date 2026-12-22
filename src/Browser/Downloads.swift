@@ -512,6 +512,8 @@ struct DownloadRow: View {
     @FocusState private var focusedAction: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var canStop: Bool { record.state == .downloading || record.state == .paused }
+    private var unavailable: Bool { !canStop && !record.available }
+    private var secondaryInk: Color { unavailable ? Color(.sRGB, white: 109.0 / 255.0) : Style.muted }
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
@@ -520,7 +522,7 @@ struct DownloadRow: View {
                 } else {
                     Button { downloads.open(record) } label: { fileLabel }
                         .buttonStyle(.plain).disabled(!record.available).accessibilityLabel(record.filename)
-                        .foregroundStyle(record.available ? Style.ink : Style.muted)
+                        .foregroundStyle(record.available ? Style.ink : secondaryInk)
                 }
                 HStack(spacing: 2) {
                     action("link", label: "复制下载链接") { downloads.copyLink(record) }
@@ -554,11 +556,11 @@ struct DownloadRow: View {
             Group {
                 if let url = record.destination, record.available {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
-                } else { Image(systemName: "doc").foregroundStyle(Style.muted) }
+                } else { Image(systemName: "doc").foregroundStyle(secondaryInk) }
             }.frame(width: 28, height: 32)
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.filename).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(record.detail).font(.system(size: 11)).foregroundStyle(Style.muted).lineLimit(1)
+                Text(record.filename).font(.system(size: 13, weight: unavailable ? .regular : .medium)).lineLimit(1)
+                Text(record.detail).font(.system(size: 11)).foregroundStyle(secondaryInk).lineLimit(1)
             }
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
