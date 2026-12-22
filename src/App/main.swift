@@ -2725,24 +2725,7 @@ struct WindowTools: View {
     private let aiVisible: Bool
     private let pinned: Bool
     private let canClearCookies: Bool
-    private static let menuIconSize = NSSize(width: 18, height: 18)
-    private static let emptyMenuIcon = NSImage(size: menuIconSize, flipped: false) { _ in true }
-    private static let menuIcons: [String: NSImage] = {
-        var icons: [String: NSImage] = [:]
-        for name in ["bookmark", "clock.arrow.circlepath", "tray.and.arrow.down", "key", "house", "gearshape"] {
-            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular)) else { continue }
-            let icon = NSImage(size: menuIconSize, flipped: false) { bounds in
-                symbol.draw(at: NSPoint(x: bounds.midX - symbol.size.width / 2,
-                                        y: bounds.midY - symbol.size.height / 2),
-                            from: .zero, operation: .sourceOver, fraction: 1)
-                return true
-            }
-            icon.isTemplate = true
-            icons[name] = icon
-        }
-        return icons
-    }()
+    private enum MenuIcon { case symbol(String), toolbar(ToolbarIcon.Kind) }
     @State private var cookieTarget: (host: String, store: WKHTTPCookieStore)?
     @State private var confirmingCookies = false
     init(store: Store, fit: WindowToolbarFit) {
@@ -2752,14 +2735,29 @@ struct WindowTools: View {
         let scheme = store.browser?.webView.url?.scheme?.lowercased()
         canClearCookies = scheme == "http" || scheme == "https"
     }
-    private func menuButton(_ title: String, icon: String? = nil, action: @escaping () -> Void) -> some View {
+    private func menuButton(_ title: String, icon: MenuIcon, detail: String? = nil, action: @escaping () -> Void) -> some View {
         PerchDropdownRow(action: action) {
-            Label {
+            HStack(spacing: 8) {
+                Group {
+                    switch icon {
+                    case .symbol(let name): Image(systemName: name).font(.system(size: 13))
+                    case .toolbar(let kind): ToolbarIcon(kind: kind)
+                    }
+                }.frame(width: 16, height: 16).foregroundStyle(Style.muted).accessibilityHidden(true)
                 Text(title)
-            } icon: {
-                Image(nsImage: icon.flatMap { Self.menuIcons[$0] } ?? Self.emptyMenuIcon)
+                if let detail {
+                    Spacer(minLength: 8)
+                    Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(Style.muted)
+                }
             }
-            .labelStyle(.titleAndIcon)
+        }
+    }
+    private func menuGroup<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 10)).foregroundStyle(Style.muted)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .accessibilityAddTraits(.isHeader)
+            rows()
         }
     }
     var body: some View {
@@ -2775,26 +2773,36 @@ struct WindowTools: View {
                 }
             }
             if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() } }
-            PerchDropdown(circularFeedback: true, trigger: {
+            PerchPopupButton(maxHeight: 350, circularFeedback: true, trigger: {
                 ToolbarIcon(kind: .more).frame(width: 28, height: 28)
             }) { dismiss in
-                menuButton("回到首页", icon: "house") { dismiss(); store.goHome() }
-                menuButton("书签管理", icon: "bookmark") { dismiss(); store.openBookmarks() }
-                menuButton("历史记录", icon: "clock.arrow.circlepath") { dismiss(); store.openHistory() }
-                menuButton("下载记录", icon: "tray.and.arrow.down") { dismiss(); store.openDownloads() }
-                menuButton("密码管理", icon: "key") { dismiss(); store.openSettings(.passwords) }
-                Divider()
-                menuButton("清除当前网站的 Cookie…") {
-                    dismiss()
-                    guard let browser = store.browser, let url = browser.webView.url,
-                          ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
-                    cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
-                    confirmingCookies = true
-                }.disabled(!canClearCookies)
-                Divider()
-                menuButton("设置", icon: "gearshape") { dismiss(); store.openSettings() }
-                menuButton("Perch \(UpdateCheck.currentVersion)") { dismiss(); store.openSettings(.about) }
-                menuButton("退出 Perch") { dismiss(); NSApp.terminate(nil) }
+                VStack(alignment: .leading, spacing: 4) {
+                    menuGroup("浏览") {
+                        menuButton("回到首页", icon: .symbol("house")) { dismiss(); store.goHome() }
+                        menuButton("书签管理", icon: .symbol("bookmark")) { dismiss(); store.openBookmarks() }
+                        menuButton("历史记录", icon: .symbol("clock.arrow.circlepath")) { dismiss(); store.openHistory() }
+                        menuButton("下载记录", icon: .toolbar(.download)) { dismiss(); store.openDownloads() }
+                        menuButton("密码管理", icon: .toolbar(.password)) { dismiss(); store.openSettings(.passwords) }
+                    }
+                    Divider().opacity(0.65)
+                    menuGroup("当前网站") {
+                        menuButton("清除当前网站的 Cookie…", icon: .symbol("ellipsis.circle")) {
+                            dismiss()
+                            guard let browser = store.browser, let url = browser.webView.url,
+                                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
+                            cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
+                            confirmingCookies = true
+                        }.disabled(!canClearCookies)
+                    }
+                    Divider().opacity(0.65)
+                    menuGroup("应用") {
+                        menuButton("设置", icon: .symbol("gearshape")) { dismiss(); store.openSettings() }
+                        menuButton("关于 Perch", icon: .symbol("info.circle"), detail: UpdateCheck.currentVersion) {
+                            dismiss(); store.openSettings(.about)
+                        }
+                        menuButton("退出 Perch", icon: .symbol("rectangle.portrait.and.arrow.right")) { dismiss(); NSApp.terminate(nil) }
+                    }
+                }.padding(6).frame(width: 229)
             }.fixedSize().accessibilityLabel("更多")
                 .toolbarHint("更多")
         }
