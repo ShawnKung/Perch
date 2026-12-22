@@ -604,7 +604,7 @@ struct AIHistoryList: NSViewRepresentable {
             let urls = (session.webPageURLs ?? []) + session.messages.compactMap(\.sourceURL)
             return urls.first.map { "@ " + ($0.host ?? $0.absoluteString) }
         }
-        private func groupIcon(_ group: AIHistoryGroup, session: AISession? = nil, muted: Bool = false) -> NSImageView {
+        private func groupIcon(_ group: AIHistoryGroup, session: AISession? = nil, muted: Bool = false) -> NSView {
             let symbol: String
             var brand: String?
             switch group {
@@ -619,19 +619,47 @@ struct AIHistoryList: NSViewRepresentable {
             case .directory: symbol = "folder"
             }
             let logo = brand.flatMap { InternalPage.agentImage($0, monochrome: muted) }
+            let scale: CGFloat
+            if muted { scale = 1 }
+            else if logo != nil {
+                switch brand.flatMap(ACPDiscovery.Preset.init(rawValue:)) {
+                case .dsh: scale = 0.96
+                case .codex: scale = 0.88
+                case .traex: scale = 1.10
+                default: scale = 1
+                }
+            } else {
+                switch group {
+                case .recent: scale = 0.98
+                case .chat: scale = 1.03 / 0.95
+                case .web: scale = 1.07
+                default: scale = 1
+                }
+            }
             let image: NSImage
             if let logo { image = logo }
             else {
                 image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!
-                    .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))!
+                    .withSymbolConfiguration(.init(pointSize: 12 * scale, weight: .regular))!
             }
             let view = NSImageView(image: image)
-            view.imageScaling = .scaleProportionallyDown
+            view.imageScaling = logo != nil && scale != 1 ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
             view.contentTintColor = logo == nil || muted ? NSColor(Style.muted) : nil
             view.alphaValue = muted ? 0.72 : 1
             view.translatesAutoresizingMaskIntoConstraints = false
             view.setAccessibilityElement(false)
-            return view
+            guard scale != 1 else { return view }
+            // Balance the artwork within a fixed title slot so larger marks do not move the text.
+            let slot = NSView()
+            slot.translatesAutoresizingMaskIntoConstraints = false
+            slot.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.centerXAnchor.constraint(equalTo: slot.centerXAnchor),
+                view.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
+                view.widthAnchor.constraint(equalTo: slot.widthAnchor, multiplier: scale),
+                view.heightAnchor.constraint(equalTo: slot.heightAnchor, multiplier: scale)
+            ])
+            return slot
         }
         func refresh(animatedOrigin: AIHistoryGroup? = nil, settlingDisclosure: Bool = false, instantOrigin: AIHistoryGroup? = nil) {
             guard let table else { return }
