@@ -51,6 +51,7 @@
       row.append(text);
       if (control) { control.setAttribute('aria-label', label); row.append(control); }
       card.append(row); building.conditions.push([row, when]);
+      return row;
     };
   }
   function input(key, type, options) {
@@ -1238,6 +1239,24 @@
       const controls = group(status, check, release);
       controls.classList.add('about-controls');
       check.id='check-update'; release.id='view-release';
+      const updateFill = make('div', '', 'update-fill');
+      const updateTrack = make('div', '', 'update-track');
+      updateTrack.setAttribute('role', 'progressbar');
+      updateTrack.setAttribute('aria-label', '下载进度');
+      updateTrack.setAttribute('aria-valuemin', '0');
+      updateTrack.setAttribute('aria-valuemax', '100');
+      updateTrack.setAttribute('aria-valuenow', '0');
+      updateTrack.append(updateFill);
+      const updatePercent = make('span', '', 'update-percent');
+      const updateProgress = make('div', '', 'update-progress-line');
+      updateProgress.hidden = true;
+      updateProgress.append(updateTrack, updatePercent);
+      const about = section('关于');
+      about('Perch', version);
+      about('开源仓库', button('在 GitHub 打开','source'));
+      const updateRow = about('软件更新', controls);
+      updateRow.classList.add('update-row');
+      updateRow.append(updateProgress);
       bind(() => {
         version.textContent = `版本 ${state.version}`;
         const phase = state.updatePhase || 'idle';
@@ -1250,15 +1269,21 @@
           else if (phase === 'installing') { message = `正在更新 ${state.update}…`; label = '正在更新…'; disabled = true; }
           else if (phase === 'failed') { message = state.updateError || '更新失败'; label = '重试下载'; }
         }
+        const downloading = Boolean(state.update) && phase === 'downloading';
+        const progress = downloading && Number.isFinite(state.updateProgress)
+          ? Math.max(0, Math.min(100, Math.round(state.updateProgress))) : null;
+        updateRow.classList.toggle('is-downloading', downloading);
+        updateProgress.hidden = progress == null;
+        if (progress != null) {
+          updateFill.style.width = `${progress}%`;
+          updatePercent.textContent = `${progress}%`;
+          updateTrack.setAttribute('aria-valuenow', String(progress));
+        }
         status.textContent = message;
         check.hidden = Boolean(state.update); release.hidden = !state.update;
         release.textContent = label; release.disabled = disabled;
         check.disabled = state.checking; check.textContent = state.checking ? '正在检查…' : '检查更新';
       });
-      const about = section('关于');
-      about('Perch', version);
-      about('开源仓库', button('在 GitHub 打开','source'));
-      about('软件更新', controls);
       const notes = make('div');
       replaceIfChanged(notes, () => state.releaseNotes || '', releaseNotes);
       const changes = section('发布说明');

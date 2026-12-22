@@ -5,6 +5,12 @@ final class UpdateIndicatorButton: NSButton {
     var compact = false { didSet { if oldValue != compact { needsDisplay = true } } }
     var symbolName = "arrow.up.circle" { didSet { if oldValue != symbolName { needsDisplay = true } } }
     var versionText = "" { didSet { if oldValue != versionText { needsDisplay = true } } }
+    var percentText = "" { didSet { if oldValue != percentText { needsDisplay = true } } }
+    var progress: Double? {
+        didSet {
+            if oldValue != progress { needsDisplay = true }
+        }
+    }
     var accentColor = NSColor.systemBlue { didSet { needsDisplay = true } }
     var mutedColor = NSColor.secondaryLabelColor { didSet { needsDisplay = true } }
     var hoverBackground = NSColor.clear { didSet { syncHover(animated: false) } }
@@ -71,23 +77,39 @@ final class UpdateIndicatorButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let alpha: CGFloat = isEnabled ? 1 : 0.62
+        let isProgress = progress != nil
+        let alpha: CGFloat = isEnabled || isProgress ? 1 : 0.62
         let color = accentColor.withAlphaComponent(alpha)
-        let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-            .applying(.init(paletteColors: [color]))
-        guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(symbolConfiguration) else { return }
         let iconSize = NSSize(width: 16, height: 16)
-        if compact {
-            image.draw(in: NSRect(x: (bounds.width - iconSize.width) / 2,
-                                  y: (bounds.height - iconSize.height) / 2,
-                                  width: iconSize.width, height: iconSize.height),
-                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            return
+        let iconRect = compact
+            ? NSRect(x: (bounds.width - iconSize.width) / 2,
+                     y: (bounds.height - iconSize.height) / 2,
+                     width: iconSize.width, height: iconSize.height)
+            : NSRect(x: 8, y: (bounds.height - iconSize.height) / 2,
+                     width: iconSize.width, height: iconSize.height)
+        if let progress {
+            drawProgressIcon(in: iconRect, progress: progress, color: color)
+        } else {
+            let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+                .applying(.init(paletteColors: [color]))
+            guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(symbolConfiguration) else { return }
+            image.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
-        image.draw(in: NSRect(x: 8, y: (bounds.height - iconSize.height) / 2,
-                              width: iconSize.width, height: iconSize.height),
-                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        if compact { return }
+        let percentColor = (accentColor.blended(withFraction: 0.12, of: .white) ?? accentColor)
+            .withAlphaComponent(alpha)
+        let percent: NSAttributedString? = percentText.isEmpty ? nil : NSAttributedString(
+            string: percentText,
+            attributes: [.font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold),
+                         .foregroundColor: percentColor])
+        let percentSize = percent?.size() ?? .zero
+        if let percent {
+            let percentRect = NSRect(x: bounds.width - 8 - percentSize.width,
+                                     y: (bounds.height - percentSize.height) / 2,
+                                     width: percentSize.width, height: percentSize.height)
+            percent.draw(in: percentRect)
+        }
         let titleAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
             .foregroundColor: color
@@ -106,19 +128,74 @@ final class UpdateIndicatorButton: NSButton {
             version.draw(in: versionRect)
         }
         let titleX: CGFloat = 8 + iconSize.width + 6
-        let versionInset = version == nil ? 0 : versionSize.width + 6
-        let availableTitleWidth = max(0, bounds.width - titleX - 8 - versionInset)
+        let trailingWidth = max(percentSize.width, versionSize.width)
+        let trailingInset = trailingWidth > 0 ? trailingWidth + 6 : 0
+        let availableTitleWidth = max(0, bounds.width - titleX - 8 - trailingInset)
         let titleRect = NSRect(x: titleX,
-                               y: (bounds.height - titleSize.height) / 2,
+                               y: (bounds.height - titleSize.height) / 2 - 0.5,
                                width: min(titleSize.width, availableTitleWidth),
                                height: titleSize.height)
         attributedTitle.draw(with: titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+    }
+
+    private func drawProgressIcon(in rect: NSRect, progress: Double, color: NSColor) {
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius: CGFloat = 6
+        let lineWidth: CGFloat = 1.2
+        let fraction = CGFloat(min(1, max(0, progress)))
+        let track = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
+                                                width: radius * 2, height: radius * 2))
+        track.lineWidth = lineWidth
+        color.withAlphaComponent(0.16).setStroke()
+        track.stroke()
+        if fraction > 0 {
+            let arc = NSBezierPath()
+            if fraction >= 1 {
+                arc.appendOval(in: NSRect(x: center.x - radius, y: center.y - radius,
+                                          width: radius * 2, height: radius * 2))
+            } else {
+                arc.appendArc(withCenter: center, radius: radius,
+                              startAngle: isFlipped ? -90 : 90,
+                              endAngle: isFlipped ? -90 + 360 * fraction : 90 - 360 * fraction,
+                              clockwise: !isFlipped)
+            }
+            arc.lineWidth = lineWidth
+            arc.lineCapStyle = .round
+            color.setStroke()
+            arc.stroke()
+        }
+        let scale = rect.width / 24
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            NSPoint(x: center.x + (x - 12) * scale,
+                    y: center.y + (isFlipped ? y - 12 : 12 - y) * scale)
+        }
+        let arrow = NSBezierPath()
+        arrow.move(to: point(12, 8))
+        arrow.line(to: point(12, 16))
+        arrow.move(to: point(8.6, 12.6))
+        arrow.line(to: point(12, 16))
+        arrow.line(to: point(15.4, 12.6))
+        arrow.lineWidth = lineWidth
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        color.setStroke()
+        arrow.stroke()
+    }
+}
+
+extension UpdatePhase {
+    var allowsUpdateAction: Bool {
+        switch self {
+        case .downloading, .staging, .installing: false
+        case .idle, .ready, .failed: true
+        }
     }
 }
 
 struct UpdateIndicator: NSViewRepresentable {
     let release: UpdateCheck.Release
     var phase: UpdatePhase = .idle
+    var progress: Double?
     let compact: Bool
     var alignment: NSTextAlignment = .left
     var perform: () -> Void = {}
@@ -135,31 +212,34 @@ struct UpdateIndicator: NSViewRepresentable {
         let title: String
         let symbol: String
         let tip: String
-        let enabled: Bool
+        let enabled = phase.allowsUpdateAction
+        let downloadProgress = min(1, max(0, progress ?? 0))
+        let percent = Int((downloadProgress * 100).rounded())
         switch phase {
         case .idle:
             title = "发现新版本"; symbol = "arrow.up.circle"
-            tip = "检测到新 \(release.version) 版，点击更新"; enabled = true
+            tip = "检测到新 \(release.version) 版，点击更新"
         case .downloading:
             title = "正在下载"; symbol = "arrow.down.circle"
-            tip = "正在下载 \(release.version)…"; enabled = false
+            tip = "正在下载 \(release.version)… \(percent)%"
         case .staging:
             title = "正在校验"; symbol = "arrow.down.circle"
-            tip = "正在校验 \(release.version)…"; enabled = false
+            tip = "正在校验 \(release.version)…"
         case .ready:
             title = "立即更新"; symbol = "arrow.up.circle"
-            tip = "已下载 \(release.version)，点击替换并重启"; enabled = true
+            tip = "已下载 \(release.version)，点击替换并重启"
         case .installing:
             title = "正在更新"; symbol = "arrow.triangle.2.circlepath"
-            tip = "正在更新到 \(release.version)…"; enabled = false
+            tip = "正在更新到 \(release.version)…"
         case .failed(let message):
             title = "重试更新"; symbol = "arrow.clockwise.circle"
-            tip = "更新失败：\(message)，点击重试"; enabled = true
+            tip = "更新失败：\(message)，点击重试"
         }
-        button.isEnabled = enabled
         button.title = compact ? "" : title
         button.compact = compact
         button.symbolName = symbol
+        button.progress = phase == .downloading ? downloadProgress : nil
+        button.percentText = !compact && phase == .downloading ? "\(percent)%" : ""
         button.versionText = !compact && phase == .ready ? release.version : ""
         let selection = PerchTheme.shared.selection
         button.accentColor = selection.accent
@@ -168,6 +248,7 @@ struct UpdateIndicator: NSViewRepresentable {
         button.toolTip = tip
         button.setAccessibilityLabel("更新 Perch")
         button.setAccessibilityHelp(tip)
+        button.isEnabled = enabled
         button.needsDisplay = true
     }
 

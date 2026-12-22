@@ -139,9 +139,11 @@ struct TabSidebar: View, Animatable {
                            value: newTabHovered)
                 Spacer(minLength: 0)
                 if let release = store.availableUpdate {
-                    UpdateIndicator(release: release, phase: store.updatePhase, compact: compact) {
+                    UpdateIndicator(release: release, phase: store.updatePhase,
+                                    progress: store.updateDownloadProgress, compact: compact) {
                         store.performUpdateAction()
                     }
+                    .disabled(!store.updatePhase.allowsUpdateAction)
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
                 }
