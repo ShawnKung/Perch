@@ -147,8 +147,9 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - 网站密码与 AI Key 分别由 PerchVault 和 PerchAIKeys 管理。AI Key 使用 `dev.perch.menubar.ai` 服务，以 Provider UUID 隔离；密钥不进入 UserDefaults、会话文件、命令参数或日志。用户明确勾选导出密钥时允许写入备份及受限临时目录。
 - `~/Library/Application Support/Perch Signing/` 保存稳定本机证书、专用钥匙串与 helper 缓存。不能为修复构建删除它、改用 ad-hoc 签名或重建证书。
 - 钥匙串 helper 验证父进程 bundle ID 与签名证书，凭据只通过管道传递。有意修改 helper 时验证升级访问、不同签名拒绝及旧记录迁移；不相关修改不重建缓存。
-- 安装脚本在已安装 helper 与新包内容不同的时候停止；此类升级需先验证签名和迁移，再安排安装。
+- 安装脚本在已安装 helper 与新包内容不同的时候停止；比较 CDHash 与签名要求（含证书）而不是原始字节，因为签名内嵌时间会让同一份 helper 在不同构建中字节不同。此类升级需先验证签名和迁移，再安排安装。
 - 安装先暂存并验证新包，再替换；退出超时则中止，替换或签名验证失败恢复旧包。临时回滚包成功后清理；源码构建的本机签名不等于 Developer ID 或公证。
+- 应用内更新从 GitHub Release 下载固定资产 `Perch-macOS-arm64.zip`，核对 HTTPS 主机、解压后校验 bundle 标识、版本与 `codesign --verify --all-architectures --deep --strict`，并比较 `PerchVault` / `PerchAIKeys` 的 CDHash 与签名要求同已安装版本一致后才允许替换。替换由临时 shell helper 在原进程退出后原子完成，失败恢复旧包并重新打开；发布包与远端安装脚本共用同一套签名与 helper 兼容边界。
 - 不自动修改系统信任、钥匙串搜索列表或系统权限，不绕过密码访问认证、macOS 访问控制或 TLS 校验，不自动降低到 HTTP。
 - 浏览器导入源库只读，锁定数据库仅在受限临时快照上恢复。保留源隔离和分区 Cookie 跳过行为。
 - 设置备份由 `src/App/Backup.swift` 定义版本化 ZIP，v4 按 `BackupScope` 只编码勾选的设置、AI 配置和书签与标签组，兼容 v1 全量、v2 分类及 v3 标签组备份；旧备份没有标签组时不覆盖现有分组。标签组统一导出为隐藏快照，导入校验网址、归属及 ID，生成新的组和标签 ID、清除 AI 会话关联，已有打开页面保留并解除旧分组。新增常规设置只维护原有 Codable 模型，不另列导出字段。布局偏好统一使用 `LayoutPreference` 键，捕获与恢复遍历其全部 case；新增独立配置模型时须接入 SettingsBackup 及 Store 的校验/应用流程。

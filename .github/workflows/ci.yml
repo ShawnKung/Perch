@@ -64,10 +64,13 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent build/Perch.app dist/Perch-macOS-arm64.zip
+          (cd dist && shasum -a 256 Perch-macOS-arm64.zip > Perch-macOS-arm64.zip.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: Perch-macOS-arm64
-          path: dist/Perch-macOS-arm64.zip
+          path: |
+            dist/Perch-macOS-arm64.zip
+            dist/Perch-macOS-arm64.zip.sha256
           if-no-files-found: error
 
   release:
@@ -86,4 +89,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Perch-macOS-arm64.zip --verify-tag --title "$GITHUB_REF_NAME" --notes "Apple Silicon macOS app."
+        run: gh release create "$GITHUB_REF_NAME" dist/Perch-macOS-arm64.zip dist/Perch-macOS-arm64.zip.sha256 --verify-tag --title "$GITHUB_REF_NAME" --notes "Apple Silicon macOS app."

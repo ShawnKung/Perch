@@ -10,23 +10,23 @@
   const send = (action, data = {}) => window.webkit.messageHandlers.perchSettings.postMessage({action, ...data});
   const motion = ms => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms;
   const categories = [
-    ['general','常规','M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-5 1v4'],
-    ['appearance','外观','M10 3a7 7 0 1 0 0 14h2c2 0 2-2 1-3s0-2 1-2h1a2 2 0 0 0 2-2 7 7 0 0 0-7-7ZM6 10h.1M8 6h.1m4 0h.1m2 3h.1'],
-    ['ai','AI','M10 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z'],
-    ['bookmarks','书签与分组','M5 3h10v14l-5-4-5 4V3Z'],
-    ['passwords','密码','M11 8a4 4 0 1 0-7 3 4 4 0 0 0 5 0l5 5h3v-3l-2-2h-2l-2-2V8Z'],
-    ['importer','导入导出','M4 8H2l2-3 2 3H4v7h12v-3m0-7H6m10 0v4h-2l2 3 2-3h-2'],
-    ['about','关于 Perch','M10 8v6m0-10h.1M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z']
+    ['general','常规'],
+    ['appearance','外观'],
+    ['ai','AI'],
+    ['bookmarks','书签与分组'],
+    ['passwords','密码'],
+    ['importer','导入导出'],
+    ['about','关于 Perch']
   ];
   const currentRoute = () => location.pathname.slice(1) || 'general';
   const main = document.querySelector('main'), pages = new Map();
   let route = currentRoute(), state, building;
-  for (const [id, name, path] of categories) {
+  for (const [id, name] of categories) {
     const link = make('a');
     link.href = 'perch://settings' + (id === 'general' ? '' : '/' + id);
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     const shape = document.createElementNS(svg.namespaceURI, 'path');
-    shape.setAttribute('d', path); svg.setAttribute('viewBox', '0 0 20 20');
+    shape.setAttribute('d', perchNavigationIcons[id] ?? ''); svg.setAttribute('viewBox', '0 0 20 20');
     svg.setAttribute('aria-hidden', 'true'); svg.append(shape);
     link.append(svg, document.createTextNode(name)); $('navigation').append(link);
     const content = route === id ? $('content') : make('div');
@@ -1240,8 +1240,19 @@
       check.id='check-update'; release.id='view-release';
       bind(() => {
         version.textContent = `版本 ${state.version}`;
-        status.textContent = state.update ? `发现新版本 ${state.update}` : state.updateMessage;
-        check.hidden=Boolean(state.update); release.hidden=!state.update;
+        const phase = state.updatePhase || 'idle';
+        let message = state.update ? `发现新版本 ${state.update}` : state.updateMessage;
+        let label = '下载更新', disabled = false;
+        if (state.update) {
+          if (phase === 'downloading') { message = `正在下载 ${state.update}…`; label = '下载中…'; disabled = true; }
+          else if (phase === 'staging') { message = `正在校验 ${state.update}…`; label = '校验中…'; disabled = true; }
+          else if (phase === 'ready') { message = `已下载 ${state.update}，可立即更新`; label = '立即更新并重启'; }
+          else if (phase === 'installing') { message = `正在更新 ${state.update}…`; label = '正在更新…'; disabled = true; }
+          else if (phase === 'failed') { message = state.updateError || '更新失败'; label = '重试下载'; }
+        }
+        status.textContent = message;
+        check.hidden = Boolean(state.update); release.hidden = !state.update;
+        release.textContent = label; release.disabled = disabled;
         check.disabled = state.checking; check.textContent = state.checking ? '正在检查…' : '检查更新';
       });
       const about = section('关于');

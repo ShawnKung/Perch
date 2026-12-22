@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
@@ -37,6 +38,10 @@ struct AIChatPage: NSViewRepresentable {
     @ObservedObject var ai: AIController
     let owner: UUID
     let fullPage: Bool
+    init(controller: AIChatPageController, store: Store, ai: AIController, owner: UUID, fullPage: Bool) {
+        self.controller = controller; self.store = store; self.ai = ai
+        self.owner = owner; self.fullPage = fullPage
+    }
     func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
     func updateNSView(_ view: WebPageContainer, context: Context) {
         controller.bind(store: store, ai: ai, owner: owner, fullPage: fullPage)
@@ -53,6 +58,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private(set) var owner = AIController.homeID
     private(set) var fullPage = false
     private(set) var web: AIChatWebView!
+    private weak var zoomSource: PageZoom?
+    private var zoomSubscription: AnyCancellable?
     private(set) var ready = false
     private var fileTask: Task<Void, Never>?
     private var fileTaskID: UUID?
@@ -86,6 +93,17 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             childID = nil; childParent = nil
         }
         self.store = store; controllerAI = ai; self.owner = owner; self.fullPage = fullPage
+        let zoom = fullPage ? store.pageZoom : nil
+        if zoomSource !== zoom {
+            zoomSource = zoom
+            zoomSubscription = (zoom?.$levels.map { $0[PageZoom.chat] ?? 1 }.eraseToAnyPublisher()
+                                ?? Just(1).eraseToAnyPublisher()).removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] level in
+                    guard let web = self?.web, web.pageZoom != level else { return }
+                    web.pageZoom = level
+                }
+        }
         guard web == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -713,8 +731,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 fileError = nil
                 if action == "fileMenu" {
                     guard let x = body["x"] as? Double, let y = body["y"] as? Double,
-                          x.isFinite, y.isFinite, x >= 0, y >= 0, x <= web.bounds.width, y <= web.bounds.height else { return }
-                    let point = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y)
+                          x.isFinite, y.isFinite else { return }
+                    let point = InternalPage.nativeRect(CGRect(x: x, y: y, width: 0, height: 0), web: web).origin
+                    guard web.bounds.contains(point) else { return }
                     presentLocalFileMenu(localFileMenu(url), point, web)
                 } else {
                     guard openLocalFile(url) else { throw PerchError("无法打开文件：\(url.lastPathComponent)") }

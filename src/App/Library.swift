@@ -139,10 +139,12 @@ struct TabSidebar: View, Animatable {
                            value: newTabHovered)
                 Spacer(minLength: 0)
                 if let release = store.availableUpdate {
-                    UpdateIndicator(release: release, compact: compact)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .padding(.horizontal, compact ? 0 : 8)
+                    UpdateIndicator(release: release, phase: store.updatePhase, compact: compact) {
+                        store.performUpdateAction()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .padding(.horizontal, compact ? 0 : 8)
                 }
             }
             .padding(.bottom, 4)

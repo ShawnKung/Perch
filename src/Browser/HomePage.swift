@@ -4,6 +4,7 @@ import WebKit
 
 struct HomeScreen: NSViewRepresentable {
     @ObservedObject var page: TabContentState
+    @ObservedObject var zoom: PageZoom
     private var controller: HomePageController { page.homeController }
     func makeCoordinator() -> HomePageController { controller }
     func makeNSView(context: Context) -> WebPageContainer {
@@ -11,6 +12,8 @@ struct HomeScreen: NSViewRepresentable {
         return WebPageContainer()
     }
     func updateNSView(_ view: WebPageContainer, context: Context) {
+        let scale = zoom.level(PageZoom.home)
+        if context.coordinator.web.pageZoom != scale { context.coordinator.web.pageZoom = scale }
         view.show(context.coordinator.web)
         context.coordinator.update()
     }
@@ -167,10 +170,11 @@ final class HomePageController: NSObject, WKScriptMessageHandler, WKNavigationDe
                 guard action == "menu" || anchoredID == id else { return }
                 anchoredID = id
                 if anchor.superview !== web { web.addSubview(anchor) }
-                anchor.frame = NSRect(x: left, y: web.isFlipped ? top : web.bounds.height-top-height, width: width, height: height)
+                anchor.frame = InternalPage.nativeRect(CGRect(x: left, y: top, width: width, height: height), web: web)
                 store.bookmarkEditor.updatePosition(for: anchor)
                 if action == "menu" {
-                    contextMenu(site).popUp(positioning: nil, at: NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height-y), in: web)
+                    let point = InternalPage.nativeRect(CGRect(x: x, y: y, width: 0, height: 0), web: web).origin
+                    contextMenu(site).popUp(positioning: nil, at: point, in: web)
                 }
             }
         default: break

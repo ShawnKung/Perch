@@ -27,7 +27,6 @@ enum SettingsRoute: String, CaseIterable {
 final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     weak var web: WKWebView?
     weak var store: Store?
-    var openRelease: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     private var subscriptions = Set<AnyCancellable>()
     var onRouteChanged: ((URL) -> Void)?
     private var activeURL: URL?
@@ -129,6 +128,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             for publisher in [store.$settings.map { _ in () }.eraseToAnyPublisher(),
                               store.$checkingUpdate.map { _ in () }.eraseToAnyPublisher(),
                               store.$availableUpdate.map { _ in () }.eraseToAnyPublisher(),
+                              store.$updatePhase.map { _ in () }.eraseToAnyPublisher(),
                               store.$sites.map { _ in () }.eraseToAnyPublisher(),
                               store.$tabGroups.map { _ in () }.eraseToAnyPublisher(),
                               store.$bookmarkFolders.map { _ in () }.eraseToAnyPublisher(),
@@ -171,7 +171,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                           "toggle": settings.toggleKey?.label ?? "", "preview": settings.linkPreviewKey.singleKeyLabel],
             "recording": recorder.target ?? "",
             "version": UpdateCheck.currentVersion, "checking": store.checkingUpdate,
-            "update": store.availableUpdate?.version ?? "", "updateMessage": store.updateCheckMessage ?? ""
+            "update": store.availableUpdate?.version ?? "", "updateMessage": store.updateCheckMessage ?? "",
+            "updatePhase": store.updatePhase.key, "updateError": store.updatePhase.errorMessage ?? ""
         ]
         if let receipt { state["receipt"] = receipt }
         switch route {
@@ -205,9 +206,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             case (.about, "check"): store.checkForUpdates(manual: true)
             case (.about, "source"): NSWorkspace.shared.open(UpdateCheck.repositoryURL)
             case (.about, "release"):
-                if let release = store.availableUpdate, !openRelease(release.url) {
-                    throw PerchError("无法打开更新页面")
-                }
+                store.performUpdateAction()
             case (.appearance, "previewTheme"):
                 if let raw = body["theme"] as? String, let color = ThemeColor(rawValue: raw) {
                     previewingTheme = true

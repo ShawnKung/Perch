@@ -9,6 +9,9 @@ private final class UpdateFixtureProtocol: URLProtocol {
     static var responseURL = UpdateCheck.repositoryURL.appendingPathComponent("releases/tag/v0.2.10")
     static var feedStatus = 200
     static var feedBody = Data()
+    static var assetStatus = 200
+    static var assetURL: URL?
+    static var assetBody = Data()
     static var failure: Error?
     static var requests = 0
     static var urls: [URL] = []
@@ -20,8 +23,9 @@ private final class UpdateFixtureProtocol: URLProtocol {
         Self.urls.append(request.url!)
         let api = request.url == UpdateCheck.apiURL
         let feed = request.url == UpdateCheck.feedURL
-        precondition(api || feed || request.url == UpdateCheck.releaseURL)
-        precondition(request.httpMethod == (api || feed ? "GET" : "HEAD"))
+        let asset = request.url == Self.assetURL
+        precondition(api || feed || asset || request.url == UpdateCheck.releaseURL)
+        precondition(request.httpMethod == (api || feed || asset ? "GET" : "HEAD"))
         if api {
             precondition(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.html+json")
         }
@@ -31,12 +35,13 @@ private final class UpdateFixtureProtocol: URLProtocol {
             return
         }
         let headers = api ? Self.remaining.map { ["X-RateLimit-Remaining": $0] } : nil
-        let response = HTTPURLResponse(url: api || feed ? request.url! : Self.responseURL,
-                                       statusCode: api ? Self.status : feed ? Self.feedStatus : Self.fallbackStatus,
+        let response = HTTPURLResponse(url: api || feed || asset ? request.url! : Self.responseURL,
+                                       statusCode: api ? Self.status : feed ? Self.feedStatus : asset ? Self.assetStatus : Self.fallbackStatus,
                                        httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if api { client?.urlProtocol(self, didLoad: Self.body) }
         if feed { client?.urlProtocol(self, didLoad: Self.feedBody) }
+        if asset { client?.urlProtocol(self, didLoad: Self.assetBody) }
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -203,7 +208,230 @@ enum UpdateSelfCheck {
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.availableUpdate?.version == "0.2.10" && store.updateCheckMessage == nil)
+
+        // In-app download, staging, one-click replacement handoff and failure retry.
+        let flowStore = Store(defaults: defaults)
+        let stagingRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-update-flow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingRoot) }
+        var downloadTag = ""
+        var preparedTarget: URL?
+        var launched = false
+        var quit = false
+        flowStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
+        flowStore.updateTargetURL = stagingRoot.appendingPathComponent("Perch.app")
+        flowStore.updateDownloader = { release, _ in
+            downloadTag = release.tag
+            let dir = stagingRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("Perch.zip")
+        }
+        flowStore.updatePreparer = { _, release, target in
+            preparedTarget = target
+            let staging = stagingRoot.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            return PreparedUpdate(release: release, stagingDirectory: staging,
+                                  appURL: staging.appendingPathComponent("Perch.app"),
+                                  targetApp: target,
+                                  backupApp: staging.appendingPathComponent("previous.app"))
+        }
+        flowStore.updateLauncher = { _ in launched = true }
+        flowStore.quitForUpdate = { quit = true }
+        flowStore.performUpdateAction()
+        try await AISelfCheck.wait { flowStore.updatePhase == .ready }
+        precondition(downloadTag == "v0.2.10" && preparedTarget == flowStore.updateTargetURL)
+        flowStore.performUpdateAction()
+        precondition(launched && quit && flowStore.updatePhase == .installing)
+
+        let failureStore = Store(defaults: defaults)
+        var attempts = 0
+        failureStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
+        failureStore.updateDownloader = { _, _ in
+            attempts += 1
+            throw PerchError("下载更新失败：网络不可用")
+        }
+        failureStore.performUpdateAction()
+        try await AISelfCheck.wait { failureStore.updatePhase.errorMessage != nil }
+        precondition(attempts == 1 && failureStore.updatePhase.errorMessage == "下载更新失败：网络不可用")
+        failureStore.performUpdateAction()
+        try await AISelfCheck.wait { attempts == 2 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(attempts == 2 && failureStore.updatePhase.errorMessage != nil)
+
+        // Release assets and isolated installer/helper checks.
+        let updateRelease = UpdateCheck.Release(tag: "v0.4.2", version: "0.4.2")
+        precondition(updateRelease.downloadURL.absoluteString ==
+                     "https://github.com/ShawnKung/Perch/releases/download/v0.4.2/Perch-macOS-arm64.zip")
+        UpdateFixtureProtocol.failure = nil
+        UpdateFixtureProtocol.assetURL = updateRelease.downloadURL
+        UpdateFixtureProtocol.assetStatus = 200
+        UpdateFixtureProtocol.assetBody = Data("fixture zip".utf8)
+        let archive = try await UpdateInstaller.download(updateRelease, session: session)
+        precondition((try? Data(contentsOf: archive)) == Data("fixture zip".utf8))
+        try? FileManager.default.removeItem(at: archive.deletingLastPathComponent())
+        UpdateFixtureProtocol.assetStatus = 503
+        do {
+            _ = try await UpdateInstaller.download(updateRelease, session: session)
+            preconditionFailure("HTTP failures must fail downloads")
+        } catch is PerchError {}
+        UpdateFixtureProtocol.assetStatus = 200
+        UpdateFixtureProtocol.assetBody = Data()
+        do {
+            _ = try await UpdateInstaller.download(updateRelease, session: session)
+            preconditionFailure("Empty downloads must fail")
+        } catch is PerchError {}
+        UpdateFixtureProtocol.assetURL = nil
+        try installFixtureChecks()
         print("PASS: shared automatic/manual checks, duplicate prevention, current version feedback, HTTP/offline errors, cancellation and retry")
+        print("PASS: in-app download phases, one-click launch handoff, failure retry and installer/helper isolation")
+    }
+
+    private enum HelperFailure: Error { case exitCode }
+
+    private static func plistVersion(_ app: URL) -> String? {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        return plist["CFBundleShortVersionString"] as? String
+    }
+
+    private static func makeApp(at app: URL, version: String, main: Data, vault: Data, aiKeys: Data) throws {
+        let fm = FileManager.default
+        let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleExecutable": "Perch",
+            "CFBundleIdentifier": "dev.perch.menubar",
+            "CFBundleName": "Perch",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": "1",
+            "LSMinimumSystemVersion": "13.0"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        for (name, data) in [("Perch", main), ("PerchVault", vault), ("PerchAIKeys", aiKeys)] {
+            let url = macos.appendingPathComponent(name)
+            try data.write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--deep", app.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        precondition(sign.terminationStatus == 0, "Unable to sign fixture app")
+    }
+
+    private static func zipApp(_ app: URL, to archive: URL) throws {
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zip.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", app.path, archive.path]
+        zip.standardOutput = FileHandle.nullDevice
+        zip.standardError = FileHandle.nullDevice
+        try zip.run()
+        zip.waitUntilExit()
+        precondition(zip.terminationStatus == 0, "Unable to zip fixture app")
+    }
+
+    private static func runHelper(_ bytes: Data, root: URL, pid: Int, staged: URL, target: URL,
+                                  backup: URL, staging: URL) throws {
+        let script = root.appendingPathComponent("helper-\(UUID().uuidString).sh")
+        try bytes.write(to: script, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path, String(pid), staged.path, target.path, backup.path, staging.path]
+        var env = ProcessInfo.processInfo.environment
+        env["PERCH_UPDATE_NO_OPEN"] = "1"
+        process.environment = env
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw HelperFailure.exitCode }
+    }
+
+    private static func installFixtureChecks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("perch-update-install-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let trueBytes = try Data(contentsOf: URL(fileURLWithPath: "/usr/bin/true"))
+        let falseBytes = try Data(contentsOf: URL(fileURLWithPath: "/usr/bin/false"))
+        let targetParent = root.appendingPathComponent("Applications", isDirectory: true)
+        try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
+        let target = targetParent.appendingPathComponent("Perch.app", isDirectory: true)
+        try makeApp(at: target, version: "0.4.1", main: trueBytes, vault: trueBytes, aiKeys: trueBytes)
+        let source = root.appendingPathComponent("source/Perch.app", isDirectory: true)
+        try makeApp(at: source, version: "0.4.2", main: trueBytes, vault: trueBytes, aiKeys: trueBytes)
+        let archive = root.appendingPathComponent("Perch.zip")
+        try zipApp(source, to: archive)
+        let release = UpdateCheck.Release(tag: "v0.4.2", version: "0.4.2")
+
+        let prepared = try UpdateInstaller.prepare(archive: archive, release: release, targetApp: target)
+        precondition(plistVersion(prepared.appURL) == "0.4.2")
+        precondition(!fm.fileExists(atPath: prepared.stagingDirectory.appendingPathComponent("extract").path))
+        precondition(prepared.targetApp == target.standardizedFileURL)
+        try fm.removeItem(at: prepared.stagingDirectory)
+
+        do {
+            _ = try UpdateInstaller.prepare(archive: archive,
+                                            release: UpdateCheck.Release(tag: "v0.4.3", version: "0.4.3"),
+                                            targetApp: target)
+            preconditionFailure("A version mismatch must fail")
+        } catch let error as PerchError {
+            precondition(error.message.contains("版本"))
+        }
+        do {
+            _ = try UpdateInstaller.prepare(archive: root.appendingPathComponent("missing.zip"),
+                                            release: release, targetApp: target)
+            preconditionFailure("A missing archive must fail")
+        } catch is PerchError {}
+
+        let mismatchSource = root.appendingPathComponent("mismatch/Perch.app", isDirectory: true)
+        try makeApp(at: mismatchSource, version: "0.4.2", main: trueBytes, vault: falseBytes, aiKeys: trueBytes)
+        let mismatchArchive = root.appendingPathComponent("mismatch.zip")
+        try zipApp(mismatchSource, to: mismatchArchive)
+        do {
+            _ = try UpdateInstaller.prepare(archive: mismatchArchive, release: release, targetApp: target)
+            preconditionFailure("Changed keychain helpers must block updates")
+        } catch let error as PerchError {
+            precondition(error.message.contains("PerchVault"))
+        }
+
+        guard let bundledHelper = UpdateInstaller.helperScriptURL else {
+            preconditionFailure("update-helper.sh must be bundled in the app resources")
+        }
+        let helperBytes = try Data(contentsOf: bundledHelper)
+
+        let stageSuccess = try UpdateInstaller.prepare(archive: archive, release: release, targetApp: target)
+        try runHelper(helperBytes, root: root, pid: 999_999, staged: stageSuccess.appURL,
+                      target: target, backup: stageSuccess.backupApp, staging: stageSuccess.stagingDirectory)
+        precondition(plistVersion(target) == "0.4.2")
+        precondition(!fm.fileExists(atPath: stageSuccess.stagingDirectory.path))
+
+        let rollbackParent = root.appendingPathComponent("RollbackApplications", isDirectory: true)
+        try fm.createDirectory(at: rollbackParent, withIntermediateDirectories: true)
+        let rollbackTarget = rollbackParent.appendingPathComponent("Perch.app", isDirectory: true)
+        try makeApp(at: rollbackTarget, version: "0.4.1", main: trueBytes, vault: trueBytes, aiKeys: trueBytes)
+        let rollbackStage = try UpdateInstaller.prepare(archive: archive, release: release, targetApp: rollbackTarget)
+        let binary = rollbackStage.appURL.appendingPathComponent("Contents/MacOS/Perch")
+        var broken = try Data(contentsOf: binary)
+        broken.append(0)
+        try broken.write(to: binary)
+        do {
+            try runHelper(helperBytes, root: root, pid: 999_999, staged: rollbackStage.appURL,
+                          target: rollbackTarget, backup: rollbackStage.backupApp, staging: rollbackStage.stagingDirectory)
+            preconditionFailure("The helper must reject an invalid staged app")
+        } catch HelperFailure.exitCode {}
+        precondition(plistVersion(rollbackTarget) == "0.4.1")
+        precondition(!fm.fileExists(atPath: rollbackStage.stagingDirectory.path))
+        print("PASS: release asset download, archive/version/signature/keychain checks and atomic replacement with rollback")
     }
 
     @MainActor static func ui() async {
@@ -311,24 +539,59 @@ enum UpdateSelfCheck {
                          "The full update row must hit the native button: point=\(point), button=\(buttonRect), hit=\(String(describing: hit))")
             precondition(nativeButton.isEnabled && nativeButton.target != nil && nativeButton.action != nil,
                          "The update button must retain its enabled target/action")
-            let coordinator = nativeButton.target as! UpdateIndicator.Coordinator
-            var opened: [URL] = []
-            coordinator.indicator.openRelease = { opened.append($0); return true }
-            _ = nativeButton.accessibilityPerformPress()
-            await settle()
-            precondition(opened == [release("v0.2.10")] && store.availableUpdate?.version == "0.2.10" &&
-                         window.attachedSheet == nil && NSApp.modalWindow == nil,
-                         "Pressing the update indicator must directly open the detected release without a dialog")
-            coordinator.indicator.openRelease = { _ in false }
-            _ = nativeButton.accessibilityPerformPress()
-            await settle()
-            precondition(nativeButton.toolTip?.contains("无法打开更新页面") == true &&
-                         window.attachedSheet == nil && NSApp.modalWindow == nil,
-                         "Browser launch failure must stay in the indicator tooltip without a dialog")
         }
+        defaults.set(false, forKey: "sidebarHidden")
+        await settle()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<60 where !NSApp.isActive || !window.isKeyWindow {
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        let updateButton = find("更新 Perch", in: root) as! NSButton
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-update-ui-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        store.updateTargetURL = tempRoot.appendingPathComponent("Perch.app")
+        store.updatePreparer = { _, release, target in
+            let staging = tempRoot.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            return PreparedUpdate(release: release, stagingDirectory: staging,
+                                  appURL: staging.appendingPathComponent("Perch.app"),
+                                  targetApp: target,
+                                  backupApp: staging.appendingPathComponent("previous.app"))
+        }
+        store.updateDownloader = { _, _ in throw PerchError("下载更新失败：网络不可用") }
+        _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { store.updatePhase.errorMessage != nil }
+        await settle()
+        precondition(updateButton.title == "重试更新" && updateButton.toolTip?.contains("更新失败") == true &&
+                     updateButton.isEnabled && window.attachedSheet == nil && NSApp.modalWindow == nil,
+                     "Download failure must stay in the update row without a dialog")
+        var launched = false
+        var quit = false
+        store.updateDownloader = { _, _ in
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("Perch.zip")
+        }
+        store.updateLauncher = { _ in launched = true }
+        store.quitForUpdate = { quit = true }
+        _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { store.updatePhase == .ready }
+        await settle()
+        precondition(updateButton.title == "立即更新" && updateButton.isEnabled &&
+                     updateButton.toolTip == "已下载 0.2.10，点击替换并重启" && !launched,
+                     "Retry must download and offer one-click replace")
+        _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { launched && quit && store.updatePhase == .installing }
+        await settle()
+        precondition(launched && quit && store.updatePhase == .installing && !updateButton.isEnabled,
+                     "One-click update must launch the replacement and quit")
         preview(expanded: expanded, compact: compact)
         print("PASS: clipped long tab list, bottom gradient, native wheel routing and fully visible last tab in both sidebar widths")
-        print("PASS: passive sidebar indicator, expanded/compact labels, full-row hits and native accessibility press directly route to the detected release")
+        print("PASS: passive sidebar indicator, expanded/compact labels, full-row hits and one-click download/replace states")
     }
 
     @MainActor static func aboutUI() async {
@@ -350,8 +613,6 @@ enum UpdateSelfCheck {
         store.openSettings(.about)
         let browser = store.browser!
         let web = browser.webView
-        var opened: [URL] = []
-        browser.settingsPage.openRelease = { opened.append($0); return true }
         panel.contentView = RootHostingView(rootView: RootView(store: store).defaultAppStorage(defaults))
         panel.bindTabFocus(to: store)
         panel.makeKeyAndOrderFront(nil)
@@ -390,18 +651,53 @@ enum UpdateSelfCheck {
                     !document.querySelector('.release-notes :is(a,img,script,[class])')
                 """)
             let fixture = HomePageFixture(store: store, panel: panel)
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("perch-about-update-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
+            var launched = false
+            var quit = false
+            store.updateTargetURL = tempRoot.appendingPathComponent("Perch.app")
+            store.updateDownloader = { _, _ in
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                return dir.appendingPathComponent("Perch.zip")
+            }
+            store.updatePreparer = { _, release, target in
+                let staging = tempRoot.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+                return PreparedUpdate(release: release, stagingDirectory: staging,
+                                      appURL: staging.appendingPathComponent("Perch.app"),
+                                      targetApp: target,
+                                      backupApp: staging.appendingPathComponent("previous.app"))
+            }
+            store.updateLauncher = { _ in launched = true }
+            store.quitForUpdate = { quit = true }
             try await fixture.click("#view-release", web: web)
-            try await AISelfCheck.wait { opened == [release("v0.2.10")] }
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('#view-release')?.textContent === '立即更新并重启' &&
+                    document.body.innerText.includes('已下载 0.2.10')
+                """)
             UpdateFixtureProtocol.body = releaseData("v0.2.11")
             store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
                 !document.querySelector('.release-notes') &&
-                    document.querySelector('#view-release:not([hidden])') &&
+                    document.querySelector('#view-release:not([hidden])')?.textContent === '下载更新' &&
                     document.body.innerText.includes('0.2.11')
                 """)
             try await fixture.click("#view-release", web: web)
-            try await AISelfCheck.wait { opened == [release("v0.2.10"), release("v0.2.11")] }
-            print("PASS: HTML About safely shows release notes and native clicks open the exact detected release, even without notes")
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('#view-release')?.textContent === '立即更新并重启' &&
+                    document.body.innerText.includes('已下载 0.2.11')
+                """)
+            try await fixture.click("#view-release", web: web)
+            try await AISelfCheck.wait { launched && quit && store.updatePhase == .installing }
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('#view-release')?.textContent === '正在更新…' &&
+                    document.querySelector('#view-release')?.disabled
+                """)
+            print("PASS: HTML About safely shows release notes and drives download, one-click replace and restart states")
         } catch { fputs("FAIL: HTML About: \(error.localizedDescription)\n", stderr); exit(1) }
     }
 

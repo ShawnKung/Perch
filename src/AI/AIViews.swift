@@ -499,18 +499,20 @@ struct AIChatSidebar: View {
     }
     private var historyToggle: some View {
         GlyphButton(symbol: store.chatHistoryVisible ? "chevron.left" : "chevron.right",
-                    label: store.chatHistoryVisible ? "收起历史侧栏" : "展开历史侧栏", size: 25, symbolSize: 11) {
+                    label: store.chatHistoryVisible ? "收起历史侧栏" : "展开历史侧栏", size: 25, symbolSize: 12.1) {
             ai.saveConversations(); store.chatHistoryVisible.toggle()
         }.modifier(ToolbarCircleFeedback())
     }
     private var history: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 3) {
-                Label { Text("AI 聊天") } icon: { Image(systemName: "sparkles").foregroundStyle(Style.accent) }
+                Label { Text("AI 聊天") } icon: {
+                    Image(systemName: "sparkles").foregroundStyle(Style.accent).scaleEffect(0.96 / 1.10)
+                }
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
                 historyToggle
-                GlyphButton(symbol: "plus", label: "新对话", size: 25, symbolSize: 12, action: newChat)
+                GlyphButton(symbol: "plus", label: "新对话", size: 25, symbolSize: 12.6, action: newChat)
                     .modifier(ToolbarCircleFeedback())
             }.padding(.horizontal, 5)
             if showArchived {
@@ -563,7 +565,7 @@ struct AIChatSidebar: View {
                           reorderDirectories: { ai.reorderDirectories($0) },
                           sectionOrder: ai.historySectionOrder,
                           reorderSections: { ai.reorderHistorySections($0) },
-                          pageSize: store.settings.aiHistoryPageSize, interactive: visible)
+                          pageSize: store.settings.aiHistoryPageSize, zoom: store.pageZoom, interactive: visible)
             .overlay(alignment: .top) {
                 if records.isEmpty {
                     Text(archived ? "暂无已归档对话" : "暂无会话")

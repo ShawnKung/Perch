@@ -6,20 +6,32 @@ SOURCE="$ROOT/build/Perch.app"
 TARGET="/Applications/Perch.app"
 log() { printf '[%s] [%s] %s\n' "$(date '+%H:%M:%S')" "$1" "$2"; }
 
+signature_requirement() {
+  /usr/bin/codesign -d -r- "$1" 2>&1 | awk '/designated =>/ { sub(/^.*designated => /, ""); print; exit }'
+}
+signature_cdhash() {
+  /usr/bin/codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/ { print $2; exit }'
+}
+
 codesign --verify --deep --strict "$SOURCE"
 if [[ -L "$TARGET" || ( -e "$TARGET" && ! -d "$TARGET" ) ]]; then
   log "停止" "$TARGET 不是普通应用目录"
   exit 1
 fi
 if [[ -d "$TARGET" ]]; then
-  if ! cmp -s "$SOURCE/Contents/MacOS/PerchVault" "$TARGET/Contents/MacOS/PerchVault"; then
-    log "停止" "密码组件内容发生变化；请先确认签名与钥匙串迁移方案，再手动安装"
+  if [[ "$(signature_requirement "$SOURCE")" != "$(signature_requirement "$TARGET")" ]]; then
+    log "停止" "应用签名证书与已安装版本不同；请先确认签名与钥匙串迁移方案，再手动安装"
     exit 1
   fi
-  if [[ -f "$TARGET/Contents/MacOS/PerchAIKeys" ]] && ! cmp -s "$SOURCE/Contents/MacOS/PerchAIKeys" "$TARGET/Contents/MacOS/PerchAIKeys"; then
-    log "停止" "AI 钥匙串组件内容发生变化；请先验证 Key 迁移方案，再手动安装"
-    exit 1
-  fi
+  for helper in PerchVault PerchAIKeys; do
+    if [[ -f "$TARGET/Contents/MacOS/$helper" ]]; then
+      if [[ "$(signature_cdhash "$SOURCE/Contents/MacOS/$helper")" != "$(signature_cdhash "$TARGET/Contents/MacOS/$helper")" ]] \
+        || [[ "$(signature_requirement "$SOURCE/Contents/MacOS/$helper")" != "$(signature_requirement "$TARGET/Contents/MacOS/$helper")" ]]; then
+        log "停止" "$helper 内容发生变化；请先确认签名与钥匙串迁移方案，再手动安装"
+        exit 1
+      fi
+    fi
+  done
 fi
 
 # Stage on the destination volume so replacing the bundle uses rename.

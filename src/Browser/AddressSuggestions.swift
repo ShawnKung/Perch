@@ -123,6 +123,10 @@ struct AddressTextField: NSViewRepresentable {
     final class Field: NSTextField {
         var ownerTab: UUID?
         var attached: (() -> Void)?
+        var selectsAddressOnClick = false
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            selectsAddressOnClick || super.acceptsFirstMouse(for: event)
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             attached?()
@@ -135,6 +139,7 @@ struct AddressTextField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
         let field = Field()
         field.ownerTab = ownerTab
+        field.selectsAddressOnClick = focusShortcut
         field.attached = { [weak coordinator = context.coordinator, weak field] in
             if let field { coordinator?.requestFocus(field) }
         }

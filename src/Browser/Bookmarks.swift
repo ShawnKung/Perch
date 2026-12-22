@@ -377,17 +377,20 @@ final class BookmarkPreviewController: NSObject, NSWindowDelegate {
     private let defaults: UserDefaults
     private weak var parentWindow: NSWindow?
     private var escapeMonitor: Any?
+    private var lastPlacement: NSRect?
 
     init(browser: Browser, title: String, parent: NSWindow, defaults: UserDefaults = .standard) {
         self.browser = browser
         self.defaults = defaults
         self.parentWindow = parent
+        let minimum = WindowToolbarFit.minimumWindowSize
         let available = parent.screen?.visibleFrame.size ?? NSSize(width: 1040, height: 720)
         let saved = defaults.string(forKey: LayoutPreference.previewContentSize.rawValue).map(NSSizeFromString) ?? NSSize(width: 960, height: 640)
-        let valid = saved.width.isFinite && saved.height.isFinite && saved.width >= 640 && saved.height >= 420
+        let valid = saved.width.isFinite && saved.height.isFinite && saved.width >= minimum.width && saved.height >= minimum.height
         let preferred = valid ? saved : NSSize(width: 960, height: 640)
-        let size = NSSize(width: max(640, min(preferred.width, available.width - 80)),
-                          height: max(420, min(preferred.height, available.height - 80)))
+        let margin: CGFloat = valid ? 0 : 80
+        let size = NSSize(width: max(minimum.width, min(preferred.width, available.width - margin)),
+                          height: max(minimum.height, min(preferred.height, available.height - margin)))
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -405,7 +408,7 @@ final class BookmarkPreviewController: NSObject, NSWindowDelegate {
         }
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentMinSize = NSSize(width: 640, height: 420)
+        window.minSize = minimum
         let content = NSHostingView(rootView: BookmarkWebPreview(browser: browser, title: title,
                                                                openTab: { [weak self] in self?.openInTab() }))
         // The native window owns sizing; SwiftUI must not resize it during presentation or page updates.
@@ -420,17 +423,29 @@ final class BookmarkPreviewController: NSObject, NSWindowDelegate {
             self.close()
             return nil
         }
-        let bounds = parent.screen?.visibleFrame ?? parent.frame
-        let frame = ScreenPlacement.fit(NSRect(x: parent.frame.midX - window.frame.width / 2,
-                                               y: parent.frame.midY - window.frame.height / 2,
-                                               width: window.frame.width, height: window.frame.height),
-                                        from: bounds, to: bounds)
-        window.setFrame(frame, display: false)
+        let saved = defaults.string(forKey: LayoutPreference.previewFrame.rawValue).map(NSRectFromString)
+        let minimum = WindowToolbarFit.minimumWindowSize
+        let restored = saved.flatMap { frame -> NSRect? in
+            guard [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
+                  frame.width >= minimum.width, frame.height >= minimum.height else { return nil }
+            return frame
+        }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let originalScreen = restored.flatMap { ScreenPlacement.screenIndex(for: $0, in: screens) }
+        let bounds = originalScreen.map { screens[$0] } ?? parent.screen?.visibleFrame ?? parent.frame
+        var frame = restored ?? NSRect(x: parent.frame.midX - window.frame.width / 2,
+                                       y: parent.frame.midY - window.frame.height / 2,
+                                       width: window.frame.width, height: window.frame.height)
+        frame.size = NSSize(width: min(frame.width, bounds.width), height: min(frame.height, bounds.height))
+        window.setFrame(ScreenPlacement.fit(frame, from: bounds, to: bounds), display: false)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // Adding a child orders it on screen, so prepare opacity before attachment.
         window.alphaValue = reduceMotion ? 1 : 0
         parent.addChildWindow(window, ordered: .above)
         window.makeKeyAndOrderFront(nil)
+        // A temporary clamp after a display is disconnected must not overwrite the preferred frame.
+        lastPlacement = restored == nil ? .zero : window.frame
+        savePlacement()
         if !reduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.22
@@ -459,17 +474,24 @@ final class BookmarkPreviewController: NSObject, NSWindowDelegate {
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { close(); return false }
-    func windowDidResize(_ notification: Notification) { saveSize() }
-    private func saveSize() {
-        guard !window.styleMask.contains(.fullScreen), !changingFullScreen,
-              let content = window.contentView, content.bounds.width >= 640, content.bounds.height >= 420 else { return }
+    func windowDidMove(_ notification: Notification) { savePlacement() }
+    func windowDidResize(_ notification: Notification) { savePlacement() }
+    private func savePlacement() {
+        let minimum = WindowToolbarFit.minimumWindowSize
+        guard let lastPlacement, lastPlacement != window.frame,
+              !window.styleMask.contains(.fullScreen), !changingFullScreen,
+              let content = window.contentView,
+              window.frame.width >= minimum.width, window.frame.height >= minimum.height else { return }
+        self.lastPlacement = window.frame
+        defaults.set(NSStringFromRect(window.frame), forKey: LayoutPreference.previewFrame.rawValue)
         defaults.set(NSStringFromSize(content.bounds.size), forKey: LayoutPreference.previewContentSize.rawValue)
     }
     deinit { if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) } }
     private func finish() {
         guard !finished else { return }
         finished = true
-        saveSize()
+        savePlacement()
+        lastPlacement = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
         let parent = parentWindow
@@ -486,7 +508,7 @@ final class BookmarkPreviewController: NSObject, NSWindowDelegate {
     func windowWillEnterFullScreen(_ notification: Notification) { changingFullScreen = true }
     func windowDidEnterFullScreen(_ notification: Notification) { changingFullScreen = false }
     func windowWillExitFullScreen(_ notification: Notification) { changingFullScreen = true }
-    func windowDidExitFullScreen(_ notification: Notification) { changingFullScreen = false; saveSize() }
+    func windowDidExitFullScreen(_ notification: Notification) { changingFullScreen = false; savePlacement() }
 }
 
 private struct BookmarkWebPreview: View {
@@ -495,33 +517,63 @@ private struct BookmarkWebPreview: View {
     let title: String
     let openTab: () -> Void
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                WindowControls().frame(width: 64, height: 28)
-                Button { browser.goBack() } label: { Image(systemName: "chevron.left") }
-                    .disabled(!browser.canGoBack).help("后退")
-                Button { browser.webView.reload() } label: { Image(systemName: "arrow.clockwise") }.help("刷新")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(browser.title.isEmpty ? title : browser.title).font(.headline)
-                    Text(browser.address).font(.caption).foregroundStyle(.secondary)
-                }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                GlyphButton(symbol: "arrow.up.right.square", label: "在新标签页打开", size: 28, action: openTab)
-            }.padding(.horizontal, 12).padding(.vertical, 8).background(WindowDragArea())
-            Divider()
-            ZStack(alignment: .top) {
-                WebContent(browser: browser)
-                if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
-                if let error = browser.error {
-                    VStack(spacing: 10) {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("重试") { browser.webView.reload() }
-                    }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(Style.paper)
+        GeometryReader { geometry in
+            let toolbarHeight = RootView.topBarHeight(chat: false)
+            let pageHeight = max(0, geometry.size.height - toolbarHeight - 1)
+            VStack(spacing: 0) {
+                toolbar
+                Divider().frame(height: 1)
+                ZStack(alignment: .top) {
+                    WebContent(browser: browser, tracksPreviewBounds: true)
+                        .frame(width: geometry.size.width, height: pageHeight)
+                    if browser.loading { ProgressView(value: browser.progress).progressViewStyle(.linear) }
+                    if let error = browser.error, geometry.size.width >= 112, pageHeight >= 64 {
+                        VStack(spacing: 10) {
+                            Text(error).foregroundStyle(.secondary).lineLimit(2)
+                            Button("重试") { browser.webView.reload() }
+                        }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Style.paper)
+                    }
                 }
+                .frame(width: geometry.size.width, height: pageHeight)
+                .clipped()
             }
-        }.frame(minWidth: 640, idealWidth: 960, maxWidth: .infinity,
-                minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
             .buttonStyle(.plain).background(Style.paper).tint(Style.accent).preferredColorScheme(.light)
             .ignoresSafeArea(.container, edges: .top)
             .onDisappear { browser.webView.stopLoading() }
+    }
+
+    private var toolbar: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let controlsWidth = min(width, 76)
+            let fit = WindowToolbarFit(width: max(0, width - controlsWidth - 8))
+            HStack(spacing: 0) {
+                WindowControls().frame(width: controlsWidth, height: 28)
+                if fit.more {
+                    HStack(spacing: 5) {
+                        if fit.back {
+                            GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
+                                .disabled(!browser.canGoBack)
+                        }
+                        if fit.reload {
+                            GlyphButton(symbol: "arrow.clockwise", label: "重新加载", size: 28) { browser.webView.reload() }
+                        }
+                        if fit.address {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(browser.title.isEmpty ? title : browser.title).font(.system(size: 12, weight: .semibold))
+                                Text(browser.address).font(.system(size: 10)).foregroundStyle(.secondary)
+                            }.lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        GlyphButton(symbol: "arrow.up.right.square", label: "在新标签页打开", size: 28, action: openTab)
+                    }.padding(.trailing, 8)
+                }
+            }.frame(width: width, height: geometry.size.height, alignment: .leading)
+        }
+        .frame(height: RootView.topBarHeight(chat: false))
+        .background(Style.paper)
+        .background(WindowDragArea())
     }
 }
