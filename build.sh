@@ -61,7 +61,7 @@ chmod 700 "$APP/Contents/Resources/update-helper.sh"
 swift "$ROOT/scripts/make-icon.swift" "$ROOT/build/Perch.iconset" "$ROOT/assets/noto-bird.png"
 iconutil --convert icns "$ROOT/build/Perch.iconset" --output "$APP/Contents/Resources/Perch.icns"
 python3 "$ROOT/scripts/optimize-icon.py" "$APP/Contents/Resources/Perch.icns"
-cp "$ROOT/assets/LICENSE-noto.txt" "$ROOT/assets/ATTRIBUTION.md" "$APP/Contents/Resources/"
+cp "$ROOT/assets/LICENSE-noto.txt" "$ROOT/assets/ATTRIBUTION.md" "$ROOT/assets/noto-bird.png" "$APP/Contents/Resources/"
 # Rebuild this derived directory so removed or renamed assets cannot survive incremental builds.
 rm -rf "$APP/Contents/Resources/markdown"
 cp -R "$ROOT/assets/markdown" "$APP/Contents/Resources/"

@@ -173,7 +173,22 @@ enum UpdateSelfCheck {
         let suite = "dev.perch.update-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let scheduleNow = Date(timeIntervalSince1970: 1_700_000_000)
+        precondition(UpdateSchedule.isDue(lastCheck: nil, now: scheduleNow))
+        precondition(UpdateSchedule.isDue(lastCheck: scheduleNow.addingTimeInterval(-UpdateSchedule.interval),
+                                          now: scheduleNow))
+        precondition(!UpdateSchedule.isDue(lastCheck: scheduleNow.addingTimeInterval(-UpdateSchedule.interval + 1),
+                                           now: scheduleNow))
+        precondition(abs(UpdateSchedule.nextCheckDate(
+            lastCheck: scheduleNow.addingTimeInterval(-30), now: scheduleNow)
+            .timeIntervalSince(scheduleNow) - (UpdateSchedule.interval - 30)) < 0.001)
+        precondition(UpdateSchedule.nextCheckDate(lastCheck: nil, now: scheduleNow) == scheduleNow)
+        UpdateSchedule.recordCheck(at: scheduleNow, in: defaults)
+        precondition(abs((UpdateSchedule.lastCheck(in: defaults) ?? .distantPast)
+            .timeIntervalSince(scheduleNow)) < 0.001)
+        defaults.removeObject(forKey: UpdateSchedule.lastCheckKey)
         let store = Store(defaults: defaults)
+        store.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
         print("PASS: API notes, exhausted-403 HEAD and version-matched Atom, stable releases, trusted redirects and failure boundaries")
         UpdateFixtureProtocol.failure = nil
         UpdateFixtureProtocol.body = releaseData("v0.2.9")
@@ -188,6 +203,7 @@ enum UpdateSelfCheck {
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.updateCheckMessage?.contains("429") == true)
+        defaults.removeObject(forKey: UpdateSchedule.lastCheckKey)
         store.checkForUpdates(current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.updateCheckMessage == nil, "Automatic check failures must stay silent")
@@ -196,6 +212,7 @@ enum UpdateSelfCheck {
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.availableUpdate?.version == "0.2.10" && store.updateCheckMessage == nil)
+        try await AISelfCheck.wait { store.updatePhase.errorMessage != nil }
         UpdateFixtureProtocol.failure = URLError(.notConnectedToInternet)
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
@@ -208,6 +225,203 @@ enum UpdateSelfCheck {
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.availableUpdate?.version == "0.2.10" && store.updateCheckMessage == nil)
+
+        func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate {
+            { _, release, target in
+                let staging = root.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+                return PreparedUpdate(release: release, stagingDirectory: staging,
+                                      appURL: staging.appendingPathComponent("Perch.app"),
+                                      targetApp: target,
+                                      backupApp: staging.appendingPathComponent("previous.app"))
+            }
+        }
+
+        // Shared 3-hour throttling across launches, manual bypass, wake handling and persisted timestamps.
+        UpdateFixtureProtocol.failure = nil
+        UpdateFixtureProtocol.status = 200
+        UpdateFixtureProtocol.remaining = nil
+        UpdateFixtureProtocol.responseURL = release("v0.2.10")
+        UpdateFixtureProtocol.body = releaseData("v0.2.9")
+        let scheduleSuite = "dev.perch.update-schedule-tests.\(UUID().uuidString)"
+        let scheduleDefaults = UserDefaults(suiteName: scheduleSuite)!
+        defer { scheduleDefaults.removePersistentDomain(forName: scheduleSuite) }
+        let scheduleStore = Store(defaults: scheduleDefaults)
+        scheduleStore.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
+        UpdateSchedule.recordCheck(at: Date(), in: scheduleDefaults)
+        let beforeRecent = UpdateFixtureProtocol.requests
+        scheduleStore.checkForUpdates(current: "0.2.9", session: session)
+        precondition(!scheduleStore.checkingUpdate && UpdateFixtureProtocol.requests == beforeRecent,
+                     "Automatic checks must reuse the persisted 3-hour interval")
+        let relaunched = Store(defaults: scheduleDefaults)
+        relaunched.checkForUpdates(current: "0.2.9", session: session)
+        precondition(UpdateFixtureProtocol.requests == beforeRecent,
+                     "A new process must share the same throttling timestamp")
+        scheduleStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !scheduleStore.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == beforeRecent + 1 &&
+                     abs((scheduleStore.lastUpdateCheckAt ?? .distantPast).timeIntervalSinceNow) < 5,
+                     "Manual checks bypass the interval and reset the next automatic time")
+        UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: scheduleDefaults)
+        let beforeDue = UpdateFixtureProtocol.requests
+        relaunched.checkForUpdates(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !relaunched.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == beforeDue + 1 &&
+                     abs((relaunched.lastUpdateCheckAt ?? .distantPast).timeIntervalSinceNow) < 5,
+                     "Expired automatic checks must run and record the attempt time")
+        UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: scheduleDefaults)
+        UpdateFixtureProtocol.failure = URLError(.notConnectedToInternet)
+        let beforeOfflineAttempt = UpdateFixtureProtocol.requests
+        relaunched.checkForUpdates(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !relaunched.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == beforeOfflineAttempt + 1 &&
+                     abs((relaunched.lastUpdateCheckAt ?? .distantPast).timeIntervalSinceNow) < 5,
+                     "Failed automatic attempts must still advance the timestamp")
+        relaunched.checkForUpdates(current: "0.2.9", session: session)
+        precondition(UpdateFixtureProtocol.requests == beforeOfflineAttempt + 1,
+                     "A recent failed attempt must not be retried on the next launch")
+        UpdateFixtureProtocol.failure = nil
+        scheduleDefaults.removeObject(forKey: UpdateSchedule.lastCheckKey)
+        let schedulerStore = Store(defaults: scheduleDefaults)
+        schedulerStore.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
+        let beforeStart = UpdateFixtureProtocol.requests
+        schedulerStore.startUpdateScheduling(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !schedulerStore.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == beforeStart + 1 && schedulerStore.updateCheckScheduled,
+                     "Starting automatic scheduling must check when due and arm one timer")
+        let afterStart = UpdateFixtureProtocol.requests
+        schedulerStore.handleUpdateWake(current: "0.2.9", session: session)
+        precondition(UpdateFixtureProtocol.requests == afterStart && schedulerStore.updateCheckScheduled,
+                     "Wake handling must only compare timestamps while the interval is still fresh")
+        UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: scheduleDefaults)
+        schedulerStore.handleUpdateWake(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !schedulerStore.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == afterStart + 1,
+                     "Wake handling must check once the persisted interval has expired")
+        schedulerStore.stopUpdateScheduling()
+        precondition(!schedulerStore.updateCheckScheduled)
+
+        // Running AI conversations include active turns, ACP children and subagents, but not archived sessions.
+        precondition(!AISession().isExecuting)
+        precondition(AISession(requestID: UUID()).isExecuting)
+        precondition(!AISession(requestID: UUID(), isArchived: true).isExecuting)
+        precondition(AISession(acpChildren: [
+            ACPChildSession(remoteID: "fixture", parentID: nil, status: "running")
+        ]).isExecuting)
+        precondition(AISession(acpChildren: [
+            ACPChildSession(remoteID: "fixture", parentID: nil, status: "requires_action")
+        ]).isExecuting)
+        precondition(!AISession(acpChildren: [
+            ACPChildSession(remoteID: "fixture", parentID: nil, status: "completed")
+        ]).isExecuting)
+        let executingSuite = "dev.perch.update-ai-tests.\(UUID().uuidString)"
+        let executingDefaults = UserDefaults(suiteName: executingSuite)!
+        defer { executingDefaults.removePersistentDomain(forName: executingSuite) }
+        let executingStore = Store(defaults: executingDefaults)
+        precondition(!executingStore.ai.hasRunningConversation)
+        executingStore.ai.seedPreview(generating: true)
+        precondition(executingStore.ai.hasRunningConversation)
+        executingStore.ai.stop(AIController.homeID)
+        precondition(!executingStore.ai.hasRunningConversation)
+
+        // New versions download automatically; the same failed tag waits for a manual retry.
+        let autoSuite = "dev.perch.update-auto-tests.\(UUID().uuidString)"
+        let autoDefaults = UserDefaults(suiteName: autoSuite)!
+        defer { autoDefaults.removePersistentDomain(forName: autoSuite) }
+        let autoRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-update-auto-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: autoRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: autoRoot) }
+        var autoDownloads: [String] = []
+        let autoStore = Store(defaults: autoDefaults)
+        autoStore.updateTargetURL = autoRoot.appendingPathComponent("Perch.app")
+        autoStore.updatePreparer = stagedPreparer(root: autoRoot)
+        autoStore.updateDownloader = { release, _ in
+            autoDownloads.append(release.tag)
+            let dir = autoRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("Perch.zip")
+        }
+        UpdateFixtureProtocol.failure = nil
+        UpdateFixtureProtocol.status = 200
+        UpdateFixtureProtocol.remaining = nil
+        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        autoStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !autoStore.checkingUpdate }
+        try await AISelfCheck.wait { autoStore.updatePhase == .ready }
+        precondition(autoStore.availableUpdate?.version == "0.2.10" && autoDownloads == ["v0.2.10"],
+                     "A detected release must download automatically without a click")
+        let autoFailSuite = "dev.perch.update-auto-fail-tests.\(UUID().uuidString)"
+        let autoFailDefaults = UserDefaults(suiteName: autoFailSuite)!
+        defer { autoFailDefaults.removePersistentDomain(forName: autoFailSuite) }
+        var failedAttempts: [String] = []
+        let autoFailStore = Store(defaults: autoFailDefaults)
+        autoFailStore.updateTargetURL = autoRoot.appendingPathComponent("PerchFail.app")
+        autoFailStore.updatePreparer = stagedPreparer(root: autoRoot)
+        autoFailStore.updateDownloader = { release, _ in
+            failedAttempts.append(release.tag)
+            if release.tag == "v0.2.10" { throw PerchError("下载更新失败：网络不可用") }
+            let dir = autoRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("Perch.zip")
+        }
+        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        autoFailStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !autoFailStore.checkingUpdate }
+        try await AISelfCheck.wait { autoFailStore.updatePhase.errorMessage != nil }
+        precondition(failedAttempts == ["v0.2.10"] &&
+                     autoFailStore.updatePhase.errorMessage == "下载更新失败：网络不可用")
+        UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: autoFailDefaults)
+        autoFailStore.checkForUpdates(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !autoFailStore.checkingUpdate }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        precondition(failedAttempts == ["v0.2.10"] && autoFailStore.updatePhase.errorMessage != nil,
+                     "The same failed tag must not retry automatically")
+        UpdateFixtureProtocol.body = releaseData("v0.2.11")
+        UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: autoFailDefaults)
+        autoFailStore.checkForUpdates(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !autoFailStore.checkingUpdate }
+        try await AISelfCheck.wait { autoFailStore.updatePhase == .ready }
+        precondition(autoFailStore.availableUpdate?.version == "0.2.11" &&
+                     failedAttempts == ["v0.2.10", "v0.2.11"],
+                     "A newer tag must reset a failed download and download automatically")
+
+        // Confirmation gating for ready updates while AI is running.
+        let confirmSuite = "dev.perch.update-confirm-tests.\(UUID().uuidString)"
+        let confirmDefaults = UserDefaults(suiteName: confirmSuite)!
+        defer { confirmDefaults.removePersistentDomain(forName: confirmSuite) }
+        let confirmRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-update-confirm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: confirmRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: confirmRoot) }
+        let confirmStore = Store(defaults: confirmDefaults)
+        var confirmLaunched = false
+        var confirmQuit = false
+        confirmStore.updateTargetURL = confirmRoot.appendingPathComponent("Perch.app")
+        confirmStore.updatePreparer = stagedPreparer(root: confirmRoot)
+        confirmStore.updateDownloader = { _, _ in
+            let dir = confirmRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.appendingPathComponent("Perch.zip")
+        }
+        confirmStore.updateLauncher = { _ in confirmLaunched = true }
+        confirmStore.quitForUpdate = { confirmQuit = true }
+        confirmStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
+        confirmStore.performUpdateAction()
+        try await AISelfCheck.wait { confirmStore.updatePhase == .ready }
+        confirmStore.ai.seedPreview(generating: true)
+        confirmStore.performUpdateAction()
+        precondition(confirmStore.confirmingUpdate && !confirmLaunched && !confirmQuit &&
+                     confirmStore.updatePhase == .ready,
+                     "Running AI conversations must gate installing an update")
+        confirmStore.cancelUpdateConfirmation()
+        precondition(!confirmStore.confirmingUpdate && confirmStore.updatePhase == .ready && !confirmLaunched)
+        confirmStore.performUpdateAction()
+        precondition(confirmStore.confirmingUpdate)
+        confirmStore.confirmUpdateInstall()
+        precondition(confirmLaunched && confirmQuit && confirmStore.updatePhase == .installing &&
+                     !confirmStore.confirmingUpdate)
+        print("PASS: 3-hour persisted throttling, manual bypass, wake comparison, automatic downloads and AI confirmation gating")
 
         // In-app download, staging, one-click replacement handoff and failure retry.
         let flowStore = Store(defaults: defaults)
@@ -581,17 +795,43 @@ enum UpdateSelfCheck {
         _ = updateButton.accessibilityPerformPress()
         try? await AISelfCheck.wait(timeout: 2) { store.updatePhase == .ready }
         await settle()
+        let readyIndicator = updateButton as? UpdateIndicatorButton
         precondition(updateButton.title == "立即更新" && updateButton.isEnabled &&
-                     updateButton.toolTip == "已下载 0.2.10，点击替换并重启" && !launched,
-                     "Retry must download and offer one-click replace")
+                     updateButton.toolTip == "已下载 0.2.10，点击替换并重启" && !launched &&
+                     readyIndicator?.symbolName == "arrow.up.circle" &&
+                     readyIndicator?.versionText == "0.2.10",
+                     "Retry must download and offer one-click replace with the outline icon and version")
+        store.ai.seedPreview(generating: true)
+        await settle()
+        precondition(store.ai.hasRunningConversation)
         _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { store.confirmingUpdate }
+        await settle()
+        precondition(store.confirmingUpdate && !launched && !quit && store.updatePhase == .ready &&
+                     window.attachedSheet == nil && NSApp.modalWindow == nil,
+                     "Running AI conversations must show the centered confirmation before replacing")
+        try? await AISelfCheck.wait(timeout: 2) { find("稍后更新", in: root) != nil }
+        let cancelButton = find("稍后更新", in: root)
+        precondition(cancelButton != nil, "The confirmation must offer the safe default action")
+        _ = cancelButton?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        await settle()
+        precondition(!store.confirmingUpdate && store.updatePhase == .ready && !launched && !quit,
+                     "Choosing later must keep the downloaded update ready")
+        _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { find("仍然重启更新", in: root) != nil }
+        await settle()
+        let confirmButton = find("仍然重启更新", in: root)
+        precondition(confirmButton != nil && store.confirmingUpdate,
+                     "The confirmation must offer an explicit restart action")
+        _ = confirmButton?.perform(NSSelectorFromString("accessibilityPerformPress"))
         try? await AISelfCheck.wait(timeout: 2) { launched && quit && store.updatePhase == .installing }
         await settle()
         precondition(launched && quit && store.updatePhase == .installing && !updateButton.isEnabled,
-                     "One-click update must launch the replacement and quit")
+                     "Confirming the dialog must launch the replacement and quit")
         preview(expanded: expanded, compact: compact)
         print("PASS: clipped long tab list, bottom gradient, native wheel routing and fully visible last tab in both sidebar widths")
         print("PASS: passive sidebar indicator, expanded/compact labels, full-row hits and one-click download/replace states")
+        print("PASS: AI Busy confirm dialog cancel keeps ready and confirm launches replacement")
     }
 
     @MainActor static func aboutUI() async {
@@ -636,20 +876,6 @@ enum UpdateSelfCheck {
             store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, "document.body.innerText.includes('403')")
             UpdateFixtureProtocol.status = 200
-            UpdateFixtureProtocol.body = releaseData("v0.2.10", notes: """
-                <p class="remote">Fixture release notes</p><ul><li><strong>Native updates</strong></li></ul>
-                <img src="https://example.invalid/pixel" onerror="alert(1)">
-                <script>alert(1)</script><a href="https://example.invalid/">External link text</a>
-                """)
-            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
-            try await AIChatPageSelfCheck.waitFor(web, """
-                document.querySelector('#check-update')?.hidden &&
-                    document.querySelector('#view-release:not([hidden])')?.textContent==='下载更新' &&
-                    document.body.innerText.includes('0.2.10') &&
-                    document.querySelector('.release-notes li strong')?.textContent==='Native updates' &&
-                    document.querySelector('.release-notes')?.textContent.includes('External link text') &&
-                    !document.querySelector('.release-notes :is(a,img,script,[class])')
-                """)
             let fixture = HomePageFixture(store: store, panel: panel)
             let tempRoot = FileManager.default.temporaryDirectory
                 .appendingPathComponent("perch-about-update-\(UUID().uuidString)", isDirectory: true)
@@ -674,21 +900,26 @@ enum UpdateSelfCheck {
             }
             store.updateLauncher = { _ in launched = true }
             store.quitForUpdate = { quit = true }
-            try await fixture.click("#view-release", web: web)
+            UpdateFixtureProtocol.body = releaseData("v0.2.10", notes: """
+                <p class="remote">Fixture release notes</p><ul><li><strong>Native updates</strong></li></ul>
+                <img src="https://example.invalid/pixel" onerror="alert(1)">
+                <script>alert(1)</script><a href="https://example.invalid/">External link text</a>
+                """)
+            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
-                document.querySelector('#view-release')?.textContent === '立即更新并重启' &&
-                    document.body.innerText.includes('已下载 0.2.10')
+                document.querySelector('#check-update')?.hidden &&
+                    document.querySelector('#view-release:not([hidden])')?.textContent==='立即更新并重启' &&
+                    document.body.innerText.includes('已下载 0.2.10') &&
+                    document.querySelector('.release-notes li strong')?.textContent==='Native updates' &&
+                    document.querySelector('.release-notes')?.textContent.includes('External link text') &&
+                    !document.querySelector('.release-notes :is(a,img,script,[class])')
                 """)
             UpdateFixtureProtocol.body = releaseData("v0.2.11")
             store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
                 !document.querySelector('.release-notes') &&
-                    document.querySelector('#view-release:not([hidden])')?.textContent === '下载更新' &&
-                    document.body.innerText.includes('0.2.11')
-                """)
-            try await fixture.click("#view-release", web: web)
-            try await AIChatPageSelfCheck.waitFor(web, """
-                document.querySelector('#view-release')?.textContent === '立即更新并重启' &&
+                    document.querySelector('#view-release:not([hidden])')?.textContent === '立即更新并重启' &&
+                    document.body.innerText.includes('0.2.11') &&
                     document.body.innerText.includes('已下载 0.2.11')
                 """)
             try await fixture.click("#view-release", web: web)
@@ -697,7 +928,7 @@ enum UpdateSelfCheck {
                 document.querySelector('#view-release')?.textContent === '正在更新…' &&
                     document.querySelector('#view-release')?.disabled
                 """)
-            print("PASS: HTML About safely shows release notes and drives download, one-click replace and restart states")
+            print("PASS: HTML About safely shows release notes and drives automatic download, one-click replace and restart states")
         } catch { fputs("FAIL: HTML About: \(error.localizedDescription)\n", stderr); exit(1) }
     }
 

@@ -188,6 +188,10 @@ final class AIController: ObservableObject {
     }
     var activeConversations: [AISession] { recentConversations.filter { $0.isArchived != true } }
     var archivedConversations: [AISession] { recentConversations.filter { $0.isArchived == true } }
+    var hasRunningConversation: Bool {
+        sessions.values.contains(where: \.isExecuting) ||
+            subagentRequests.values.contains { !$0.isEmpty }
+    }
     func recoverLegacyChatDrafts(_ owners: Set<UUID>) {
         var recovered = false
         for owner in owners where sessions[owner]?.messages.isEmpty != false {
@@ -1343,7 +1347,7 @@ final class AIController: ObservableObject {
         return copy.id
     }
     func seedPreview(answer: String? = nil, sources: [AISearchSource] = [], references: [AIPageReference] = [],
-                     researchTasks: [AIResearchTaskSummary]? = nil) {
+                     researchTasks: [AIResearchTaskSummary]? = nil, generating: Bool = false) {
         guard defaults !== UserDefaults.standard else { return }
         sessions[Self.homeID] = AISession(messages: [
             AIMessage(role: "user", text: "请结合这份笔记，整理一下重点。", source: "选中文字", sourceURL: URL(string: "https://example.com/notes"), timestamp: Date().addingTimeInterval(-60)),
@@ -1375,7 +1379,7 @@ final class AIController: ObservableObject {
         sessions[Self.homeID]?.messages[0].references = references
         sessions[Self.homeID]?.messages[1].searchSources = sources
         sessions[Self.homeID]?.messages[1].researchTasks = researchTasks
-        if CommandLine.arguments.contains("--preview-generating") { sessions[Self.homeID]?.requestID = UUID() }
+        if generating || CommandLine.arguments.contains("--preview-generating") { sessions[Self.homeID]?.requestID = UUID() }
         for session in [
             AISession(messages: [AIMessage(role: "user", text: "总结这篇设计文档")], origin: .web),
             AISession(messages: [AIMessage(role: "user", text: "整理下一周的计划")], origin: .chat)

@@ -835,9 +835,14 @@ final class Store: ObservableObject {
     @Published private(set) var checkingUpdate = false
     @Published private(set) var updateCheckMessage: String?
     @Published private(set) var updatePhase: UpdatePhase = .idle
+    @Published private(set) var confirmingUpdate = false
     private var preparedUpdate: PreparedUpdate?
     private var updateTask: Task<Void, Never>?
     private var updateDownloadTask: Task<Void, Never>?
+    private var updateDownloadGeneration = 0
+    private var updateTimer: Timer?
+    private var updateWakeObserver: NSObjectProtocol?
+    private var updateSchedulerActive = false
     var updateTargetURL = Bundle.main.bundleURL
     var updateSession: URLSession = .shared
     var updateDownloader: (UpdateCheck.Release, URLSession) async throws -> URL = UpdateInstaller.download
@@ -871,32 +876,87 @@ final class Store: ObservableObject {
         if let address = browsers[tab.id]?.address, !address.isEmpty { return PageZoom.key(for: address) }
         return PageZoom.key(for: tab.address)
     }
+    var lastUpdateCheckAt: Date? { UpdateSchedule.lastCheck(in: defaults) }
+    var updateCheckScheduled: Bool { updateTimer != nil }
+
+    func startUpdateScheduling(current: String = UpdateCheck.currentVersion, session: URLSession = .shared) {
+        guard !updateSchedulerActive else { return }
+        updateSchedulerActive = true
+        updateWakeObserver = NotificationCenter.default.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleUpdateWake() }
+        }
+        checkForUpdates(current: current, session: session)
+    }
+    func stopUpdateScheduling() {
+        updateSchedulerActive = false
+        updateTimer?.invalidate()
+        updateTimer = nil
+        if let updateWakeObserver {
+            NotificationCenter.default.removeObserver(updateWakeObserver)
+            self.updateWakeObserver = nil
+        }
+    }
+    func handleUpdateWake(current: String = UpdateCheck.currentVersion, session: URLSession = .shared) {
+        guard updateSchedulerActive else { return }
+        checkForUpdates(current: current, session: session)
+    }
+    private func scheduleNextUpdateCheck(now: Date = Date()) {
+        updateTimer?.invalidate()
+        updateTimer = nil
+        guard updateSchedulerActive else { return }
+        let deadline = UpdateSchedule.nextCheckDate(lastCheck: lastUpdateCheckAt, now: now)
+        let delay = max(0, deadline.timeIntervalSince(now))
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.automaticUpdateTimerFired() }
+        }
+        timer.tolerance = delay > 0 ? min(UpdateSchedule.timerTolerance, max(1, delay * 0.1)) : 0
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
+    }
+    private func automaticUpdateTimerFired() {
+        updateTimer = nil
+        guard updateSchedulerActive else { return }
+        checkForUpdates()
+    }
     func checkForUpdates(manual: Bool = false, current: String = UpdateCheck.currentVersion,
                          session: URLSession = .shared) {
         guard !checkingUpdate else { return }
+        let now = Date()
+        if !manual && !UpdateSchedule.isDue(lastCheck: lastUpdateCheckAt, now: now) {
+            scheduleNextUpdateCheck(now: now)
+            return
+        }
         checkingUpdate = true
         updateCheckMessage = nil
+        updateTimer?.invalidate()
+        updateTimer = nil
         updateTask = Task { @MainActor [weak self] in
             let result: Result<UpdateCheck.Release?, Error>
             do { result = .success(try await UpdateCheck.latestRelease(current: current, session: session)) }
             catch { result = .failure(error) }
             guard !Task.isCancelled, let self else { return }
+            UpdateSchedule.recordCheck(at: Date(), in: self.defaults)
             switch result {
             case .success(let latest):
                 if latest?.tag != self.availableUpdate?.tag { self.resetPendingUpdate() }
                 self.availableUpdate = latest
                 if manual && latest == nil { self.updateCheckMessage = "当前已是最新版本" }
+                if latest != nil, self.updatePhase == .idle { self.downloadUpdate() }
             case .failure(let error):
                 if manual { self.updateCheckMessage = "无法检查更新：\(error.localizedDescription)" }
             }
             self.checkingUpdate = false
             self.updateTask = nil
+            self.scheduleNextUpdateCheck()
         }
     }
     func cancelUpdateCheck() {
         updateTask?.cancel()
         updateTask = nil
         checkingUpdate = false
+        if updateSchedulerActive { scheduleNextUpdateCheck() }
     }
     func cancelPendingUpdate() {
         guard updatePhase != .installing else { return }
@@ -904,21 +964,36 @@ final class Store: ObservableObject {
     }
     private func resetPendingUpdate() {
         guard updatePhase != .installing else { return }
+        updateDownloadGeneration &+= 1
         updateDownloadTask?.cancel()
         updateDownloadTask = nil
         if let prepared = preparedUpdate {
             try? FileManager.default.removeItem(at: prepared.stagingDirectory)
         }
         preparedUpdate = nil
+        confirmingUpdate = false
         if updatePhase != .idle { updatePhase = .idle }
     }
     func performUpdateAction() {
         guard availableUpdate != nil else { return }
         switch updatePhase {
         case .idle, .failed: downloadUpdate()
-        case .ready: installUpdate()
+        case .ready:
+            if ai.hasRunningConversation {
+                confirmingUpdate = true
+            } else {
+                installUpdate()
+            }
         case .downloading, .staging, .installing: break
         }
+    }
+    func cancelUpdateConfirmation() {
+        confirmingUpdate = false
+    }
+    func confirmUpdateInstall() {
+        guard confirmingUpdate else { return }
+        confirmingUpdate = false
+        installUpdate()
     }
     func downloadUpdate() {
         guard let release = availableUpdate else { return }
@@ -927,6 +1002,9 @@ final class Store: ObservableObject {
         case .idle, .failed: break
         }
         updatePhase = .downloading
+        confirmingUpdate = false
+        updateDownloadGeneration &+= 1
+        let generation = updateDownloadGeneration
         updateDownloadTask?.cancel()
         let target = updateTargetURL
         let session = updateSession
@@ -934,31 +1012,38 @@ final class Store: ObservableObject {
         let prepare = updatePreparer
         updateDownloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && self.updateDownloadGeneration == generation &&
+                    self.availableUpdate?.tag == release.tag
+            }
             do {
                 let downloaded = try await download(release, session)
                 defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
                 try Task.checkCancellation()
-                guard self.availableUpdate?.tag == release.tag else { return }
+                guard isCurrent() else { return }
                 self.updatePhase = .staging
                 let prepared = try prepare(downloaded, release, target)
-                guard !Task.isCancelled, self.availableUpdate?.tag == release.tag else {
+                guard isCurrent() else {
                     try? FileManager.default.removeItem(at: prepared.stagingDirectory)
                     return
                 }
                 self.preparedUpdate = prepared
                 self.updatePhase = .ready
+                self.updateDownloadTask = nil
             } catch {
+                guard self.updateDownloadGeneration == generation else { return }
                 if Task.isCancelled || error is CancellationError {
                     self.updatePhase = .idle
                 } else {
                     self.updatePhase = .failed(error.localizedDescription)
                 }
+                self.updateDownloadTask = nil
             }
-            self.updateDownloadTask = nil
         }
     }
     func installUpdate() {
         guard updatePhase == .ready, let prepared = preparedUpdate else { return }
+        confirmingUpdate = false
         updatePhase = .installing
         do {
             try updateLauncher(prepared)
@@ -3207,6 +3292,16 @@ struct RootView: View {
         }
         .buttonStyle(.plain).foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
         .ignoresSafeArea(.container, edges: .top)
+        .overlay {
+            if store.confirmingUpdate, let release = store.availableUpdate {
+                UpdateConfirmationDialog(release: release,
+                    cancel: { store.cancelUpdateConfirmation() },
+                    confirm: { store.confirmUpdateInstall() })
+                    .transition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .identity : .opacity)
+            }
+        }
+        .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.16),
+                   value: store.confirmingUpdate)
         .sheet(isPresented: $store.adding) { AddSite(store: store) }
         .sheet(item: $store.pendingPassword) { candidate in PasswordPrompt(store: store, candidate: candidate) }
         .alert("提示", isPresented: Binding(get: { store.notice != nil && !store.adding },
@@ -3638,7 +3733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if store.settings.showWindowOnLaunch { show() }
         // Isolated previews and self-checks must never contact GitHub or display update prompts.
         if store.defaults === UserDefaults.standard {
-            store.checkForUpdates()
+            store.startUpdateScheduling()
         }
     }
 
@@ -3919,6 +4014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+        store.stopUpdateScheduling()
         store.cancelUpdateCheck()
         store.cancelPendingUpdate()
         store.ai.shutdown()
