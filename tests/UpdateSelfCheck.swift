@@ -34,7 +34,14 @@ private final class UpdateFixtureProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: failure)
             return
         }
-        let headers = api ? Self.remaining.map { ["X-RateLimit-Remaining": $0] } : nil
+        let headers: [String: String]?
+        if api {
+            headers = Self.remaining.map { ["X-RateLimit-Remaining": $0] }
+        } else if asset {
+            headers = ["Content-Length": "\(Self.assetBody.count)"]
+        } else {
+            headers = nil
+        }
         let response = HTTPURLResponse(url: api || feed || asset ? request.url! : Self.responseURL,
                                        statusCode: api ? Self.status : feed ? Self.feedStatus : asset ? Self.assetStatus : Self.fallbackStatus,
                                        httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -45,6 +52,51 @@ private final class UpdateFixtureProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+private final class UpdateTestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var opened = false
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if opened {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        let continuation = continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+}
+
+private final class UpdateProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Double?] = []
+
+    func append(_ value: Double?) {
+        lock.lock()
+        storage.append(value)
+        lock.unlock()
+    }
+
+    var values: [Double?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
 }
 
 enum UpdateSelfCheck {
@@ -188,7 +240,7 @@ enum UpdateSelfCheck {
             .timeIntervalSince(scheduleNow)) < 0.001)
         defaults.removeObject(forKey: UpdateSchedule.lastCheckKey)
         let store = Store(defaults: defaults)
-        store.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
+        store.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：测试未配置") }
         print("PASS: API notes, exhausted-403 HEAD and version-matched Atom, stable releases, trusted redirects and failure boundaries")
         UpdateFixtureProtocol.failure = nil
         UpdateFixtureProtocol.body = releaseData("v0.2.9")
@@ -247,7 +299,7 @@ enum UpdateSelfCheck {
         let scheduleDefaults = UserDefaults(suiteName: scheduleSuite)!
         defer { scheduleDefaults.removePersistentDomain(forName: scheduleSuite) }
         let scheduleStore = Store(defaults: scheduleDefaults)
-        scheduleStore.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
+        scheduleStore.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：测试未配置") }
         UpdateSchedule.recordCheck(at: Date(), in: scheduleDefaults)
         let beforeRecent = UpdateFixtureProtocol.requests
         scheduleStore.checkForUpdates(current: "0.2.9", session: session)
@@ -283,7 +335,7 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.failure = nil
         scheduleDefaults.removeObject(forKey: UpdateSchedule.lastCheckKey)
         let schedulerStore = Store(defaults: scheduleDefaults)
-        schedulerStore.updateDownloader = { _, _ in throw PerchError("下载更新失败：测试未配置") }
+        schedulerStore.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：测试未配置") }
         let beforeStart = UpdateFixtureProtocol.requests
         schedulerStore.startUpdateScheduling(current: "0.2.9", session: session)
         try await AISelfCheck.wait { !schedulerStore.checkingUpdate }
@@ -333,11 +385,14 @@ enum UpdateSelfCheck {
         try FileManager.default.createDirectory(at: autoRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: autoRoot) }
         var autoDownloads: [String] = []
+        let autoGate = UpdateTestGate()
         let autoStore = Store(defaults: autoDefaults)
         autoStore.updateTargetURL = autoRoot.appendingPathComponent("Perch.app")
         autoStore.updatePreparer = stagedPreparer(root: autoRoot)
-        autoStore.updateDownloader = { release, _ in
+        autoStore.updateDownloader = { release, _, progress in
             autoDownloads.append(release.tag)
+            progress(0.35)
+            await autoGate.wait()
             let dir = autoRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir.appendingPathComponent("Perch.zip")
@@ -347,9 +402,14 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.remaining = nil
         UpdateFixtureProtocol.body = releaseData("v0.2.10")
         autoStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
+        try await AISelfCheck.wait { autoStore.updatePhase == .downloading && autoStore.updateDownloadProgress == 0.35 }
+        precondition(autoStore.updateDownloadProgress == 0.35,
+                     "Automatic downloads must publish progress before staging")
+        autoGate.open()
         try await AISelfCheck.wait { !autoStore.checkingUpdate }
         try await AISelfCheck.wait { autoStore.updatePhase == .ready }
-        precondition(autoStore.availableUpdate?.version == "0.2.10" && autoDownloads == ["v0.2.10"],
+        precondition(autoStore.availableUpdate?.version == "0.2.10" && autoDownloads == ["v0.2.10"] &&
+                     autoStore.updateDownloadProgress == nil,
                      "A detected release must download automatically without a click")
         let autoFailSuite = "dev.perch.update-auto-fail-tests.\(UUID().uuidString)"
         let autoFailDefaults = UserDefaults(suiteName: autoFailSuite)!
@@ -358,7 +418,7 @@ enum UpdateSelfCheck {
         let autoFailStore = Store(defaults: autoFailDefaults)
         autoFailStore.updateTargetURL = autoRoot.appendingPathComponent("PerchFail.app")
         autoFailStore.updatePreparer = stagedPreparer(root: autoRoot)
-        autoFailStore.updateDownloader = { release, _ in
+        autoFailStore.updateDownloader = { release, _, _ in
             failedAttempts.append(release.tag)
             if release.tag == "v0.2.10" { throw PerchError("下载更新失败：网络不可用") }
             let dir = autoRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
@@ -399,7 +459,7 @@ enum UpdateSelfCheck {
         var confirmQuit = false
         confirmStore.updateTargetURL = confirmRoot.appendingPathComponent("Perch.app")
         confirmStore.updatePreparer = stagedPreparer(root: confirmRoot)
-        confirmStore.updateDownloader = { _, _ in
+        confirmStore.updateDownloader = { _, _, _ in
             let dir = confirmRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir.appendingPathComponent("Perch.zip")
@@ -433,10 +493,14 @@ enum UpdateSelfCheck {
         var preparedTarget: URL?
         var launched = false
         var quit = false
+        let flowGate = UpdateTestGate()
         flowStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
         flowStore.updateTargetURL = stagingRoot.appendingPathComponent("Perch.app")
-        flowStore.updateDownloader = { release, _ in
+        flowStore.updateDownloader = { release, _, progress in
             downloadTag = release.tag
+            progress(0.42)
+            await flowGate.wait()
+            progress(0.73)
             let dir = stagingRoot.appendingPathComponent("download-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir.appendingPathComponent("Perch.zip")
@@ -453,15 +517,20 @@ enum UpdateSelfCheck {
         flowStore.updateLauncher = { _ in launched = true }
         flowStore.quitForUpdate = { quit = true }
         flowStore.performUpdateAction()
+        try await AISelfCheck.wait { flowStore.updatePhase == .downloading && flowStore.updateDownloadProgress == 0.42 }
+        precondition(flowStore.updateDownloadProgress == 0.42, "Downloads must publish progress")
+        flowGate.open()
         try await AISelfCheck.wait { flowStore.updatePhase == .ready }
-        precondition(downloadTag == "v0.2.10" && preparedTarget == flowStore.updateTargetURL)
+        precondition(downloadTag == "v0.2.10" && preparedTarget == flowStore.updateTargetURL &&
+                     flowStore.updateDownloadProgress == nil,
+                     "Progress must clear after download completes")
         flowStore.performUpdateAction()
         precondition(launched && quit && flowStore.updatePhase == .installing)
 
         let failureStore = Store(defaults: defaults)
         var attempts = 0
         failureStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
-        failureStore.updateDownloader = { _, _ in
+        failureStore.updateDownloader = { _, _, _ in
             attempts += 1
             throw PerchError("下载更新失败：网络不可用")
         }
@@ -481,8 +550,13 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.assetURL = updateRelease.downloadURL
         UpdateFixtureProtocol.assetStatus = 200
         UpdateFixtureProtocol.assetBody = Data("fixture zip".utf8)
-        let archive = try await UpdateInstaller.download(updateRelease, session: session)
-        precondition((try? Data(contentsOf: archive)) == Data("fixture zip".utf8))
+        let assetProgress = UpdateProgressRecorder()
+        let archive = try await UpdateInstaller.download(updateRelease, session: session) {
+            assetProgress.append($0)
+        }
+        precondition((try? Data(contentsOf: archive)) == Data("fixture zip".utf8) &&
+                     assetProgress.values.compactMap { $0 }.last == 1.0,
+                     "Release download must report byte progress")
         try? FileManager.default.removeItem(at: archive.deletingLastPathComponent())
         UpdateFixtureProtocol.assetStatus = 503
         do {
@@ -775,7 +849,7 @@ enum UpdateSelfCheck {
                                   targetApp: target,
                                   backupApp: staging.appendingPathComponent("previous.app"))
         }
-        store.updateDownloader = { _, _ in throw PerchError("下载更新失败：网络不可用") }
+        store.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：网络不可用") }
         _ = updateButton.accessibilityPerformPress()
         try? await AISelfCheck.wait(timeout: 2) { store.updatePhase.errorMessage != nil }
         await settle()
@@ -784,7 +858,10 @@ enum UpdateSelfCheck {
                      "Download failure must stay in the update row without a dialog")
         var launched = false
         var quit = false
-        store.updateDownloader = { _, _ in
+        let downloadGate = UpdateTestGate()
+        store.updateDownloader = { _, _, progress in
+            progress(0.42)
+            await downloadGate.wait()
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -793,6 +870,16 @@ enum UpdateSelfCheck {
         store.updateLauncher = { _ in launched = true }
         store.quitForUpdate = { quit = true }
         _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { store.updatePhase == .downloading && store.updateDownloadProgress == 0.42 }
+        await settle()
+        let downloadingIndicator = updateButton as? UpdateIndicatorButton
+        precondition(updateButton.title == "正在下载" && !updateButton.isEnabled &&
+                     updateButton.toolTip == "正在下载 0.2.10… 42%" &&
+                     downloadingIndicator?.progress == 0.42 &&
+                     downloadingIndicator?.percentText == "42%" &&
+                     downloadingIndicator?.symbolName == "arrow.down.circle",
+                     "Downloading must expose the ring progress and percent in the sidebar: title=\(updateButton.title) enabled=\(updateButton.isEnabled) tip=\(updateButton.toolTip ?? "nil") progress=\(String(describing: downloadingIndicator?.progress)) percent=\(downloadingIndicator?.percentText ?? "nil") symbol=\(downloadingIndicator?.symbolName ?? "nil") store=\(String(describing: store.updateDownloadProgress)) \(store.updatePhase)")
+        downloadGate.open()
         try? await AISelfCheck.wait(timeout: 2) { store.updatePhase == .ready }
         await settle()
         let readyIndicator = updateButton as? UpdateIndicatorButton
@@ -884,7 +971,10 @@ enum UpdateSelfCheck {
             var launched = false
             var quit = false
             store.updateTargetURL = tempRoot.appendingPathComponent("Perch.app")
-            store.updateDownloader = { _, _ in
+            let aboutGate = UpdateTestGate()
+            store.updateDownloader = { _, _, progress in
+                progress(0.42)
+                await aboutGate.wait()
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -907,9 +997,28 @@ enum UpdateSelfCheck {
                 """)
             store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
+                (() => {
+                    const pct = document.querySelector('.update-percent');
+                    const fill = document.querySelector('.update-fill');
+                    const track = document.querySelector('.update-track');
+                    const row = document.querySelector('.update-row');
+                    const line = document.querySelector('.update-progress-line');
+                    const release = document.querySelector('#view-release');
+                    const status = document.querySelector('.update-row .about-value');
+                    return pct?.textContent === '42%' && fill?.style.width === '42%' &&
+                        track?.getAttribute('aria-valuenow') === '42' &&
+                        row?.classList.contains('is-downloading') && line && !line.hidden &&
+                        release?.textContent === '下载中…' && release?.disabled &&
+                        status?.textContent === '正在下载 0.2.10…';
+                })()
+                """)
+            aboutGate.open()
+            try await AIChatPageSelfCheck.waitFor(web, """
                 document.querySelector('#check-update')?.hidden &&
                     document.querySelector('#view-release:not([hidden])')?.textContent==='立即更新并重启' &&
                     document.body.innerText.includes('已下载 0.2.10') &&
+                    document.querySelector('.update-progress-line')?.hidden &&
+                    !document.querySelector('.update-row')?.classList.contains('is-downloading') &&
                     document.querySelector('.release-notes li strong')?.textContent==='Native updates' &&
                     document.querySelector('.release-notes')?.textContent.includes('External link text') &&
                     !document.querySelector('.release-notes :is(a,img,script,[class])')

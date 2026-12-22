@@ -835,6 +835,7 @@ final class Store: ObservableObject {
     @Published private(set) var checkingUpdate = false
     @Published private(set) var updateCheckMessage: String?
     @Published private(set) var updatePhase: UpdatePhase = .idle
+    @Published private(set) var updateDownloadProgress: Double?
     @Published private(set) var confirmingUpdate = false
     private var preparedUpdate: PreparedUpdate?
     private var updateTask: Task<Void, Never>?
@@ -845,7 +846,9 @@ final class Store: ObservableObject {
     private var updateSchedulerActive = false
     var updateTargetURL = Bundle.main.bundleURL
     var updateSession: URLSession = .shared
-    var updateDownloader: (UpdateCheck.Release, URLSession) async throws -> URL = UpdateInstaller.download
+    var updateDownloader: (UpdateCheck.Release, URLSession, @escaping @Sendable (Double?) -> Void) async throws -> URL = {
+        try await UpdateInstaller.download($0, session: $1, progress: $2)
+    }
     var updatePreparer: (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate = UpdateInstaller.prepare
     var updateLauncher: (PreparedUpdate) throws -> Void = UpdateInstaller.launchInstall
     var quitForUpdate: () -> Void = { NSApplication.shared.terminate(nil) }
@@ -972,6 +975,7 @@ final class Store: ObservableObject {
         }
         preparedUpdate = nil
         confirmingUpdate = false
+        updateDownloadProgress = nil
         if updatePhase != .idle { updatePhase = .idle }
     }
     func performUpdateAction() {
@@ -1002,6 +1006,7 @@ final class Store: ObservableObject {
         case .idle, .failed: break
         }
         updatePhase = .downloading
+        updateDownloadProgress = 0
         confirmingUpdate = false
         updateDownloadGeneration &+= 1
         let generation = updateDownloadGeneration
@@ -1010,6 +1015,15 @@ final class Store: ObservableObject {
         let session = updateSession
         let download = updateDownloader
         let prepare = updatePreparer
+        let progress: @Sendable (Double?) -> Void = { [weak self] value in
+            guard let value else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.updateDownloadGeneration == generation,
+                      self.availableUpdate?.tag == release.tag, self.updatePhase == .downloading else { return }
+                let rounded = ((min(1, max(0, value)) * 100).rounded() / 100)
+                if self.updateDownloadProgress != rounded { self.updateDownloadProgress = rounded }
+            }
+        }
         updateDownloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             @MainActor func isCurrent() -> Bool {
@@ -1017,10 +1031,11 @@ final class Store: ObservableObject {
                     self.availableUpdate?.tag == release.tag
             }
             do {
-                let downloaded = try await download(release, session)
+                let downloaded = try await download(release, session, progress)
                 defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
                 try Task.checkCancellation()
                 guard isCurrent() else { return }
+                self.updateDownloadProgress = nil
                 self.updatePhase = .staging
                 let prepared = try prepare(downloaded, release, target)
                 guard isCurrent() else {
@@ -1032,6 +1047,7 @@ final class Store: ObservableObject {
                 self.updateDownloadTask = nil
             } catch {
                 guard self.updateDownloadGeneration == generation else { return }
+                self.updateDownloadProgress = nil
                 if Task.isCancelled || error is CancellationError {
                     self.updatePhase = .idle
                 } else {
@@ -1045,6 +1061,7 @@ final class Store: ObservableObject {
         guard updatePhase == .ready, let prepared = preparedUpdate else { return }
         confirmingUpdate = false
         updatePhase = .installing
+        updateDownloadProgress = nil
         do {
             try updateLauncher(prepared)
         } catch {

@@ -129,6 +129,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                               store.$checkingUpdate.map { _ in () }.eraseToAnyPublisher(),
                               store.$availableUpdate.map { _ in () }.eraseToAnyPublisher(),
                               store.$updatePhase.map { _ in () }.eraseToAnyPublisher(),
+                              store.$updateDownloadProgress.map { _ in () }.eraseToAnyPublisher(),
                               store.$sites.map { _ in () }.eraseToAnyPublisher(),
                               store.$tabGroups.map { _ in () }.eraseToAnyPublisher(),
                               store.$bookmarkFolders.map { _ in () }.eraseToAnyPublisher(),
@@ -172,7 +173,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             "recording": recorder.target ?? "",
             "version": UpdateCheck.currentVersion, "checking": store.checkingUpdate,
             "update": store.availableUpdate?.version ?? "", "updateMessage": store.updateCheckMessage ?? "",
-            "updatePhase": store.updatePhase.key, "updateError": store.updatePhase.errorMessage ?? ""
+            "updatePhase": store.updatePhase.key, "updateError": store.updatePhase.errorMessage ?? "",
+            "updateProgress": store.updatePhase == .downloading
+                ? Int(((min(1, max(0, store.updateDownloadProgress ?? 0))) * 100).rounded()) : -1
         ]
         if let receipt { state["receipt"] = receipt }
         switch route {

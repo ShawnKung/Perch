@@ -79,6 +79,14 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .about-controls{flex-wrap:nowrap;justify-content:flex-end}
 .about-controls .action{flex:none;white-space:nowrap}
 .about-value{color:var(--muted);font-size:12px;text-align:right;overflow-wrap:anywhere}
+.row.update-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px}
+.row.update-row.is-downloading{padding:10px 15px 12px;row-gap:9px}
+.update-progress-line{grid-column:1/-1;display:flex;align-items:center;gap:10px}
+.update-progress-line[hidden]{display:none}
+.update-track{flex:1;height:4px;border-radius:999px;background:var(--settings-control);overflow:hidden}
+.update-fill{height:100%;width:0;border-radius:999px;background:var(--perch-accent,#345a97);transition:width .18s linear}
+.update-percent{min-width:3.6ch;text-align:right;font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;color:var(--perch-accent,#345a97)}
+@media(prefers-reduced-motion:reduce){.update-fill{transition:none}}
 .entries{min-width:0;flex:1;overflow-wrap:anywhere}
 .entries>p{margin:4px 0}
 .entries>details,.entries>.controls{padding:8px 0;border-bottom:1px solid #0000000c}

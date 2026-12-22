@@ -33,6 +33,162 @@ struct PreparedUpdate: Sendable {
     let backupApp: URL
 }
 
+private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let archive: URL
+    private let maxBytes: Int64
+    private let progress: @Sendable (Double?) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var task: URLSessionDownloadTask?
+    private var result: Result<URL, Error>?
+    private var limitExceeded = false
+    private var cancelled = false
+    private var lastFraction: Double?
+    private var reportedUnknown = false
+
+    init(archive: URL, maxBytes: Int64, progress: @escaping @Sendable (Double?) -> Void) {
+        self.archive = archive
+        self.maxBytes = maxBytes
+        self.progress = progress
+    }
+
+    func start(request: URLRequest, session: URLSession) async throws -> URL {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = continuation
+                let downloadTask = session.downloadTask(with: request)
+                task = downloadTask
+                lock.unlock()
+                downloadTask.resume()
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = task
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func report(_ fraction: Double?) {
+        guard let fraction else {
+            lock.lock()
+            if reportedUnknown {
+                lock.unlock()
+                return
+            }
+            reportedUnknown = true
+            lock.unlock()
+            progress(nil)
+            return
+        }
+        let clamped = min(1, max(0, fraction))
+        lock.lock()
+        if let lastFraction, clamped - lastFraction < 0.01, clamped < 1 {
+            lock.unlock()
+            return
+        }
+        lastFraction = clamped
+        lock.unlock()
+        progress(clamped)
+    }
+
+    private func store(_ result: Result<URL, Error>) {
+        lock.lock()
+        self.result = result
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        if totalBytesWritten > maxBytes {
+            lock.lock()
+            limitExceeded = true
+            lock.unlock()
+            downloadTask.cancel()
+            return
+        }
+        guard totalBytesExpectedToWrite > 0 else {
+            report(nil)
+            return
+        }
+        report(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        lock.lock()
+        let exceeded = limitExceeded
+        lock.unlock()
+        if exceeded { return }
+        guard let http = downloadTask.response as? HTTPURLResponse else {
+            store(.failure(PerchError("下载更新失败：响应无效。")))
+            return
+        }
+        guard http.statusCode == 200 else {
+            store(.failure(PerchError("下载更新失败（HTTP \(http.statusCode)）。")))
+            return
+        }
+        if let final = http.url {
+            let host = final.host ?? ""
+            guard final.scheme == "https", host == "github.com" || host.hasSuffix(".githubusercontent.com") else {
+                store(.failure(PerchError("下载更新被重定向到不受信任的地址。")))
+                return
+            }
+        }
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: archive.path) { try fm.removeItem(at: archive) }
+            try fm.moveItem(at: location, to: archive)
+            let size = Int64((try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            guard size > 0, size <= maxBytes else {
+                store(.failure(PerchError("更新包大小异常。")))
+                return
+            }
+            report(1)
+            store(.success(archive))
+        } catch {
+            store(.failure(error is PerchError ? error : PerchError("保存更新包失败：\(error.localizedDescription)")))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let exceeded = limitExceeded
+        let stored = result
+        let continuation = continuation
+        self.continuation = nil
+        lock.unlock()
+        guard let continuation else { return }
+        if exceeded {
+            continuation.resume(throwing: PerchError("更新包大小异常。"))
+        } else if let error {
+            if let stored, case .failure(let failure) = stored {
+                continuation.resume(throwing: failure)
+            } else if (error as? URLError)?.code == .cancelled {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                continuation.resume(throwing: PerchError("下载更新失败：\(error.localizedDescription)"))
+            }
+        } else if let stored {
+            continuation.resume(with: stored)
+        } else {
+            continuation.resume(throwing: PerchError("下载更新失败：缺少更新包。"))
+        }
+    }
+}
+
 enum UpdateInstaller {
     static let maxDownloadBytes = 64 * 1024 * 1024
     static let appName = "Perch.app"
@@ -42,7 +198,8 @@ enum UpdateInstaller {
         Bundle.main.url(forResource: "update-helper", withExtension: "sh")
     }
 
-    static func download(_ release: UpdateCheck.Release, session: URLSession = .shared) async throws -> URL {
+    static func download(_ release: UpdateCheck.Release, session: URLSession = .shared,
+                         progress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
         let url = release.downloadURL
         let releaseRoot = UpdateCheck.repositoryURL.appendingPathComponent("releases/download")
         guard url.scheme == "https", url.host == UpdateCheck.repositoryURL.host,
@@ -51,30 +208,24 @@ enum UpdateInstaller {
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
         request.setValue("Perch/\(UpdateCheck.currentVersion)", forHTTPHeaderField: "User-Agent")
-        let data: Data
-        let response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
-        catch { throw PerchError("下载更新失败：\(error.localizedDescription)") }
-        guard let http = response as? HTTPURLResponse else { throw PerchError("下载更新失败：响应无效。") }
-        guard http.statusCode == 200 else { throw PerchError("下载更新失败（HTTP \(http.statusCode)）。") }
-        if let final = http.url {
-            let host = final.host ?? ""
-            guard final.scheme == "https", host == "github.com" || host.hasSuffix(".githubusercontent.com") else {
-                throw PerchError("下载更新被重定向到不受信任的地址。")
-            }
-        }
-        guard !data.isEmpty, data.count <= maxDownloadBytes else { throw PerchError("更新包大小异常。") }
-        let directory = FileManager.default.temporaryDirectory
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
             .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let archive = directory.appendingPathComponent(UpdateCheck.assetName)
-            try data.write(to: archive, options: .atomic)
-            return archive
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
         } catch {
-            try? FileManager.default.removeItem(at: directory)
             throw PerchError("保存更新包失败：\(error.localizedDescription)")
+        }
+        let archive = directory.appendingPathComponent(UpdateCheck.assetName)
+        let delegate = UpdateDownloadDelegate(archive: archive, maxBytes: Int64(maxDownloadBytes), progress: progress)
+        let downloadSession = URLSession(configuration: session.configuration, delegate: delegate, delegateQueue: nil)
+        defer { downloadSession.invalidateAndCancel() }
+        do {
+            return try await delegate.start(request: request, session: downloadSession)
+        } catch {
+            try? fm.removeItem(at: directory)
+            throw error
         }
     }
 

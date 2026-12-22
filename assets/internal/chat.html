@@ -115,7 +115,7 @@ details[open]>summary::before{transform:rotate(135deg)}
 .research-time{font-variant-numeric:tabular-nums}
 .research-detail{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .research-findings{white-space:pre-wrap;margin:4px 0 7px 13px}
-.spinner{display:inline-block;width:12px;height:12px;border:1.5px solid var(--perch-line);border-top-color:var(--perch-accent);border-radius:50%;animation:spin 1s linear infinite;margin-left:8px}
+.spinner{display:inline-block;width:12px;height:12px;border:1.5px solid var(--perch-line);border-top-color:var(--perch-accent);border-radius:50%;animation:spin 1s linear infinite;margin-left:8px;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 .sources{max-height:220px;overflow:auto;overscroll-behavior:auto}
 .sources a{display:block;color:var(--muted);font-size:calc(1em * 11 / 13);margin:6px 0}
@@ -185,7 +185,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
 #model-button .perch-model-icon{--agent-icon-slot:14px}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
-#search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center}
+#search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center;flex:none}
 #search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
 #send,#stop{position:relative;width:34px;height:34px;border:0;border-radius:0;background:transparent;color:white}
 #send::before,#stop::after{content:'';position:absolute;inset:3px;background:var(--perch-accent);border-radius:50%;pointer-events:none}
@@ -222,6 +222,16 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list button:has(>.perch-model-icon){gap:8px}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
+@media(max-width:330px){
+#toolbar{flex-wrap:wrap;height:auto;min-height:34px;gap:4px;justify-content:flex-end}
+#toolbar-spacer{display:none}
+#toolbar #attach{margin-right:auto}
+#agent-directory{max-width:24%}
+#model-button{flex:1 1 0;min-width:42px;padding-inline:0;container-type:inline-size}
+}
+@container (max-width:60px){
+#model-button .model-name,#model-button .model-effort{display:none}
+}
 </style></head><body>
 <nav id="chat-path" aria-label="会话路径" hidden>
 <button id="chat-parent" type="button"><span class="truncate"></span></button>
