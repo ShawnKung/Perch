@@ -12,7 +12,8 @@ enum Style {
     static var hover: Color { Color(PerchTheme.shared.selection.hover) }
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
-    static let chromeRadius: CGFloat = 10
+    static var windowBody: Color { Color(PerchTheme.shared.selection.windowBody) }
+    static let chromeRadius: CGFloat = 8
 }
 
 struct Site: Identifiable, Codable {
@@ -2049,11 +2050,12 @@ extension View {
 }
 
 struct PerchDropdown<Trigger: View, Rows: View>: View {
+    var circularFeedback = false
     @ViewBuilder let trigger: () -> Trigger
     @ViewBuilder let rows: (@escaping () -> Void) -> Rows
 
     var body: some View {
-        PerchPopupButton(maxHeight: 290, trigger: trigger) { dismiss in
+        PerchPopupButton(maxHeight: 290, circularFeedback: circularFeedback, trigger: trigger) { dismiss in
             VStack(alignment: .leading, spacing: 2) { rows(dismiss) }
                 .frame(minWidth: 150, maxWidth: 290).fixedSize(horizontal: true, vertical: true)
                 .padding(5)
@@ -2064,6 +2066,7 @@ struct PerchDropdown<Trigger: View, Rows: View>: View {
 struct PerchPopupButton<Trigger: View, Content: View>: View {
     @StateObject private var dropdown = PerchDropdownWindow()
     var maxHeight: CGFloat? = nil
+    var circularFeedback = false
     @ViewBuilder let trigger: () -> Trigger
     @ViewBuilder let content: (@escaping () -> Void) -> Content
 
@@ -2072,7 +2075,11 @@ struct PerchPopupButton<Trigger: View, Content: View>: View {
             if dropdown.presented { dropdown.dismiss(); return }
             dropdown.show(content { [weak controller = dropdown] in controller?.dismiss() }, maxHeight: maxHeight)
         } label: {
-            trigger().contentShape(Rectangle())
+            if circularFeedback {
+                trigger().modifier(ToolbarCircleFeedback(active: dropdown.presented))
+            } else {
+                trigger().contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityValue(dropdown.presented ? "已展开" : "已收起")
@@ -2115,15 +2122,21 @@ final class PerchDropdownWindow: ObservableObject {
         if panel != nil { dismiss(immediate: true, restoreFocus: false) }
         let natural = NSHostingView(rootView: rows).fittingSize
         let size = NSSize(width: natural.width, height: min(natural.height, maxHeight ?? natural.height))
+        let shadowInset: CGFloat = 12
+        let shape = RoundedRectangle(cornerRadius: 9)
         let layout = Group {
             if natural.height > size.height { ScrollView { rows } }
             else { rows }
         }
         .frame(width: size.width, height: size.height)
         .foregroundStyle(Style.ink)
-        .background(Style.paper)
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Style.line).allowsHitTesting(false))
+        .clipShape(shape)
+        .background {
+            shape.fill(Style.paper).shadow(color: .black.opacity(0.12), radius: 5, x: 0, y: 3)
+                .allowsHitTesting(false)
+        }
+        .overlay(shape.strokeBorder(Style.line).allowsHitTesting(false))
+        .padding(shadowInset)
         let content = NSHostingView(rootView: layout)
         content.sizingOptions = []
         let rect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
@@ -2131,10 +2144,11 @@ final class PerchDropdownWindow: ObservableObject {
         let below = rect.minY - size.height - 5
         let frame = NSRect(x: rect.maxX - size.width, y: below >= bounds.minY ? below : rect.maxY + 5,
                            width: size.width, height: size.height)
-        let panel = Panel(contentRect: ScreenPlacement.fit(frame, from: bounds, to: bounds),
+        let bodyFrame = ScreenPlacement.fit(frame, from: bounds, to: bounds)
+        let panel = Panel(contentRect: bodyFrame.insetBy(dx: -shadowInset, dy: -shadowInset),
                           styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear
-        panel.hasShadow = true; panel.animationBehavior = .none
+        panel.hasShadow = false; panel.animationBehavior = .none
         panel.contentView = content
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = reduce ? 1 : 0
@@ -2150,6 +2164,9 @@ final class PerchDropdownWindow: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak panel] event in
             if event.type == .keyDown {
                 if event.window === panel, event.keyCode == 53 { self?.dismiss(); return nil }
+            } else if let panel, event.window === panel {
+                let body = CGRect(origin: .zero, size: panel.frame.size).insetBy(dx: shadowInset, dy: shadowInset)
+                if !body.contains(event.locationInWindow) { self?.dismiss(); return nil }
             } else if event.window !== panel {
                 let inParent = event.window === panel?.parent
                 self?.dismiss(restoreFocus: inParent)
@@ -2235,6 +2252,127 @@ struct GlyphButton: View {
     }
 }
 
+struct ToolbarCircleFeedback: ViewModifier {
+    var active = false
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(active ? Style.accent : Style.muted)
+            .background(active ? Style.mint : hovered ? Style.hover : Color.clear, in: Circle())
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
+    }
+}
+
+struct ToolbarIcon: View {
+    enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar, password }
+    let kind: Kind
+    @MainActor static let nativeDownloadImage: NSImage = {
+        let renderer = ImageRenderer(content: ToolbarIcon(kind: .download).foregroundStyle(.black).frame(width: 16, height: 16))
+        renderer.scale = 2
+        let image = renderer.nsImage ?? NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil) ?? NSImage()
+        image.isTemplate = true
+        return image
+    }()
+
+    var body: some View {
+        Canvas { context, size in
+            var context = context
+            context.scaleBy(x: size.width / 24, y: size.height / 24)
+            var path = Path()
+            var filled = Path()
+            func line(_ points: CGPoint...) {
+                guard let first = points.first else { return }
+                path.move(to: first)
+                for point in points.dropFirst() { path.addLine(to: point) }
+            }
+            switch kind {
+            case .ai:
+                let top = CGPoint(x: 10.5, y: 3.5)
+                path.move(to: top)
+                path.addQuadCurve(to: CGPoint(x: 18.5, y: 11.5), control: CGPoint(x: 12, y: 10))
+                path.addQuadCurve(to: CGPoint(x: 10.5, y: 19.5), control: CGPoint(x: 12, y: 13))
+                path.addQuadCurve(to: CGPoint(x: 2.5, y: 11.5), control: CGPoint(x: 9, y: 13))
+                path.addQuadCurve(to: top, control: CGPoint(x: 9, y: 10))
+                line(.init(x: 19, y: 3), .init(x: 19, y: 8))
+                line(.init(x: 16.5, y: 5.5), .init(x: 21.5, y: 5.5))
+            case .pin, .pinned:
+                line(.init(x: 8, y: 3), .init(x: 16, y: 3))
+                line(.init(x: 9, y: 3), .init(x: 9, y: 9), .init(x: 6, y: 13), .init(x: 6, y: 15),
+                     .init(x: 18, y: 15), .init(x: 18, y: 13), .init(x: 15, y: 9), .init(x: 15, y: 3))
+                if kind == .pinned { filled = path }
+                line(.init(x: 12, y: 15), .init(x: 12, y: 21))
+            case .download:
+                line(.init(x: 12, y: 3.5), .init(x: 12, y: 14.5))
+                line(.init(x: 8, y: 10.5), .init(x: 12, y: 14.5), .init(x: 16, y: 10.5))
+                line(.init(x: 5, y: 16), .init(x: 5, y: 20), .init(x: 19, y: 20), .init(x: 19, y: 16))
+            case .more:
+                for y in [4.0, 10.35, 16.7] {
+                    filled.addEllipse(in: CGRect(x: 10.35, y: y, width: 3.3, height: 3.3))
+                }
+            case .compose:
+                path.move(to: .init(x: 12, y: 5))
+                path.addLine(to: .init(x: 6, y: 5))
+                path.addQuadCurve(to: .init(x: 4, y: 7), control: .init(x: 4, y: 5))
+                path.addLine(to: .init(x: 4, y: 18))
+                path.addQuadCurve(to: .init(x: 6, y: 20), control: .init(x: 4, y: 20))
+                path.addLine(to: .init(x: 17, y: 20))
+                path.addQuadCurve(to: .init(x: 19, y: 18), control: .init(x: 19, y: 20))
+                path.addLine(to: .init(x: 19, y: 12))
+                line(.init(x: 10, y: 14), .init(x: 10.5, y: 11), .init(x: 17.5, y: 4))
+                path.addQuadCurve(to: .init(x: 20, y: 6.5), control: .init(x: 20, y: 3.5))
+                path.addLine(to: .init(x: 13, y: 13.5))
+                path.closeSubpath()
+            case .history:
+                path.addEllipse(in: CGRect(x: 3.5, y: 3.5, width: 17, height: 17))
+                line(.init(x: 12, y: 7.4), .init(x: 12, y: 12.2), .init(x: 8.8, y: 12.2))
+            case .expand:
+                line(.init(x: 9, y: 5), .init(x: 5, y: 5), .init(x: 5, y: 9))
+                line(.init(x: 15, y: 19), .init(x: 19, y: 19), .init(x: 19, y: 15))
+                line(.init(x: 5, y: 5), .init(x: 10, y: 10))
+                line(.init(x: 19, y: 19), .init(x: 14, y: 14))
+            case .sidebar:
+                path.addRoundedRect(in: CGRect(x: 3.5, y: 5, width: 17, height: 14), cornerSize: CGSize(width: 2, height: 2))
+                line(.init(x: 14.8, y: 5), .init(x: 14.8, y: 19))
+                line(.init(x: 17.1, y: 9.2), .init(x: 18, y: 9.2))
+                line(.init(x: 17.1, y: 12.2), .init(x: 18, y: 12.2))
+            case .password:
+                path.addArc(center: .init(x: 6.81, y: 12), radius: 5, startAngle: .degrees(26.1),
+                            endAngle: .degrees(333.9), clockwise: false)
+                let shaft: [CGPoint] = [.init(x: 20.3, y: 9.8), .init(x: 21.9, y: 12), .init(x: 19.9, y: 14),
+                                        .init(x: 17.6, y: 14), .init(x: 17.6, y: 16), .init(x: 14.7, y: 16),
+                                        .init(x: 14.7, y: 14), .init(x: 11.3, y: 14.2)]
+                for point in shaft { path.addLine(to: point) }
+                path.closeSubpath()
+                filled.addEllipse(in: CGRect(x: 5.65, y: 11.05, width: 1.9, height: 1.9))
+            }
+            context.fill(filled, with: .foreground)
+            context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 15, height: 15)
+        .rotationEffect(.degrees(kind == .pin ? 37 : 0))
+        .accessibilityHidden(true)
+    }
+}
+
+struct ToolbarIconButton: View {
+    let kind: ToolbarIcon.Kind
+    let label: String
+    var active = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ToolbarIcon(kind: kind).frame(width: 28, height: 28)
+                .modifier(ToolbarCircleFeedback(active: active))
+        }
+        .buttonStyle(.plain).toolbarHint(label).accessibilityLabel(label).arrowCursor()
+    }
+}
+
 struct WebContent: NSViewRepresentable {
     let browser: Browser
     func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
@@ -2305,6 +2443,7 @@ struct BrowserAddressBar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
+    let fit: WindowToolbarFit
 
     private func closeBookmarkEditor() {
         if store.bookmarkEditRequest?.ownerID == tabID { store.bookmarkEditRequest = nil }
@@ -2313,30 +2452,39 @@ struct BrowserAddressBar: View {
 
     var body: some View {
         HStack(spacing: 3) {
-                GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
-                    .disabled(!browser.canGoBack)
-                GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
-                    .disabled(!browser.canGoForward)
-                GlyphButton(symbol: browser.loading ? "xmark" : "arrow.clockwise", label: browser.loading ? "停止加载" : "重新加载", size: 28) {
-                    if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() }
+                if fit.back {
+                    GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
+                        .disabled(!browser.canGoBack)
+                }
+                if fit.forward {
+                    GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
+                        .disabled(!browser.canGoForward)
+                }
+                if fit.reload {
+                    GlyphButton(symbol: browser.loading ? "xmark" : "arrow.clockwise", label: browser.loading ? "停止加载" : "重新加载", size: 28) {
+                        if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() }
+                    }
                 }
                 HStack(spacing: 0) {
-                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID)
+                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address)
                         .resetToolbarHintOnHover()
-                    PasswordFillButton(store: store, browser: browser)
-                        .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
-                    let saved = store.bookmark(for: browser.address) != nil
-                    GlyphButton(symbol: saved ? "star.fill" : "star",
-                                label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
-                        store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
+                    if fit.password {
+                        PasswordFillButton(store: store, browser: browser)
+                            .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
                     }
-                    .disabled(URLInput.parse(browser.address, search: false) == nil)
-                    .accessibilityValue(saved ? "已收藏" : "未收藏")
-                    .anchorPreference(key: BookmarkButtonAnchor.self, value: .bounds) { $0 }
-                    .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
-                    .padding(.trailing, 3)
-                }.background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
+                    if fit.bookmark {
+                        let saved = store.bookmark(for: browser.address) != nil
+                        GlyphButton(symbol: saved ? "star.fill" : "star",
+                                    label: saved ? "编辑当前网页书签" : "收藏当前网页", active: saved, activeBackground: false, size: 26, symbolSize: 12) {
+                            store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
+                        }
+                        .disabled(URLInput.parse(browser.address, search: false) == nil)
+                        .accessibilityValue(saved ? "已收藏" : "未收藏")
+                        .anchorPreference(key: BookmarkButtonAnchor.self, value: .bounds) { $0 }
+                        .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
+                        .padding(.trailing, 3)
+                    }
+                }.background(Style.hover, in: Capsule())
                     .overlay(alignment: .bottomLeading) {
                         if browser.loading {
                             let progress = min(max(browser.progress.isFinite ? browser.progress : 0, 0), 1)
@@ -2346,9 +2494,10 @@ struct BrowserAddressBar: View {
                                 .accessibilityLabel("网页加载进度")
                                 .accessibilityValue("\(Int(progress * 100))%")
                         }
-                    }
+                    }.toolbarAddressVisibility(fit.address)
         }
         .onChange(of: browser.address) { _ in closeBookmarkEditor() }
+        .onChange(of: fit.bookmark) { if !$0 { closeBookmarkEditor() } }
         .onDisappear { closeBookmarkEditor() }
     }
 }
@@ -2356,15 +2505,18 @@ struct BrowserAddressBar: View {
 struct HomeAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
     private let entry: AddressEntry
-    init(store: Store, tabID: UUID, address: String = "") {
-        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID)
+    private let visible: Bool
+    init(store: Store, tabID: UUID, address: String = "", visible: Bool) {
+        self.visible = visible
+        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID,
+                             visible: visible)
     }
     var body: some View {
         entry
             .id(entry.homeTab)
             .resetToolbarHintOnHover()
-            .background(Style.paper, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
+            .background(Style.hover, in: Capsule())
+            .toolbarAddressVisibility(visible)
     }
 }
 
@@ -2372,13 +2524,19 @@ struct HomeHistoryAddressBar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
+    let fit: WindowToolbarFit
     var body: some View {
         HStack(spacing: 3) {
-            GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
-                .disabled(!browser.canGoBack)
-            GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
-                .disabled(!browser.canGoForward)
-            HomeAddressBar(store: store, tabID: tabID, address: HomeHistoryPage.matches(URL(string: browser.address)) ? browser.address : "")
+            if fit.back {
+                GlyphButton(symbol: "chevron.left", label: "后退", size: 28) { browser.goBack() }
+                    .disabled(!browser.canGoBack)
+            }
+            if fit.forward {
+                GlyphButton(symbol: "chevron.right", label: "前进", size: 28) { browser.goForward() }
+                    .disabled(!browser.canGoForward)
+            }
+            HomeAddressBar(store: store, tabID: tabID, address: HomeHistoryPage.matches(URL(string: browser.address)) ? browser.address : "",
+                           visible: fit.address)
         }
     }
 }
@@ -2468,49 +2626,50 @@ struct BrowserZoomControls: View {
     }
 }
 
-struct ContentTopChrome: ViewModifier {
+struct ContentChrome: ViewModifier {
     @ObservedObject private var theme = PerchTheme.shared
-    var enabled = true
+    var joinedLeading = false
+    var joinedTrailing = false
     func body(content: Content) -> some View {
-        content.clipShape(BrowserTopCorners(rounded: enabled))
-            .background(enabled ? Style.paper : Color.clear)
-            .overlay(alignment: .top) {
-                if enabled {
-                    BrowserTopBorder().stroke(Style.line, lineWidth: 1).frame(height: Style.chromeRadius)
-                        .allowsHitTesting(false)
-                }
+        let outline = ContentOutline(joinedLeading: joinedLeading, joinedTrailing: joinedTrailing)
+        return content
+            .background(Style.paper)
+            .clipShape(outline)
+            .overlay {
+                outline.border
+                    .stroke(Color(red: 57.0 / 255, green: 84.0 / 255, blue: 123.0 / 255).opacity(0.30))
+                    .allowsHitTesting(false)
             }
     }
 }
 
-private struct BrowserTopCorners: Shape {
-    var rounded = true
-    func path(in rect: CGRect) -> Path {
-        if !rounded { return Path(rect) }
-        let radius = min(Style.chromeRadius, rect.width / 2, rect.height)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
-        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX + radius, y: rect.minY), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + radius), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
+private struct ContentOutline: Shape {
+    let joinedLeading: Bool
+    let joinedTrailing: Bool
+    var drawsBorder = false
+    var border: Self { Self(joinedLeading: joinedLeading, joinedTrailing: joinedTrailing, drawsBorder: true) }
 
-private struct BrowserTopBorder: Shape {
-    func path(in rect: CGRect) -> Path {
-        let radius = min(Style.chromeRadius - 0.5, (rect.width - 1) / 2, rect.height - 0.5)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX + 0.5, y: rect.maxY))
-        path.addArc(tangent1End: CGPoint(x: rect.minX + 0.5, y: rect.minY + 0.5),
-                    tangent2End: CGPoint(x: rect.minX + radius + 0.5, y: rect.minY + 0.5), radius: radius)
-        path.addLine(to: CGPoint(x: rect.maxX - radius - 0.5, y: rect.minY + 0.5))
-        path.addArc(tangent1End: CGPoint(x: rect.maxX - 0.5, y: rect.minY + 0.5),
-                    tangent2End: CGPoint(x: rect.maxX - 0.5, y: rect.maxY), radius: radius)
-        return path
+    func path(in bounds: CGRect) -> Path {
+        let inset: CGFloat = drawsBorder ? 0.5 : 0
+        let leading = joinedLeading ? 0 : inset
+        let rect = CGRect(x: bounds.minX + leading, y: bounds.minY + inset,
+                          width: bounds.width - leading - inset, height: bounds.height - 2 * inset)
+        guard rect.width > 0, rect.height > 0 else { return Path() }
+        let radius = min(Style.chromeRadius - (drawsBorder ? 0.5 : 0), rect.width / 2, rect.height / 2)
+        let left = joinedLeading ? 0 : radius
+        let right = joinedTrailing ? 0 : radius
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.minY + left))
+            func corner(_ x: CGFloat, _ y: CGFloat, to next: CGPoint, radius: CGFloat) {
+                if radius == 0 { path.addLine(to: CGPoint(x: x, y: y)) }
+                else { path.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: next, radius: radius) }
+            }
+            corner(rect.minX, rect.minY, to: CGPoint(x: rect.maxX, y: rect.minY), radius: left)
+            corner(rect.maxX, rect.minY, to: CGPoint(x: rect.maxX, y: rect.maxY), radius: right)
+            corner(rect.maxX, rect.maxY, to: CGPoint(x: rect.minX, y: rect.maxY), radius: right)
+            corner(rect.minX, rect.maxY, to: CGPoint(x: rect.minX, y: rect.minY), radius: left)
+            if !drawsBorder || !joinedLeading { path.closeSubpath() }
+        }
     }
 }
 
@@ -2571,93 +2730,89 @@ struct AddSite: View {
 struct WindowTools: View {
     @ObservedObject private var theme = PerchTheme.shared
     let store: Store
+    let fit: WindowToolbarFit
     private let chatPage: Bool
     private let aiVisible: Bool
     private let pinned: Bool
     private let canClearCookies: Bool
-    private static let menuIconSize = NSSize(width: 18, height: 18)
-    private static let emptyMenuIcon = NSImage(size: menuIconSize, flipped: false) { _ in true }
-    private static let moreIcon: NSImage = {
-        let symbol = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)!
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))!
-        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { bounds in
-            NSGraphicsContext.saveGraphicsState()
-            let transform = NSAffineTransform()
-            transform.translateX(by: bounds.midX, yBy: bounds.midY)
-            transform.rotate(byDegrees: 90)
-            transform.concat()
-            symbol.draw(in: NSRect(x: -symbol.size.width / 2, y: -symbol.size.height / 2,
-                                  width: symbol.size.width, height: symbol.size.height))
-            NSGraphicsContext.restoreGraphicsState()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
-    private static let menuIcons: [String: NSImage] = {
-        var icons: [String: NSImage] = [:]
-        for name in ["bookmark", "clock.arrow.circlepath", "tray.and.arrow.down", "key", "house", "gearshape"] {
-            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular)) else { continue }
-            let icon = NSImage(size: menuIconSize, flipped: false) { bounds in
-                symbol.draw(at: NSPoint(x: bounds.midX - symbol.size.width / 2,
-                                        y: bounds.midY - symbol.size.height / 2),
-                            from: .zero, operation: .sourceOver, fraction: 1)
-                return true
-            }
-            icon.isTemplate = true
-            icons[name] = icon
-        }
-        return icons
-    }()
+    private enum MenuIcon { case symbol(String), toolbar(ToolbarIcon.Kind) }
     @State private var cookieTarget: (host: String, store: WKHTTPCookieStore)?
     @State private var confirmingCookies = false
-    init(store: Store) {
+    init(store: Store, fit: WindowToolbarFit) {
         self.store = store
+        self.fit = fit
         chatPage = store.isChatPage; aiVisible = store.aiVisible; pinned = store.pinned
         let scheme = store.browser?.webView.url?.scheme?.lowercased()
         canClearCookies = scheme == "http" || scheme == "https"
     }
-    private func menuButton(_ title: String, icon: String? = nil, action: @escaping () -> Void) -> some View {
+    private func menuButton(_ title: String, icon: MenuIcon, detail: String? = nil, action: @escaping () -> Void) -> some View {
         PerchDropdownRow(action: action) {
-            Label {
+            HStack(spacing: 8) {
+                Group {
+                    switch icon {
+                    case .symbol(let name): Image(systemName: name).font(.system(size: 13))
+                    case .toolbar(let kind): ToolbarIcon(kind: kind)
+                    }
+                }.frame(width: 16, height: 16).foregroundStyle(Style.muted).accessibilityHidden(true)
                 Text(title)
-            } icon: {
-                Image(nsImage: icon.flatMap { Self.menuIcons[$0] } ?? Self.emptyMenuIcon)
+                if let detail {
+                    Spacer(minLength: 8)
+                    Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(Style.muted)
+                }
             }
-            .labelStyle(.titleAndIcon)
+        }
+    }
+    private func menuGroup<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 10)).foregroundStyle(Style.muted)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .accessibilityAddTraits(.isHeader)
+            rows()
         }
     }
     var body: some View {
         HStack(spacing: 3) {
-            if !chatPage {
-                GlyphButton(symbol: "sparkles", label: "AI 聊天", active: aiVisible, size: 28, symbolSize: 12) {
+            if fit.ai && !chatPage {
+                ToolbarIconButton(kind: .ai, label: "AI 聊天", active: aiVisible) {
                     store.aiVisible.toggle()
                 }
             }
-            GlyphButton(symbol: pinned ? "pin.fill" : "pin", label: "窗口置顶", active: pinned,
-                        size: 28, symbolSize: 12, symbolRotation: pinned ? 0 : 45) {
-                store.pinned.toggle(); store.changeWindow?()
+            if fit.pin {
+                ToolbarIconButton(kind: pinned ? .pinned : .pin, label: "窗口置顶", active: pinned) {
+                    store.pinned.toggle(); store.changeWindow?()
+                }
             }
-            DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() }
-            PerchDropdown(trigger: { Image(nsImage: Self.moreIcon).frame(width: 28, height: 28) }) { dismiss in
-                menuButton("回到首页", icon: "house") { dismiss(); store.goHome() }
-                menuButton("书签管理", icon: "bookmark") { dismiss(); store.openBookmarks() }
-                menuButton("历史记录", icon: "clock.arrow.circlepath") { dismiss(); store.openHistory() }
-                menuButton("下载记录", icon: "tray.and.arrow.down") { dismiss(); store.openDownloads() }
-                menuButton("密码管理", icon: "key") { dismiss(); store.openSettings(.passwords) }
-                Divider()
-                menuButton("清除当前网站的 Cookie…") {
-                    dismiss()
-                    guard let browser = store.browser, let url = browser.webView.url,
-                          ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
-                    cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
-                    confirmingCookies = true
-                }.disabled(!canClearCookies)
-                Divider()
-                menuButton("设置", icon: "gearshape") { dismiss(); store.openSettings() }
-                menuButton("Perch \(UpdateCheck.currentVersion)") { dismiss(); store.openSettings(.about) }
-                menuButton("退出 Perch") { dismiss(); NSApp.terminate(nil) }
+            if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() } }
+            PerchPopupButton(maxHeight: 350, circularFeedback: true, trigger: {
+                ToolbarIcon(kind: .more).frame(width: 28, height: 28)
+            }) { dismiss in
+                VStack(alignment: .leading, spacing: 4) {
+                    menuGroup("浏览") {
+                        menuButton("回到首页", icon: .symbol("house")) { dismiss(); store.goHome() }
+                        menuButton("书签管理", icon: .symbol("bookmark")) { dismiss(); store.openBookmarks() }
+                        menuButton("历史记录", icon: .symbol("clock.arrow.circlepath")) { dismiss(); store.openHistory() }
+                        menuButton("下载记录", icon: .toolbar(.download)) { dismiss(); store.openDownloads() }
+                        menuButton("密码管理", icon: .toolbar(.password)) { dismiss(); store.openSettings(.passwords) }
+                    }
+                    Divider().opacity(0.65)
+                    menuGroup("当前网站") {
+                        menuButton("清除当前网站的 Cookie…", icon: .symbol("ellipsis.circle")) {
+                            dismiss()
+                            guard let browser = store.browser, let url = browser.webView.url,
+                                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
+                            cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
+                            confirmingCookies = true
+                        }.disabled(!canClearCookies)
+                    }
+                    Divider().opacity(0.65)
+                    menuGroup("应用") {
+                        menuButton("设置", icon: .symbol("gearshape")) { dismiss(); store.openSettings() }
+                        menuButton("关于 Perch", icon: .symbol("info.circle"), detail: UpdateCheck.currentVersion) {
+                            dismiss(); store.openSettings(.about)
+                        }
+                        menuButton("退出 Perch", icon: .symbol("rectangle.portrait.and.arrow.right")) { dismiss(); NSApp.terminate(nil) }
+                    }
+                }.padding(6).frame(width: 229)
             }.fixedSize().accessibilityLabel("更多")
                 .toolbarHint("更多")
         }
@@ -2767,13 +2922,19 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                let sidebarAvailable = geometry.size.width - (store.aiVisible && !store.isChatPage ? aiSize(geometry.size.width) : 0)
-                let tabSidebarWidth = liveSidebarWidth ?? (sidebarCollapsed ? 48 : Self.sidebarSize(sidebarWidth, available: sidebarAvailable))
-                let controlsInset = Self.controlsInset(tabSidebarWidth)
+                let sidebarAvailable = geometry.size.width
+                let tabSidebarWidth = min(sidebarAvailable, liveSidebarWidth ??
+                    (sidebarCollapsed ? 48 : Self.sidebarSize(sidebarWidth, available: sidebarAvailable)))
+                let compactTabs = sidebarCollapsed || sidebarAvailable < 145
+                let dividerWidth = min(1, sidebarAvailable - tabSidebarWidth)
+                let remainingWidth = sidebarAvailable - tabSidebarWidth - dividerWidth
+                let showsAI = store.aiVisible && !store.isChatPage
+                let preferredAIWidth = showsAI ? aiSize(sidebarAvailable) : 0
+                let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
                 let topBarHeight = Self.topBarHeight(chat: store.isChatPage)
                 HStack(spacing: 0) {
-                    TabSidebar(store: store, compact: sidebarCollapsed, expansion: sidebarCollapsed ? 0 : 1,
-                               topBarHeight: topBarHeight, contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
+                    TabSidebar(store: store, compact: compactTabs, expansion: compactTabs ? 0 : 1,
+                               contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
                         .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
                             .easeInOut(duration: TabListContainer.groupAnimationDuration), value: store.tabRows)
                         .frame(width: tabSidebarWidth)
@@ -2798,16 +2959,8 @@ struct RootView: View {
                         .frame(width: 7, height: max(0, geometry.size.height - topBarHeight - Style.chromeRadius))
                         .padding(.top, topBarHeight + Style.chromeRadius)
                         .padding(.horizontal, -3)
-                        .background {
-                            VStack(spacing: 0) {
-                                Style.paper.frame(height: topBarHeight)
-                                Style.sidebar
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            Style.line.frame(width: 1, height: max(0, geometry.size.height - topBarHeight - Style.chromeRadius))
-                                .allowsHitTesting(false)
-                        }
+                        .frame(width: dividerWidth)
+                        .allowsHitTesting(dividerWidth > 0)
                         .accessibilityLabel("侧栏宽度")
                         .accessibilityAdjustableAction { direction in
                             let width = Self.sidebarDragSize((sidebarCollapsed ? 48 : sidebarWidth) +
@@ -2817,39 +2970,51 @@ struct RootView: View {
                                 sidebarCollapsed = false; sidebarWidth = 145
                             } else if !sidebarCollapsed { sidebarWidth = width }
                         }
-                    TabContents(store: store, controlsInset: controlsInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if store.aiVisible && !store.isChatPage { HStack(spacing: 0) {
+                    TabContentsWithSidebarInset(store: store, sidebarWidth: tabSidebarWidth)
+                        .frame(width: remainingWidth - aiPanelWidth, height: geometry.size.height, alignment: .topLeading)
+                        .clipped()
+                    if showsAI { HStack(spacing: 0) {
                         SidebarResizeHandle(changed: { translation in
                             if aiDragWidth == nil { aiDragWidth = aiSize(geometry.size.width) }
                             aiWidth = min(max(aiDragWidth! - translation, 260), 480)
                         }, ended: { aiDragWidth = nil })
-                            .frame(width: 7).padding(.horizontal, -3)
-                            .background(Style.sidebar)
-                            .overlay(Style.line.frame(width: 1).allowsHitTesting(false))
+                            .frame(width: 7).padding(.horizontal, -3.5)
                             .accessibilityLabel("AI 侧栏宽度")
-                        AIChatSidebar(store: store, ai: store.ai) { store.aiVisible = false }
+                        AIChatSidebar(store: store, ai: store.ai, joinedPage: remainingWidth - aiPanelWidth > 1) {
+                            store.aiVisible = false
+                        }
                             .id(store.chatOwner)
-                            .frame(width: aiSize(geometry.size.width))
-                    }.frame(width: aiSize(geometry.size.width) + 1, alignment: .leading)
+                            .frame(width: preferredAIWidth)
+                    }.frame(width: aiPanelWidth, alignment: .leading)
                         .clipped()
+                        .contentShape(.interaction, Rectangle())
                         .transition(.move(edge: .trailing))
                     }
-                }.overlay(alignment: .topLeading) {
+                }.frame(width: sidebarAvailable, alignment: .leading)
+                .background {
+                    VStack(spacing: 0) {
+                        Style.paper.frame(height: topBarHeight)
+                        Style.windowBody
+                    }.allowsHitTesting(false)
+                }
+                .overlay(alignment: .topLeading) {
                     ZStack(alignment: .topLeading) {
-                        WindowControls().frame(width: 64, height: 28)
-                            .offset(x: 12, y: 8)
-                        Button { sidebarCollapsed.toggle() } label: {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
+                        let inset = WindowControls.leadingInset(sidebarAvailable)
+                        WindowControls().frame(width: min(64, max(0, sidebarAvailable - inset)), height: 28)
+                            .offset(x: inset, y: 8)
+                        if sidebarAvailable >= 120 {
+                            Button { sidebarCollapsed.toggle() } label: {
+                                Image(systemName: "sidebar.left")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundStyle(Color.gray)
+                            .toolbarHint(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
+                            .toolbarHints()
+                            .accessibilityLabel("切换侧栏")
+                            .offset(x: 84, y: 6)
                         }
-                        .buttonStyle(.plain).foregroundStyle(Color.gray)
-                        .toolbarHint(sidebarCollapsed ? "展开侧栏" : "折叠侧栏")
-                        .toolbarHints()
-                        .accessibilityLabel("切换侧栏")
-                        .offset(x: 84, y: 6)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }.animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22),
@@ -2872,7 +3037,7 @@ struct RootView: View {
     }
 
     static func sidebarSize(_ width: Double, available: Double) -> Double {
-        min(max(width.isFinite ? width : 199, 145), min(360, max(145, available - 285)))
+        min(max(width.isFinite ? width : 199, 145), min(360, available))
     }
     static func controlsInset(_ sidebarWidth: Double) -> Double {
         max(0, 109 - sidebarWidth)
@@ -2884,7 +3049,7 @@ struct RootView: View {
         min(max(aiWidth.isFinite ? aiWidth : 320, 260), min(480, max(260, available - (sidebarCollapsed ? 48 : 145) - 240)))
     }
     static func sidebarDragSize(_ width: Double, available: Double) -> Double {
-        min(max(width.isFinite ? width : 199, 48), min(360, max(145, available - 285)))
+        min(max(width.isFinite ? width : 199, 48), min(360, available))
     }
 }
 
@@ -3236,7 +3401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.minSize = NSSize(width: 640, height: 520)
+        panel.minSize = NSSize(width: 50, height: 50)
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
         panel.contentView = RootHostingView(rootView: RootView(store: store))
         panel.bindTabFocus(to: store)
@@ -3379,12 +3544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func toggle() {
         let clickedScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
         if NSApp.currentEvent?.type == .rightMouseUp {
-            let menu = NSMenu()
-            let showItem = menu.addItem(withTitle: "打开 Perch", action: #selector(show), keyEquivalent: "")
-            showItem.target = self
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            statusItem.menu = menu
+            statusItem.menu = makeStatusMenu()
             menuScreen = clickedScreen
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -3393,6 +3553,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         toggleWindow(on: clickedScreen)
     }
+    func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ symbol: String?, key: String = "") {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            item.showImageIfSupported()
+        }
+        add(panel.isVisible ? "收起 Perch" : "打开 Perch", #selector(toggleFromStatusMenu), "macwindow")
+        add("新建标签页", #selector(newTabFromStatusMenu), "plus", key: "t")
+        menu.addItem(.separator())
+        add("下载记录", #selector(downloadsFromStatusMenu), nil)
+        menu.items.last?.image = ToolbarIcon.nativeDownloadImage
+        menu.items.last?.showImageIfSupported()
+        add("历史记录", #selector(historyFromStatusMenu), "clock.arrow.circlepath")
+        add("设置", #selector(settingsFromStatusMenu), "gearshape")
+        menu.addItem(.separator())
+        add(store.pinned ? "取消窗口置顶" : "窗口置顶", #selector(pinFromStatusMenu), store.pinned ? "pin.fill" : "pin")
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        quit.image = NSImage(systemSymbolName: "rectangle.portrait.and.arrow.right", accessibilityDescription: nil)
+        quit.showImageIfSupported()
+        return menu
+    }
+    @objc private func toggleFromStatusMenu() {
+        if panel.isVisible { panel.hideAnimated() } else { show() }
+    }
+    private func openFromStatusMenu(_ action: () -> Void) {
+        show()
+        guard !store.adding, panel.attachedSheet == nil else { return }
+        action()
+    }
+    @objc private func newTabFromStatusMenu() { openFromStatusMenu { newTab() } }
+    @objc private func downloadsFromStatusMenu() { openFromStatusMenu { store.openDownloads() } }
+    @objc private func historyFromStatusMenu() { openFromStatusMenu { store.openHistory() } }
+    @objc private func settingsFromStatusMenu() { openFromStatusMenu { settings() } }
+    @objc private func pinFromStatusMenu() { store.pinned.toggle(); updateWindowLevel() }
 
     func toggleWindow(on target: NSScreen? = nil) {
         if let target, target.frame != currentScreen()?.frame {
@@ -3459,7 +3657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
         let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
         let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
-        panel.minSize = NSSize(width: min(640, bounds.width), height: min(520, bounds.height))
+        panel.minSize = NSSize(width: min(50, bounds.width), height: min(50, bounds.height))
         panel.maxSize = bounds.size
         if panel.frame != frame { panel.setPlacement(frame, display: true) }
         panel.recordPlacement(in: bounds)

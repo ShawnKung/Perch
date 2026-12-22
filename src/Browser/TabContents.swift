@@ -24,6 +24,19 @@ final class TabContentState: ObservableObject {
     }
 }
 
+// Match the moving sidebar edge instead of giving the native toolbar its final inset at the start.
+struct TabContentsWithSidebarInset: View, Animatable {
+    let store: Store
+    var sidebarWidth: Double
+    var animatableData: Double {
+        get { sidebarWidth }
+        set { sidebarWidth = newValue }
+    }
+    var body: some View {
+        TabContents(store: store, controlsInset: RootView.controlsInset(sidebarWidth))
+    }
+}
+
 // AppKit selects one child content controller; inactive children retain state off-window.
 struct TabContents: NSViewControllerRepresentable {
     @ObservedObject var store: Store
@@ -48,6 +61,7 @@ final class TabContentsController: NSTabViewController {
         tabStyle = .unspecified
         tabView.tabViewType = .noTabsNoBorder
         tabView.drawsBackground = false
+        tabView.clipsToBounds = true
     }
 
     override func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
@@ -143,6 +157,7 @@ final class TabContentController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func loadView() {
         let container = ChatContentContainer()
+        container.clipsToBounds = true
         addChild(host)
         container.content = host.view
         container.addSubview(host.view)
@@ -185,7 +200,7 @@ struct FullChatContent: View {
     let store: Store
     var body: some View {
         AIChatSidebar(store: store, ai: store.ai, fullPage: true, close: {})
-            .modifier(ContentTopChrome(enabled: true))
+            .modifier(ContentChrome())
             .defaultAppStorage(store.defaults)
             .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
     }
@@ -205,12 +220,28 @@ final class ChatContentContainer: NSView {
     }
     override func layout() {
         super.layout()
-        guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        guard window != nil else { return }
         if content?.frame != bounds { content?.frame = bounds }
         let chatFrame = NSRect(x: 0, y: 0, width: bounds.width,
                                height: max(0, bounds.height - RootView.topBarHeight(chat: true)))
         for child in subviews where child !== content && child.frame != chatFrame { child.frame = chatFrame }
     }
+}
+
+struct WindowToolbarFit {
+    let width: CGFloat
+
+    // Width inside the toolbar padding; each tier leaves room for full targets and their gaps.
+    var more: Bool { width >= 40 }
+    var back: Bool { width >= 72 }
+    var address: Bool { width >= 112 }
+    var reload: Bool { width >= 210 }
+    var forward: Bool { width >= 242 }
+    var ai: Bool { width >= 274 }
+    var bookmark: Bool { width >= 304 }
+    var password: Bool { width >= 332 }
+    var downloads: Bool { width >= 364 }
+    var pin: Bool { width >= 396 }
 }
 
 struct TabContentView: View {
@@ -223,38 +254,48 @@ struct TabContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if let browser {
-                    BrowserAddressBar(browser: browser, store: store, tabID: tabID).id(ObjectIdentifier(browser))
-                } else if let tab, !tab.isHome {
-                    Text(tab.address).font(.system(size: 13)).lineLimit(1)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .accessibilityLabel("地址：\(tab.address)")
-                } else if let cached = store.cachedBrowser(for: tabID) {
-                    HomeHistoryAddressBar(browser: cached, store: store, tabID: tabID)
-                } else { HomeAddressBar(store: store, tabID: tabID) }
-                WindowTools(store: store)
+            GeometryReader { geometry in
+                let fit = WindowToolbarFit(width: geometry.size.width)
+                HStack(spacing: 6) {
+                    if let browser {
+                        BrowserAddressBar(browser: browser, store: store, tabID: tabID, fit: fit).id(ObjectIdentifier(browser))
+                    } else if let tab, !tab.isHome {
+                        if fit.address {
+                            Text(tab.address).font(.system(size: 13)).lineLimit(1)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .accessibilityLabel("地址：\(tab.address)")
+                        }
+                    } else if let cached = store.cachedBrowser(for: tabID) {
+                        HomeHistoryAddressBar(browser: cached, store: store, tabID: tabID, fit: fit)
+                    } else { HomeAddressBar(store: store, tabID: tabID, visible: fit.address) }
+                    if !fit.address { Spacer(minLength: 0) }
+                    if fit.more { WindowTools(store: store, fit: fit) }
+                }
+                .frame(width: geometry.size.width, height: 28, alignment: .leading)
             }
             .frame(height: 28).toolbarHints().padding(.horizontal, 8).padding(.leading, controlsInset)
             .padding(.vertical, 8).background(Style.paper).background(WindowDragArea()).zIndex(10)
-            ZStack {
-                if tab?.isChat == true {
-                    Color.clear
-                } else if let browser {
-                    VStack(spacing: 0) {
-                        if let use = store.agentPageUses[tabID] {
-                            AgentPageControls(use: use) { store.toggleAgentPageControl(tabID) }
+            if tab?.isChat == true {
+                // Full Chat is hosted separately and owns the only content outline.
+                Color.clear
+            } else {
+                ZStack {
+                    if let browser {
+                        VStack(spacing: 0) {
+                            if let use = store.agentPageUses[tabID] {
+                                AgentPageControls(use: use) { store.toggleAgentPageControl(tabID) }
+                            }
+                            ZStack { BrowserTabContent(browser: browser) }
                         }
-                        ZStack { BrowserTabContent(browser: browser) }
-                    }
-                    .overlay {
-                        AgentPageGlow(active: store.agentPageUses[tabID]?.agentControlsPage == true)
-                    }
-                } else if tab?.isHome == false {
-                    Style.paper
-                } else { HomeScreen(page: page) }
-            }.modifier(ContentTopChrome(enabled: true))
+                        .overlay {
+                            AgentPageGlow(active: store.agentPageUses[tabID]?.agentControlsPage == true)
+                        }
+                    } else if tab?.isHome == false {
+                        Style.paper
+                    } else { HomeScreen(page: page) }
+                }.modifier(ContentChrome(joinedTrailing: store.aiVisible))
+            }
         }
         .overlayPreferenceValue(BookmarkButtonAnchor.self) { anchor in
             GeometryReader { geometry in

@@ -13,6 +13,7 @@ struct AITurnInput {
     let history: [AIMessage]
     let content: String
     var question: String? = nil
+    var historicalPageContext: String? = nil
     let attachments: [AIAttachment]
     let pages: AIBrowserAccess
     let assistant: AIMessage

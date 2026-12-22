@@ -60,6 +60,7 @@
     }
     return svg;
   }
+  const executorPicker = window.perchAgentPicker(icon, id => send('chatExecutor', id ? {id} : {mode:'chat'}));
   function iconButton(name, label, run) {
     const b = button('',run,'icon-button'); b.append(icon(name)); b.title = label; b.setAttribute('aria-label',label); return b;
   }
@@ -882,6 +883,10 @@
   const optionLabel = option => ({thought_level:'推理等级',mode:'模式'})[option.category]||option.name;
   const choiceLabel = (option,choice) => option?.category==='thought_level'&&/^provider default$/i.test(choice?.name||'')?'Default':choice?.name||'';
   const selectedOption = option => choiceLabel(option,option?.options.find(o=>o.value===option.currentValue));
+  const currentAgentModel = () => {
+    const option=agentModel();
+    return option?.options.find(choice=>choice.value===option.currentValue);
+  };
   function positionModels() {
     const menu=$('models'), button=$('model-button');
     if(!popupOpen(menu)||button.hidden)return;
@@ -991,13 +996,16 @@
         $('model-list').append(node('div','model-group small error',state.agentConnectionError));
     }
     if(modelPane==='root') {
-      const row=(label,value,pane)=>{
+      const row=(label,value,pane,modelName,modelID)=>{
         const b=button('',()=>showModelPane(pane),'model-setting');
         b.dataset.modelPane=pane;b.setAttribute('role','menuitem');b.setAttribute('aria-haspopup','menu');
-        b.append(node('span','',label),node('span','model-value truncate',value),icon('chevron'));
+        const detail=node('span','model-value truncate',value);
+        if(modelName)detail.replaceChildren(window.perchModelIcon(modelName,modelID),node('span','truncate',value));
+        b.append(node('span','',label),detail,icon('chevron'));
         $('model-list').append(b);
       };
-      row('模型',state.agent?(selectedOption(agentModel())||state.provider):(state.model||'选择模型'),'model');
+      const current=currentAgentModel(), modelName=state.agent?current?.name:state.model;
+      row('模型',modelName||(state.agent?state.provider:'选择模型'),'model',modelName,current?.value);
       if(!state.agent&&state.reasoningLevels?.length) {
         const selected=state.reasoningLevels.find(o=>o.value===state.reasoningEffort);
         row('推理等级',selected?.name||'','reasoning');
@@ -1006,9 +1014,10 @@
         row(optionLabel(option),selectedOption(option),'option:'+option.id);
       return;
     }
-    const appendChoice=(name,selected,run)=>{
+    const appendChoice=(name,selected,run,modelIcon)=>{
       const b=button('',run);b.setAttribute('role','menuitemradio');
       b.setAttribute('aria-selected',String(selected));b.setAttribute('aria-checked',String(selected));
+      if(modelIcon)b.append(modelIcon);
       b.append(node('span','truncate',name));if(selected)b.append(icon('check'));
       $('model-list').append(b);return b;
     };
@@ -1031,7 +1040,8 @@
           if(choice.group && group!==choice.group) {
             group=choice.group;$('model-list').append(node('div','model-group small muted',group));
           }
-          const b=appendChoice(choiceLabel(option,choice),choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value));
+          const b=appendChoice(choiceLabel(option,choice),choice.value===option.currentValue,()=>chooseAgentOption(option.id,choice.value),
+            modelPane==='model'?window.perchModelIcon(choice.name,choice.value):null);
           visibleChoices++;
           b.disabled=state.busy||state.agentConfiguring||state.archived;
           b.dataset.configOption=option.id;b.dataset.configValue=choice.value;
@@ -1054,7 +1064,7 @@
       $('model-list').append(node('div','model-group small muted',provider.name));
       for (const model of models) {
         appendChoice(model,provider.id===state.providerID&&model===state.model,
-          ()=>{send('model',{id:provider.id,model});returnToModelSettings();});
+          ()=>{send('model',{id:provider.id,model});returnToModelSettings();},window.perchModelIcon(model));
       }
     }
     if (!$('model-list').children.length) $('model-list').append(node('div','detail muted',query ? '没有匹配的模型' : '请先在 AI 设置中添加模型。'));
@@ -1177,7 +1187,7 @@
   for (const event of ['select','keyup','mouseup','scroll','focus']) composer.addEventListener(event,saveSelection);
   const updateQuotedText = () => window.updateQuotedText?.(
     Array.from(cards,([id,card])=>({id,root:card.timeline.hidden?card.body:card.timeline})),state?.quote);
-  window.perchSuspend = () => {finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
+  window.perchSuspend = () => {executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
     const pathChanged = !!state && changed && state.parentConversation === next.parentConversation && !!(state.child || next.child);
@@ -1187,7 +1197,7 @@
       hideReferences(true);
       saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
-      closeModels(false,true);composing=false;
+      closeModels(false,true);executorPicker.close();composing=false;
       fadePopup($('mentions'),false,{immediate:true});
     }
     state=next;window.quoteEnabled=!state.archived&&!state.child;
@@ -1226,26 +1236,14 @@
     let status=$('chat-status');
     if (!status) {
       status=node('div');status.id='chat-status';messages.append(status);
-      const executor=node('select');executor.id='chat-executor';executor.setAttribute('aria-label','会话类型');
-      executor.onchange=()=>send('chatExecutor',executor.value ? {id:executor.value} : {mode:'chat'});
-      const picker=node('div','executor-picker');picker.append(executor,icon('chevron'));
-      const detail=node('div');detail.id='chat-status-detail';status.append(picker,detail);
+      const detail=node('div');detail.id='chat-status-detail';status.append(executorPicker.trigger,detail);
     }
-    const executor=$('chat-executor'), detail=$('chat-status-detail');
+    const detail=$('chat-status-detail');
     const agents=state.chatAgents||[];
     const choices=state.agent&&!agents.some(p=>p.id===state.providerID)
-      ? [...agents,{id:state.providerID,name:state.provider,disabled:true}] : agents;
-    executor.hidden=!state.newConversation||state.archived||!choices.length;
-    executor.parentElement.hidden=executor.hidden;
-    executor.disabled=state.busy||state.agentConfiguring;
-    preserve('chatExecutors',executor,signature(choices),()=>{
-      const option=(title,id,disabled=false)=>{
-        const value=node('option','',title);value.value=id;value.disabled=disabled;return value;
-      };
-      executor.replaceChildren(option('Chat',''),...choices.map(p=>option(p.name,p.id,p.disabled)));
-    });
-    const selectedExecutor=state.agent?state.providerID:'';
-    if(executor.value!==selectedExecutor)executor.value=selectedExecutor;
+      ? [...agents,{id:state.providerID,name:state.provider,brand:state.agentBrand,disabled:true}] : agents;
+    executorPicker.update(choices, state.agent?state.providerID:'', !state.newConversation||state.archived,
+      state.busy||state.agentConfiguring);
     const statusText=state.error || '';
     detail.hidden=!statusText&&!state.retryConnection;
     preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
@@ -1295,15 +1293,14 @@
     searchSource.value=state.searchSource;
     searchSource.title=state.searchSource==='automatic'?`自动 · ${state.automaticSearchTitle}`:
       state.searchSources.find(source=>source.id===state.searchSource)?.title||'选择联网方式';
-    const model=agentModel();
-    const current=model?.options.find(o=>o.value===model.currentValue);
-    const label=state.agent?(current?.name||state.provider):(state.model||'选择模型');
+    const current=currentAgentModel(), modelName=state.agent?current?.name:state.model;
+    const label=modelName||(state.agent?state.provider:'选择模型');
     const effort=state.agent?(state.agentOptions||[]).find(o=>o.category==='thought_level'):null;
     const effortLabel=state.agent?selectedOption(effort):
       (state.reasoningLevels||[]).find(o=>o.value===state.reasoningEffort)?.name||'';
-    preserve('label',$('model-button'),signature([label,effortLabel]),()=> {
+    preserve('label',$('model-button'),signature([label,effortLabel,modelName,current?.value]),()=> {
       const chevron=node('span','model-chevron','⌃');chevron.setAttribute('aria-hidden','true');
-      $('model-button').replaceChildren(node('span','model-name truncate',label),
+      $('model-button').replaceChildren(...(modelName?[window.perchModelIcon(modelName,current?.value)]:[]),node('span','model-name truncate',label),
         ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]),chevron);
     });
     $('model-button').title=state.agent?

@@ -36,13 +36,25 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 @keyframes chat-path-return{from{opacity:.35;mask-position:0 0}to{opacity:1;mask-position:100% 0}}
 @media(prefers-reduced-motion:reduce){.chat-path-reveal{mask:none}}
 #messages{padding:12px;width:100%;max-width:780px;margin:auto}
-#chat-status{padding:10px;text-align:left}#chat-status button{margin-left:8px;white-space:nowrap}
-#chat-status:has(.executor-picker:not([hidden])){text-align:center}
-.executor-picker{position:relative;display:inline-flex;width:176px;max-width:100%;margin:10px 0 12px;vertical-align:top}
-#chat-executor{-webkit-appearance:none;appearance:none;width:100%;min-width:0;min-height:42px;padding:8px 34px;border:0;border-radius:999px;background:var(--perch-hover);color:var(--ink);cursor:pointer;font-size:1.17em;font-weight:600;text-align:center;text-align-last:center;text-overflow:ellipsis}
-#chat-executor:not(:disabled):hover,#chat-executor:focus-visible{background:var(--perch-mint);outline:none}
-#chat-executor:disabled{cursor:default;opacity:.6}
-.executor-picker>.icon{position:absolute;right:13px;top:50%;width:14px;height:14px;transform:translateY(-50%) rotate(90deg);color:var(--muted)}
+#chat-status{padding:10px;text-align:left}#chat-status-detail button{margin-left:8px;white-space:nowrap}
+#chat-status:has(#chat-executor:not([hidden])){text-align:center}
+#chat-executor,.executor-option{display:grid;grid-template-columns:22px minmax(0,1fr) 15px;gap:8px;align-items:center;min-width:0;text-align:left}
+#chat-executor{display:inline-grid;height:34px;min-width:min(108px,100%);max-width:min(232px,100%);padding:0 10px;margin:10px 0 12px;border:1px solid var(--perch-line);border-radius:9px;background:var(--paper);font-weight:580;transition:background .13s,border-color .13s}
+#chat-executor:not(:disabled):hover,#chat-executor:focus-visible{outline:none;background:var(--perch-hover)}
+#chat-executor[aria-expanded=true]{background:var(--perch-mint);border-color:transparent}
+#chat-executor .perch-agent-icon,#executor-menu .perch-agent-icon{--agent-icon-slot:22px;--agent-icon-size:15px;--agent-traex-size:18px;--agent-icon-color:var(--perch-accent)}
+#chat-executor .icon,#executor-menu .icon{color:var(--perch-accent);width:13px;height:13px;justify-self:end}
+#executor-menu{position:fixed;z-index:50;display:flex;flex-direction:column;width:min(232px,calc(100vw - 16px));max-height:var(--executor-space);padding:5px;background:var(--paper);border:1px solid var(--perch-line);border-radius:12px;box-shadow:0 5px 17px #27334917}
+#executor-search{min-width:0;margin:2px 2px 5px;padding:5px 6px;border:0;border-bottom:1px solid var(--perch-line);border-radius:5px 5px 0 0;background:transparent;font-size:.92em}
+#executor-search:focus{outline:none;background:var(--perch-hover)}
+#executor-list{min-height:0;overflow:auto;overscroll-behavior:contain}
+.executor-group>div{padding:4px 8px 2px;color:var(--muted);font-size:.8em}
+.executor-group+.executor-group{border-top:1px solid var(--perch-line);margin-top:3px;padding-top:2px}
+.executor-option{width:100%;height:31px;padding:0 8px;border-radius:7px;font-size:1em;font-weight:500;color:var(--ink)}
+.executor-option:not(:disabled):hover,.executor-option.active{background:var(--perch-hover)}
+.executor-option[aria-selected=true]{background:var(--perch-mint)}
+.executor-option[aria-selected=true]:not(:disabled):hover,.executor-option[aria-selected=true].active{background:color-mix(in srgb,var(--perch-mint) 88%,var(--perch-accent))}
+.executor-empty{padding:6px 8px;color:var(--muted);font-size:.92em}
 .message{padding:10px;border-radius:10px;margin-bottom:12px;overflow-wrap:anywhere;position:relative}
 .message.user{width:fit-content;max-width:92%;margin:0 0 24px auto;background:var(--perch-mint)}.message.editing{outline:1.5px solid var(--perch-accent)}
 .message.dimmed{opacity:.32}.message-meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:calc(1em * 10 / 13);font-weight:600;margin-bottom:4px}
@@ -171,6 +183,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #agent-directory svg{flex:none;width:14px;height:14px}
 #model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}
 #model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
+#model-button .perch-model-icon{--agent-icon-slot:14px}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
 #search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center}
 #search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
@@ -205,6 +218,8 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list button.model-setting{padding-left:9px;gap:8px}
 .model-setting .model-value{margin-left:auto;max-width:60%;color:var(--muted)}
 .model-setting[data-model-pane=model] .model-value{font-size:calc(1em * 14 / 13);color:var(--ink)}
+.model-setting .model-value:has(.perch-model-icon){display:flex;align-items:center;gap:6px;min-width:0}
+#model-list button:has(>.perch-model-icon){gap:8px}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
 </style></head><body>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>设置</title>
 <style>
 /* internal.css */
@@ -12,7 +12,7 @@
 :root{--settings-panel:color-mix(in srgb,var(--perch-line) 22%,var(--paper));--settings-control:color-mix(in srgb,var(--perch-line) 48%,var(--paper))}
 }
 body{margin:0;height:100dvh;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);color:var(--ink,#202124);font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:var(--settings-background)}
-header{background:var(--settings-background);display:grid;grid-template-columns:var(--settings-nav) minmax(0,1fr);align-items:center;min-height:62px;border-bottom:1px solid var(--perch-line,#e4e6eb)}
+header{background:var(--settings-background);display:grid;grid-template-columns:var(--settings-nav) minmax(0,1fr);align-items:center;min-height:62px;border-bottom:1px solid var(--perch-line,#e4e6eb);border-bottom-color:color-mix(in srgb,var(--perch-line,#e4e6eb) 40%,transparent)}
 header strong{font-size:21px;padding-inline:24px}
 header input{width:min(calc(100% - 2 * var(--settings-gutter)),var(--settings-width));margin:auto;border:0;border-radius:24px;padding:10px 16px;background:var(--settings-panel);color:inherit}
 .layout{display:grid;grid-template-columns:var(--settings-nav) minmax(0,1fr)}
@@ -96,6 +96,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-panel{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-radius:12px;background:var(--settings-panel)}
 .ai-meta{min-width:0;overflow-wrap:anywhere}
 .ai-meta>strong{font-weight:400}
+.ai-agent-meta,.ai-add .agent-template{display:flex;align-items:center;gap:8px}
+.ai-agent-meta{min-width:0}
+.ai-agent-meta .perch-agent-icon{--agent-icon-slot:20px;--agent-traex-size:24px}
 .ai-providers{display:grid;gap:12px}
 .ai-agent-setup{margin-top:12px}
 .ai-add-agent{margin-top:12px}
@@ -148,6 +151,7 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .model-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin-top:10px;max-height:245px;overflow:auto}
 .model-choice{display:flex;align-items:center;gap:8px;min-width:0;min-height:30px;padding:4px;border-radius:5px;font-size:13px;cursor:pointer}
 .model-choice:hover,.model-choice:has(input:focus-visible){background:var(--perch-hover)}
+.model-choice input{flex:none}
 .model-choice span,.bookmark-item-name span,.bookmark-scope-button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 :is(.model-choice input[type=checkbox],#aiExportSubagents){appearance:none;display:grid;place-content:center;width:18px;height:18px;margin:0;padding:0;border:1.5px solid #758393;border-radius:4px;background:white}
 :is(.model-choice input[type=checkbox],#aiExportSubagents):checked{border-color:var(--perch-accent,#345a97);background:var(--perch-accent,#345a97)}

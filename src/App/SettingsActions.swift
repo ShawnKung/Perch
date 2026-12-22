@@ -44,7 +44,7 @@ extension SettingsPageBridge {
                 let needsLogin = connection.needsLogin ||
                     (connection == .ready && status?.configuration == agent && status?.required == true)
                 return ["executable": agent.executable, "arguments": agent.arguments,
-                        "directory": agent.directory, "enabled": agent.enabled, "automatic": agent.preset != nil,
+                        "directory": agent.directory, "enabled": agent.enabled, "automatic": agent.preset != nil, "brand": agent.iconPreset,
                         "connection": connection.status, "connectionError": error ?? "", "needsLogin": needsLogin,
                         "canLogin": needsLogin && ACPDiscovery.loginCommand(agent) != nil] as [String: Any]
              } as Any? ?? NSNull(),

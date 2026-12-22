@@ -333,8 +333,11 @@ enum AIBrowserContext {
                   Set(args.keys).isSubset(of: ["reference_id", "offset"]) else {
                 throw PerchError("工具参数必须是 JSON 对象，且只包含 reference_id 和可选 offset。")
             }
+            guard !availableIDs.isEmpty else {
+                throw PerchError("本轮没有可直接读取的引用网页。请在原标签页打开所需页面后重新引用。")
+            }
             guard let id = integer(args["reference_id"]), let referenceIndex = availableIDs.firstIndex(of: id) else {
-                throw PerchError("网页引用 ID 无效或网页不可用，请使用 available_reference_ids 中的编号重试。")
+                throw PerchError("网页引用编号无效，请使用 available_reference_ids 中的编号重试。")
             }
             guard let offset = integer(args["offset"] ?? 0), offset >= 0 else { throw PerchError("HTML 分页 offset 无效。") }
             let (browser, url) = references[referenceIndex]
@@ -343,6 +346,9 @@ enum AIBrowserContext {
             }
             if snapshots[id] == nil {
                 let snapshot = try await htmlContext(browser, expectedURL: url)
+                guard documentTokens[id].map({ browser.pageFrames.mainToken == $0 }) ?? true else {
+                    throw PerchError("引用网页已切换，请重新引用后获取 HTML。")
+                }
                 snapshots[id] = try JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any]
             }
             try Task.checkCancellation()

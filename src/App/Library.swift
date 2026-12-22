@@ -19,6 +19,8 @@ struct WindowDragArea: NSViewRepresentable {
 }
 
 struct WindowControls: NSViewRepresentable {
+    static func leadingInset(_ width: CGFloat) -> CGFloat { min(12, max(2, width - 48)) }
+
     func makeNSView(context: Context) -> ControlsView { ControlsView() }
     func updateNSView(_ view: ControlsView, context: Context) { view.positionButtons() }
 
@@ -34,11 +36,12 @@ struct WindowControls: NSViewRepresentable {
             windowObservers.forEach(NotificationCenter.default.removeObserver)
             windowObservers.removeAll()
             guard let window else { return }
-            for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification] {
-                windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+            windowObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification,
+                object: window, queue: .main) { [weak self] _ in self?.positionButtons() })
+            windowObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification,
+                object: window, queue: .main) { [weak self] _ in
                     DispatchQueue.main.async { self?.positionButtons() }
                 })
-            }
             positionButtons()
         }
         override func layout() { super.layout(); positionButtons() }
@@ -59,10 +62,16 @@ struct WindowControls: NSViewRepresentable {
         }
         func positionButtons() {
             guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            let width = window.frame.width
+            let leading = WindowControls.leadingInset(width)
+            let buttons = self.buttons
+            let buttonWidth = buttons.map(\.frame.width).max() ?? 14
+            let stride = min(22, max(buttonWidth, (width - leading - 2 - buttonWidth) / 2))
             // Keep the window's own titlebar group so AppKit draws native hover symbols.
             for (index, button) in buttons.enumerated() {
                 guard let parent = button.superview else { continue }
-                let origin = convert(NSPoint(x: CGFloat(index) * 22, y: 7), to: parent)
+                // Anchor to the window while SwiftUI's toolbar layout catches up during resize.
+                let origin = parent.convert(NSPoint(x: leading + CGFloat(index) * stride, y: window.frame.height - 29), from: nil)
                 if button.frame.origin != origin { button.setFrameOrigin(origin) }
                 button.isHidden = false
                 if index > 0 {
@@ -88,44 +97,18 @@ struct WindowControls: NSViewRepresentable {
     }
 }
 
-private struct SidebarChromeShape: Shape {
-    var width: CGFloat
-    let top: CGFloat
-    let filled: Bool
-    var animatableData: CGFloat {
-        get { width }
-        set { width = newValue }
-    }
-    func path(in rect: CGRect) -> Path {
-        let radius = min(Style.chromeRadius, width)
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: top))
-        path.addLine(to: CGPoint(x: width - radius, y: top))
-        path.addArc(tangent1End: CGPoint(x: width, y: top),
-                    tangent2End: CGPoint(x: width, y: top + radius), radius: radius)
-        if filled {
-            path.addLine(to: CGPoint(x: width, y: rect.height))
-            path.addLine(to: CGPoint(x: 0, y: rect.height))
-            path.closeSubpath()
-        }
-        return path
-    }
-}
-
 struct TabSidebar: View, Animatable {
     @ObservedObject private var theme = PerchTheme.shared
     @State private var newTabHovered = false
     @ObservedObject var store: Store
     var compact = false
     var expansion: CGFloat = 1
-    var topBarHeight: CGFloat = 44
     var contentHeight: CGFloat
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(expansion, contentHeight) }
         set { expansion = newValue.first; contentHeight = newValue.second }
     }
     var body: some View {
-        let palette = theme.selection
         GeometryReader { geometry in
             let availableHeight = max(0, geometry.size.height - 81 - (store.availableUpdate == nil ? 0 : 40))
             VStack(alignment: .leading, spacing: 4) {
@@ -164,13 +147,6 @@ struct TabSidebar: View, Animatable {
             }
             .padding(.bottom, 4)
         }.padding(.horizontal, 8).padding(.top, 12)
-            .frame(maxHeight: .infinity).background {
-                GeometryReader { geometry in
-                        let width = geometry.size.width
-                        Style.paper
-                        SidebarChromeShape(width: width, top: topBarHeight, filled: true).fill(Color(palette.sidebar))
-                        SidebarChromeShape(width: width, top: topBarHeight, filled: false).stroke(Color(palette.line), lineWidth: 1)
-                    }.allowsHitTesting(false)
-            }
+            .frame(maxHeight: .infinity)
     }
 }

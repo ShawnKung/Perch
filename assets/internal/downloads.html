@@ -7,22 +7,33 @@
 <title>下载记录</title>
 <style>
 /* internal.css */
-main{max-width:860px;margin:auto;padding:24px}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
-h1{font-size:22px;font-weight:600;margin:0}
-#clear{color:var(--muted);padding:8px}
+:root,body{background:var(--perch-sidebar);background:color-mix(in srgb,var(--perch-line) 14%,var(--paper))}
+main{--unavailable-ink:#6d6d6d;max-width:718px;margin:auto;padding:24px 18px}
+main>header,.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+h1{font-size:21px;font-weight:600;margin:0}
+.filters{display:flex;gap:3px}
+.filters button,#clear,#search,dialog button{padding:5px 8px;border-radius:6px;font-size:12px}
+.filters button[aria-pressed=true]{background:var(--perch-mint)}
+.filters button:not([aria-pressed=true]):hover,button:focus-visible,#search:focus-visible{background:var(--perch-hover);outline:none}
+#clear,#search,dialog button{border:1px solid var(--perch-line);background:var(--paper)}#search{min-width:0;width:min(235px,100%)}
 #error{color:var(--muted);margin:0 0 16px}
-#empty{text-align:center;color:var(--muted);padding:40px}
-.row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:10px;border-radius:8px;margin-bottom:8px}
+#empty{text-align:center;color:var(--muted);padding:23px;margin:0}
+.download-list{border:1px solid var(--perch-line);border-radius:10px;background:var(--paper);overflow:hidden}
+.download-list h2{font-size:12px;margin:0;padding:8px 12px;background:var(--perch-sidebar);border-bottom:1px solid var(--perch-line)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px;padding:8px 11px;min-height:54px}
+.row+.row{border-top:1px solid color-mix(in srgb,var(--perch-line) 45%,var(--paper))}
 .row:hover,.row:focus-within{background:var(--perch-hover)}
 .file{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:0}
-.downloading .file:disabled{color:var(--ink);opacity:1}
+.downloading .file:disabled,.paused .file:disabled{color:var(--ink);opacity:1}
 .icon{width:28px;height:32px;object-fit:contain;flex:none}
-.fallback{width:28px;height:32px;display:grid;place-items:center;color:var(--muted)}
-.fallback svg{width:24px;height:28px}
+.fallback{width:28px;height:30px;flex:none;display:grid;place-items:center;color:var(--muted);background:var(--perch-hover);border-radius:6px}
+.fallback svg{width:17px;height:20px}
 .info{display:flex;flex-direction:column;gap:4px;min-width:0}
 .name,.detail{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .name{font-weight:500}.detail{font-size:11px;color:var(--muted)}
+.unavailable .file:disabled,.unavailable .detail,.unavailable .fallback{color:var(--unavailable-ink)}
+.unavailable .name{font-weight:400}
+.unavailable .fallback{background:#eee}
 .progress{grid-column:1/-1;height:2px;border-radius:1px;overflow:hidden;background:var(--perch-line);pointer-events:none}
 .progress-fill{display:block;height:100%;border-radius:inherit;background:var(--perch-accent)}
 .paused .progress-fill{background:var(--muted)}
@@ -34,12 +45,15 @@ h1{font-size:22px;font-weight:600;margin:0}
 .row:hover .actions,.row:focus-within .actions{opacity:1;pointer-events:auto}
 .actions button{width:24px;height:28px;padding:4px;display:grid;place-items:center}
 .actions button svg{width:12px;height:12px}
+dialog{border:1px solid var(--perch-line);border-radius:10px;background:var(--paper);color:var(--ink);box-shadow:0 4px 16px #2536501b;padding:14px;max-width:calc(100% - 24px)}
+dialog::backdrop{background:#293b5720}dialog p{margin:6px 0 12px}dialog footer{display:flex;justify-content:flex-end;gap:6px}
+@media(max-width:400px){main{padding:14px 8px}.row{padding-inline:6px;gap:4px}.file{gap:6px}}
 </style>
 </head>
 <body><main>
-<header><h1>下载记录</h1><button id="clear" title="仅清空记录，保留文件和正在进行的下载" disabled>全部清空</button></header>
+<header><h1>下载记录</h1><button id="clear" title="清空已结束的记录，保留文件和进行中的下载" disabled>全部清空</button></header>
 <p id="error" role="status" hidden></p>
-<div id="records" aria-label="下载记录"></div>
-<p id="empty">暂无下载记录</p>
-</main></body>
+<div class="controls"><div class="filters" role="group" aria-label="下载状态"><button data-filter="all" aria-pressed="true">全部</button><button data-filter="active" aria-pressed="false">进行中</button><button data-filter="done" aria-pressed="false">已完成</button></div><input type="search" id="search" placeholder="搜索文件名…" aria-label="搜索文件名"></div>
+<section class="download-list" aria-labelledby="list-title"><h2 id="list-title">下载列表</h2><div id="records"></div><p id="empty" role="status">暂无下载记录</p></section>
+</main><dialog id="confirm" aria-labelledby="confirm-title"><strong id="confirm-title">清空已结束的下载记录？</strong><p>保留已下载的文件、正在下载或已暂停的任务。</p><footer><button id="cancel-clear" autofocus>取消</button><button id="confirm-clear">清空记录</button></footer></dialog></body>
 </html>

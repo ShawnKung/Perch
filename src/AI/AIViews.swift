@@ -389,10 +389,12 @@ struct AIReasoningView: View {
 struct AIChatSidebar: View {
     @StateObject private var page = AIChatPageController()
     @ObservedObject private var theme = PerchTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var store: Store
     @ObservedObject var ai: AIController
     var fullPage = false
     var owner: UUID? = nil
+    var joinedPage = false
     let close: () -> Void
     @State private var showArchived = false
     @State private var confirmClearArchive = false
@@ -404,8 +406,14 @@ struct AIChatSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !fullPage { header; Divider() }
-            GeometryReader { geometry in
+            if !fullPage { header }
+            if fullPage { content }
+            else { content.modifier(ContentChrome(joinedLeading: joinedPage)) }
+        }.font(.system(size: theme.chatFontSize)).clipped()
+            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22), value: store.chatHistoryVisible)
+    }
+    private var content: some View {
+        GeometryReader { geometry in
             HStack(spacing: 0) {
                 if fullPage && store.chatHistoryVisible {
                     history.frame(width: liveHistoryWidth ?? Self.historySize(historyWidth, available: geometry.size.width))
@@ -429,19 +437,20 @@ struct AIChatSidebar: View {
                 chatContent
                     .padding(.leading, fullPage && !store.chatHistoryVisible ? 40 : 0)
                     .background(Style.paper)
+                    .overlay(alignment: .topLeading) {
+                        if fullPage && !store.chatHistoryVisible {
+                            historyToggle.padding(.leading, 8).padding(.top, 12)
+                        }
+                    }
                     .overlay(alignment: .bottomLeading) {
                         if fullPage && !store.chatHistoryVisible {
-                            VStack(spacing: 8) {
-                                GlyphButton(symbol: "square.and.pencil", label: "新对话", size: 24, action: newChat)
-                                historyToggle
-                            }.padding(.leading, 8).padding(.bottom, 14)
+                            GlyphButton(symbol: "plus", label: "新对话", size: 25, symbolSize: 12, action: newChat)
+                                .modifier(ToolbarCircleFeedback()).padding(.leading, 8).padding(.bottom, 14)
                         }
                     }
             }.clipped()
                 .transaction { if historyDragWidth != nil { $0.animation = nil; $0.disablesAnimations = true } }
-            }
-        }.font(.system(size: theme.chatFontSize)).clipped()
-            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22), value: store.chatHistoryVisible)
+        }
     }
     static func historySize(_ width: Double, available: Double) -> Double {
         min(max(width.isFinite ? width : 240, 180), min(360, max(180, available - 285)))
@@ -451,11 +460,10 @@ struct AIChatSidebar: View {
                 Image(systemName: "sparkles").foregroundStyle(Style.accent)
                 Text("AI 聊天").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    Button(action: newChat) { Image(systemName: "square.and.pencil") }.toolbarHint("新对话")
-                        .accessibilityLabel("新对话")
-                    PerchDropdown(trigger: {
-                        Image(systemName: "clock").frame(width: 22, height: 24)
+                HStack(spacing: 3) {
+                    ToolbarIconButton(kind: .compose, label: "新对话", action: newChat)
+                    PerchDropdown(circularFeedback: true, trigger: {
+                        ToolbarIcon(kind: .history).frame(width: 28, height: 28)
                     }) { dismiss in
                         let records = ai.conversations(for: store.currentPageURL)
                         if records.isEmpty { Text("此网页暂无历史对话").font(.caption).foregroundStyle(Style.muted).padding(8) }
@@ -472,14 +480,12 @@ struct AIChatSidebar: View {
                         }
                         Divider()
                         PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab) }) { Text("全部历史对话…") }
-                    }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话")
-                    Button { store.openChat(owner: tab) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .toolbarHint("打开完整 Chat").accessibilityLabel("打开完整 Chat")
-                    Button(action: close) { Image(systemName: "sidebar.right") }
-                        .toolbarHint("收起 AI 侧栏").accessibilityLabel("收起 AI 侧栏")
+                    }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话").arrowCursor()
+                    ToolbarIconButton(kind: .expand, label: "打开完整 Chat") { store.openChat(owner: tab) }
+                    ToolbarIconButton(kind: .sidebar, label: "收起 AI 侧栏", action: close)
                 }.frame(height: 28).toolbarHints()
             }.buttonStyle(.plain).padding(.horizontal, 12)
-                .frame(minHeight: 40).background(Style.paper).zIndex(10)
+                .frame(height: RootView.topBarHeight(chat: false)).background(Style.paper).zIndex(10)
     }
     private var chatContent: some View {
         AIChatPage(controller: page, store: store, ai: ai, owner: tab, fullPage: fullPage)
@@ -492,27 +498,60 @@ struct AIChatSidebar: View {
         page.newChat()
     }
     private var historyToggle: some View {
-        Button { ai.saveConversations(); store.chatHistoryVisible.toggle() } label: {
-            Image(systemName: store.chatHistoryVisible ? "chevron.left" : "chevron.right")
-                .font(.system(size: 13, weight: .semibold, design: .rounded)).frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(Style.muted).arrowCursor()
-            .help(store.chatHistoryVisible ? "收起历史侧栏" : "展开历史侧栏")
-            .accessibilityLabel(store.chatHistoryVisible ? "收起历史侧栏" : "展开历史侧栏")
+        GlyphButton(symbol: store.chatHistoryVisible ? "chevron.left" : "chevron.right",
+                    label: store.chatHistoryVisible ? "收起历史侧栏" : "展开历史侧栏", size: 25, symbolSize: 11) {
+            ai.saveConversations(); store.chatHistoryVisible.toggle()
+        }.modifier(ToolbarCircleFeedback())
     }
     private var history: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 3) {
                 Label { Text("AI 聊天") } icon: { Image(systemName: "sparkles").foregroundStyle(Style.accent) }
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
-                GlyphButton(symbol: "square.and.pencil", label: "新对话", size: 24, action: newChat)
-            }.padding(.bottom, 8)
-            AIHistoryList(conversations: showArchived ? ai.archivedConversations : ai.activeConversations, active: ai.sessions[tab]?.id,
+                historyToggle
+                GlyphButton(symbol: "plus", label: "新对话", size: 25, symbolSize: 12, action: newChat)
+                    .modifier(ToolbarCircleFeedback())
+            }.padding(.horizontal, 5)
+            if showArchived {
+                HStack {
+                    Text("已归档对话")
+                        .font(.system(size: theme.chatFontSize(relativeTo: 11))).foregroundStyle(Style.muted)
+                    Spacer(minLength: 0)
+                    PerchDropdown(circularFeedback: true, trigger: {
+                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold))
+                            .frame(width: 25, height: 25)
+                    }) { dismiss in
+                        PerchDropdownRow(action: { dismiss(); confirmClearArchive = true }) {
+                            Label("清空归档", systemImage: "trash").foregroundStyle(.red)
+                        }
+                    }.accessibilityLabel("归档管理").toolbarHint("归档管理")
+                        .disabled(ai.archivedConversations.isEmpty)
+                }.frame(height: 25).padding(.horizontal, 5)
+            }
+            ZStack {
+                historyPane(archived: false)
+                historyPane(archived: true)
+            }.clipped().animation(historyAnimation, value: showArchived)
+            historySegments.padding(.horizontal, 3)
+        }.padding(.horizontal, 9).padding(.top, 10).padding(.bottom, 8).frame(maxHeight: .infinity)
+            .toolbarHints()
+            .alert("彻底删除全部已归档对话？", isPresented: $confirmClearArchive) {
+                Button("取消", role: .cancel) {}
+                Button("全部删除", role: .destructive) { ai.deleteConversations(Set(ai.archivedConversations.map(\.id))) }
+            } message: { Text("此操作无法撤销。") }
+    }
+    private var historyAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(0.2, 0.72, 0.25, 1, duration: 0.22)
+    }
+    private func historyPane(archived: Bool) -> some View {
+        let records = archived ? ai.archivedConversations : ai.activeConversations
+        let visible = showArchived == archived
+        return AIHistoryList(conversations: records, active: ai.sessions[tab]?.id,
                           open: { store.openChat(conversation: $0) },
-                          delete: { if showArchived { ai.deleteConversations($0) } else { ai.archiveConversations($0) } },
+                          delete: { if archived { ai.deleteConversations($0) } else { ai.archiveConversations($0) } },
                           fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id) } },
-                          archived: showArchived, restore: { ai.restoreConversations($0) },
+                          archived: archived, restore: { ai.restoreConversations($0) },
                           newChat: newChat,
                           newChatInGroup: { showArchived = false; page.newChat(group: $0) },
                           rename: { ai.renameConversation($0, title: $1) },
@@ -524,23 +563,54 @@ struct AIChatSidebar: View {
                           reorderDirectories: { ai.reorderDirectories($0) },
                           sectionOrder: ai.historySectionOrder,
                           reorderSections: { ai.reorderHistorySections($0) },
-                          pageSize: store.settings.aiHistoryPageSize)
-                .id(showArchived)
-            HStack {
-                Button(showArchived ? "返回历史对话" : "已归档对话") { showArchived.toggle() }
-                    .buttonStyle(.plain).font(.system(size: theme.chatFontSize(relativeTo: 10))).accessibilityLabel(showArchived ? "返回历史对话" : "查看已归档对话")
-                Spacer()
-                if showArchived {
-                    Button("清空归档") { confirmClearArchive = true }.buttonStyle(.plain).font(.system(size: theme.chatFontSize(relativeTo: 10)))
-                        .disabled(ai.archivedConversations.isEmpty)
+                          pageSize: store.settings.aiHistoryPageSize, interactive: visible)
+            .overlay(alignment: .top) {
+                if records.isEmpty {
+                    Text(archived ? "暂无已归档对话" : "暂无会话")
+                        .font(.system(size: theme.chatFontSize(relativeTo: 12)))
+                        .foregroundStyle(Style.muted).padding(.top, 14)
                 }
-                historyToggle
-            }.frame(minHeight: 24)
-        }.padding(14).frame(maxHeight: .infinity)
-            .alert("彻底删除全部已归档对话？", isPresented: $confirmClearArchive) {
-                Button("取消", role: .cancel) {}
-                Button("全部删除", role: .destructive) { ai.deleteConversations(Set(ai.archivedConversations.map(\.id))) }
-            } message: { Text("此操作无法撤销。") }
+            }
+            .compositingGroup()
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible).accessibilityHidden(!visible).disabled(!visible)
+    }
+    private var historySegments: some View {
+        HStack(spacing: 0) {
+            historySegment("会话", symbol: "bubble.left", archived: false)
+            historySegment("已归档", symbol: "archivebox", archived: true)
+        }
+        .background {
+            GeometryReader { geometry in
+                let width = geometry.size.width / 2
+                RoundedRectangle(cornerRadius: 6).fill(Style.paper)
+                    .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                    .frame(width: width)
+                    .offset(x: showArchived ? width : 0)
+                    .animation(historyAnimation, value: showArchived)
+            }.allowsHitTesting(false)
+        }
+        .padding(3).background(Style.hover, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain).accessibilityLabel("会话视图")
+    }
+    private func historySegment(_ title: String, symbol: String, archived: Bool) -> some View {
+        let selected = showArchived == archived
+        return Button { showArchived = archived } label: {
+            Label(title, systemImage: symbol)
+                .font(.system(size: theme.chatFontSize(relativeTo: 12), weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Style.accent : Style.muted)
+                .frame(maxWidth: .infinity).frame(height: 29).contentShape(Rectangle())
+        }.buttonStyle(.plain).modifier(HistorySegmentHover(selected: selected))
+            .arrowCursor().accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct HistorySegmentHover: ViewModifier {
+    let selected: Bool
+    @State private var hovered = false
+    func body(content: Content) -> some View {
+        content.background(!selected && hovered ? Style.mint.opacity(0.45) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .onHover { hovered = $0 }
     }
 }
 

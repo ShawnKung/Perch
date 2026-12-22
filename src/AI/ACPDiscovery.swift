@@ -21,10 +21,12 @@ enum ACPDiscovery {
             default: return nil
             }
         }
-        func matches(_ config: ACPConfiguration) -> Bool {
+        func matches(_ config: ACPConfiguration) -> Bool { matches(config, resolveAliases: true) }
+
+        func matches(_ config: ACPConfiguration, resolveAliases: Bool) -> Bool {
             if let preset = config.preset { return preset == self }
             let executable = URL(fileURLWithPath: config.executable)
-            let names = [executable.lastPathComponent, executable.resolvingSymlinksInPath().lastPathComponent]
+            let names = [executable.lastPathComponent] + (resolveAliases ? [executable.resolvingSymlinksInPath().lastPathComponent] : [])
             if let adapterName {
                 return names.contains(adapterName) || config.arguments.contains {
                     ($0 as NSString).lastPathComponent == adapterName || $0.contains("/\(adapterName)/")

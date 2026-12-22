@@ -46,7 +46,8 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
                 icon = icons[url.path] ?? ""
             }
             return ["id": record.id.uuidString, "name": record.filename, "detail": record.detail,
-                    "available": record.available, "icon": icon, "downloading": record.state == .downloading,
+                    "available": record.available, "icon": icon, "completed": record.state == .completed,
+                    "downloading": record.state == .downloading,
                     "paused": record.state == .paused, "busy": downloads.transitioning.contains(record.id),
                     "fraction": record.fraction.map { $0 as Any } ?? NSNull()]
         }
@@ -58,7 +59,7 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
               let downloads else { return }
         if action == "ready" {
             start()
-        } else if action == "clear" { downloads.clear() }
+        } else if action == "clear" { downloads.clearFinished() }
         else if let raw = body["id"] as? String, let id = UUID(uuidString: raw),
                 let record = downloads.records.first(where: { $0.id == id }) {
             switch action {
@@ -372,6 +373,10 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
         paused.removeAll()
         records.removeAll(); save()
     }
+    func clearFinished() {
+        records.removeAll { $0.state != .downloading && $0.state != .paused }
+        save()
+    }
     private func save() {
         guard !protectedStorage else { return }
         do { defaults.set(try JSONEncoder().encode(records), forKey: "downloads") }
@@ -402,13 +407,13 @@ struct DownloadToolbarButton: View {
     var body: some View {
         Group {
         if !downloads.records.isEmpty {
-            PerchPopupButton(trigger: {
+            PerchPopupButton(circularFeedback: true, trigger: {
                 ZStack {
                     if let record = downloads.progressRecord {
                         Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
                         DownloadRing(fraction: record.fraction)
                     } else {
-                        Image(systemName: "tray.and.arrow.down").font(.system(size: 12, weight: .medium))
+                        ToolbarIcon(kind: .download)
                     }
                 }.frame(width: 28, height: 28).contentShape(Rectangle())
                     .overlay {
@@ -512,6 +517,8 @@ struct DownloadRow: View {
     @FocusState private var focusedAction: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var canStop: Bool { record.state == .downloading || record.state == .paused }
+    private var unavailable: Bool { !canStop && !record.available }
+    private var secondaryInk: Color { unavailable ? Color(.sRGB, white: 109.0 / 255.0) : Style.muted }
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
@@ -520,7 +527,7 @@ struct DownloadRow: View {
                 } else {
                     Button { downloads.open(record) } label: { fileLabel }
                         .buttonStyle(.plain).disabled(!record.available).accessibilityLabel(record.filename)
-                        .foregroundStyle(record.available ? Style.ink : Style.muted)
+                        .foregroundStyle(record.available ? Style.ink : secondaryInk)
                 }
                 HStack(spacing: 2) {
                     action("link", label: "复制下载链接") { downloads.copyLink(record) }
@@ -554,11 +561,11 @@ struct DownloadRow: View {
             Group {
                 if let url = record.destination, record.available {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
-                } else { Image(systemName: "doc").foregroundStyle(Style.muted) }
+                } else { Image(systemName: "doc").foregroundStyle(secondaryInk) }
             }.frame(width: 28, height: 32)
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.filename).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(record.detail).font(.system(size: 11)).foregroundStyle(Style.muted).lineLimit(1)
+                Text(record.filename).font(.system(size: 13, weight: unavailable ? .regular : .medium)).lineLimit(1)
+                Text(record.detail).font(.system(size: 11)).foregroundStyle(secondaryInk).lineLimit(1)
             }
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

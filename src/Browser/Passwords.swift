@@ -439,7 +439,7 @@ struct PasswordFillButton: View {
         HStack(spacing: 0) {
             if !choices.isEmpty {
                 PerchDropdown(trigger: {
-                    Image(systemName: "key").font(.system(size: 14, weight: .medium)).frame(width: 26, height: 26)
+                    ToolbarIcon(kind: .password).frame(width: 26, height: 26)
                 }) { dismiss in
                     Text("选择账号填入").font(.caption).foregroundStyle(Style.muted).padding(8)
                     ForEach(choices) { item in

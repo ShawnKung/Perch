@@ -886,15 +886,17 @@ final class TabCell: NSTableCellView {
         label.stringValue = title
         let downloadsPage = DownloadsPage.matches(URL(string: tab.address))
         let historyPage = HistoryPage.matches(URL(string: tab.address))
-        let symbol: String? = tab.isChat ? "bubble.left.and.bubble.right.fill" :
-            historyPage ? "clock.arrow.circlepath" : downloadsPage ? "arrow.down.to.line" :
+        let symbol: String? = tab.isChat ? "bubble.left.and.bubble.right" :
+            historyPage ? "clock.arrow.circlepath" :
             SettingsRoute(URL(string: tab.address)) != nil ? "gearshape" :
             tab.isHome ? "house" : nil
         label.font = .systemFont(ofSize: 12)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        if let symbol {
+        if downloadsPage {
+            icon.image = ToolbarIcon.nativeDownloadImage
+        } else if let symbol {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-                .withSymbolConfiguration(.init(pointSize: 16, weight: .medium)
+                .withSymbolConfiguration(.init(pointSize: 16, weight: .regular)
                     .applying(.init(paletteColors: [.labelColor])))
         } else {
             icon.image = image ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "网站")
@@ -915,7 +917,7 @@ final class TabCell: NSTableCellView {
     }
     func dragImage() -> NSImage {
         let size = NSSize(width: max(1, bounds.width - 2), height: bounds.height)
-        return dragPreview(size: size, radius: 9, background: NSColor(Style.sidebar)) ?? NSImage(size: size)
+        return dragPreview(size: size, radius: 9, background: PerchTheme.shared.selection.windowBody) ?? NSImage(size: size)
     }
 }
 

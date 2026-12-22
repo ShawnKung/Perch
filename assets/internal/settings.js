@@ -302,6 +302,12 @@
       text.append(make('strong',name),make('small',description,'desc'));
       node.append(text,group(...actions)); return node;
     }
+    function agentIcon(brand) {
+      const icon=make('span','','perch-agent-icon');
+      icon.dataset.brand=brand||'custom';
+      icon.setAttribute('aria-hidden','true');
+      return icon;
+    }
     function currentSearchIcon() {
       const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),
         circle=document.createElementNS(icon.namespaceURI,'circle'),
@@ -350,6 +356,12 @@
     const customAgent=act('自定义',()=>{
       command('addAgent',{},()=>{const p=state.ai.draftProvider;if(p)openAgentEditor(p);});
     });
+    customAgent.classList.add('agent-template');
+    customAgent.prepend(agentIcon('custom'));
+    agentChoices.forEach((item,i)=>{
+      item.classList.add('agent-template');
+      item.replaceChildren(agentIcon(state.ai.agentTemplates[i].id),make('span'));
+    });
     const agentMenu=dropdown(agentAdd,agentTrigger,group(...agentChoices,customAgent));
     const agentSetup=make('div','','ai-agent-setup');
     agentSetup.hidden=true;
@@ -362,17 +374,20 @@
       (state.ai.agentTemplates||[]).forEach((p,i)=>{
         agentChoices[i].disabled=p.added||state.ai.preparingAgent;
         agentChoices[i].classList.toggle('is-added',p.added);
-        agentChoices[i].textContent=p.added?`${p.name} · 已添加`:p.name;
+        agentChoices[i].lastElementChild.textContent=p.added?`${p.name} · 已添加`:p.name;
       });
     });
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>{
       const a=p.agent, retry=()=>send('retryAgentSetup',{id:p.id});
       const description=!a.enabled?'已停用':a.needsLogin?'需要登录':a.connection==='failed'?a.connectionError:
         a.connection==='connecting'?'正在连接…':a.connection==='ready'?'已连接':a.automatic?'已添加':(a.executable||'尚未配置程序');
-      return panel(p.name,description,
+      const card=panel(p.name,description,
         ...(a.enabled&&a.canLogin?[act('登录',()=>send('loginAgent',{id:p.id}))]:[]),
         ...(a.enabled&&a.connection==='failed'?[act('重试',retry)]:[]),
         act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});},'danger'));
+      const meta=make('div','','ai-agent-meta'), text=card.firstElementChild;
+      text.replaceWith(meta);meta.append(agentIcon(a.brand),text);
+      return card;
     }));
     const searchBlock=block('联网搜索供应商'), searchCards=make('div','','ai-providers');
     const addSearch=act('＋ 添加联网搜索供应商',()=>{
@@ -618,7 +633,7 @@
         const choices=make('div','','model-choices');
         for(const n of names) {
           const box=field('checkbox',models.has(n)), label=make('label','','model-choice');
-          label.title=n; label.append(box,make('span',n));
+          label.title=n; label.append(box,window.perchModelIcon(n),make('span',n));
           box.addEventListener('change',()=>{
             if(box.checked)models.add(n);else models.delete(n);
             updateProbe();

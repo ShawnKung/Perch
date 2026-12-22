@@ -211,13 +211,27 @@ def agent():
             elif "snapshot fixture" in prompt:
                 assert server is None and "Synthetic browser content" in prompt
                 text("Snapshot verified")
+            elif "retained-reference fixture" in prompt or "empty-reference fixture" in prompt:
+                available = json.loads(prompt.rsplit("available_pages: ", 1)[1].splitlines()[0])
+                result = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})["result"]
+                decoded = json.loads(result["content"][0]["text"])
+                if "empty-reference fixture" in prompt:
+                    assert available == [] and result["isError"] and decoded["available_reference_ids"] == []
+                    assert "重新引用" in decoded["error"] and "html" not in decoded
+                    assert "<saved_page_context>" in prompt and "Synthetic browser content" in prompt.split("<saved_page_context>", 1)[1]
+                    text("Unavailable reference verified")
+                else:
+                    assert [entry["reference_id"] for entry in available] == [1] and not result["isError"]
+                    assert "<saved_page_context>" not in prompt
+                    assert "Synthetic browser content" in decoded["html"]
+                    text("Retained reference verified")
             elif "browser fixture" in prompt:
                 assert server
                 assert mcp("initialize", {"protocolVersion": "2025-03-26"})["result"]["capabilities"]["tools"] == {}
                 assert [tool["name"] for tool in mcp("tools/list")["result"]["tools"]] == [
                     "get_page_html", "open_page", "read_page", "scroll_page", "close_page"]
                 good = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 1}})
-                assert "Synthetic browser content" in good["result"]["content"][0]["text"]
+                assert not good["result"]["isError"] and "Synthetic browser content" in good["result"]["content"][0]["text"]
                 address = json.loads(prompt.split("available_pages: ", 1)[1].splitlines()[0])[0]["url"]
                 original = mcp("tools/call", {"name": "open_page", "arguments": {"url": address}})
                 assert "已引用的页面" in original["result"]["content"][0]["text"]
@@ -230,7 +244,7 @@ def agent():
                 closed = mcp("tools/call", {"name": "close_page", "arguments": {"page_id": page["page_id"]}})
                 assert json.loads(closed["result"]["content"][0]["text"])["status"] == "closed"
                 unknown = mcp("tools/call", {"name": "get_page_html", "arguments": {"reference_id": 999}})
-                assert "error" in unknown["result"]["content"][0]["text"]
+                assert unknown["result"]["isError"] and json.loads(unknown["result"]["content"][0]["text"])["available_reference_ids"] == [1]
                 for headers in [{"Authorization": "Bearer wrong"}, {"Origin": "https://fixture.invalid"}]:
                     try:
                         mcp("tools/list", extra=headers)

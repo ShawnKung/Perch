@@ -18,6 +18,19 @@
     return element;
   }
   const rows = new Map();
+  const search = document.getElementById('search'), empty = document.getElementById('empty');
+  let filter = 'all';
+  function filterRows() {
+    const query = search.value.trim().toLowerCase();
+    let any = false;
+    for (const {row, name, record} of rows.values()) {
+      const matches = filter === 'all' || (filter === 'active' ? record.downloading || record.paused : record.completed && record.available);
+      row.hidden = !matches || !name.textContent.toLowerCase().includes(query);
+      any ||= !row.hidden;
+    }
+    empty.hidden = any;
+    empty.textContent = rows.size ? '没有匹配的下载记录' : '暂无下载记录';
+  }
   function makeRow(record) {
     const row = document.createElement('div'); row.className = 'row'; row.dataset.id = record.id;
     const file = document.createElement('button'); file.className = 'file'; file.dataset.action = 'open';
@@ -48,10 +61,12 @@
     const container = document.getElementById('records');
     state.records.forEach((record, index) => {
       const entry = rows.get(record.id) || makeRow(record); rows.set(record.id, entry);
+      entry.record = record;
       entry.name.textContent = record.name; entry.detail.textContent = record.detail;
       entry.row.classList.toggle('downloading', record.downloading);
       const canStop = record.downloading || record.paused;
       entry.row.classList.toggle('paused', !!record.paused);
+      entry.row.classList.toggle('unavailable', !record.available && !canStop);
       entry.progress.hidden = !canStop;
       const percent = record.fraction == null ? null : Math.round(record.fraction * 100);
       entry.progress.classList.toggle('indeterminate', record.downloading && percent == null);
@@ -70,15 +85,23 @@
       entry.image.hidden = !record.icon; entry.fallback.hidden = !!record.icon;
       if (container.children[index] !== entry.row) container.insertBefore(entry.row,container.children[index] || null);
     });
-    document.getElementById('clear').disabled = !state.records.length;
-    document.getElementById('empty').hidden = !!state.records.length;
+    document.getElementById('clear').disabled = !state.records.some(record => !record.downloading && !record.paused);
+    filterRows();
     const error = document.getElementById('error');
     error.textContent = state.error || ''; error.hidden = !state.error;
   };
+  const confirm = document.getElementById('confirm');
+  search.addEventListener('input', filterRows);
   document.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
-    if (button.id === 'clear') send('clear');
+    if (button.dataset.filter) {
+      filter = button.dataset.filter;
+      document.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed',String(item === button)));
+      filterRows();
+    } else if (button.id === 'clear') confirm.showModal();
+    else if (button.id === 'cancel-clear') confirm.close();
+    else if (button.id === 'confirm-clear') { confirm.close(); send('clear'); }
     else if (button.dataset.action) send(button.dataset.action,button.closest('.row').dataset.id);
   });
   send('ready');

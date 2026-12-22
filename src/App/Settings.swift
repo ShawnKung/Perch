@@ -301,6 +301,7 @@ enum ThemeColor: String, Codable, CaseIterable {
     }
     var paper: NSColor { color(palette.paper) }
     var sidebar: NSColor { color(palette.sidebar) }
+    var windowBody: NSColor { paper.blended(withFraction: 0.20, of: line) ?? sidebar }
     var hover: NSColor { color(palette.hover) }
     var mint: NSColor { color(palette.mint) }
     var line: NSColor { color(palette.line) }

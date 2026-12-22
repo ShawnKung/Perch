@@ -28,6 +28,10 @@ struct ACPConfiguration: Codable, Equatable {
     var enabled = false
     var preset: ACPDiscovery.Preset?
 
+    var iconPreset: String {
+        ACPDiscovery.Preset.allCases.first { $0.matches(self, resolveAliases: false) }?.rawValue ?? ""
+    }
+
     func validate(checkExecutable: Bool = false) throws {
         guard executable.hasPrefix("/"), directory.hasPrefix("/"),
               !executable.contains("\0"), !directory.contains("\0"),

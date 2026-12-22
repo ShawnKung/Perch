@@ -169,13 +169,14 @@ enum ACPIntegrationCheck {
             let config = try ACPDiscovery.configuration(candidate, adapter: candidate.adapter, workspace: workspace)
             let (program, arguments) = expected[candidate.preset]!
             precondition(config.executable == program.path && config.arguments == arguments &&
-                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config))
+                         config.directory == workspace.path && config.enabled && candidate.preset.matches(config) &&
+                         config.iconPreset == preset.rawValue)
             let restored = try JSONDecoder().decode(ACPConfiguration.self, from: JSONEncoder().encode(config))
             precondition(restored == config)
         }
         let legacy = try JSONDecoder().decode(ACPConfiguration.self,
             from: Data(#"{"executable":"/some/bin/traex","arguments":["--acp"],"directory":"/tmp","enabled":true}"#.utf8))
-        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy))
+        precondition(legacy.preset == nil && ACPDiscovery.Preset.traex.matches(legacy) && legacy.iconPreset == "traex")
         precondition(ACPDiscovery.installInfo(.codex) == ["package": "@agentclientprotocol/codex-acp", "version": "2.16.1"])
         let claudeInfo = ACPDiscovery.installInfo(.claude)
         #if arch(arm64)
@@ -447,7 +448,7 @@ enum ACPIntegrationCheck {
         otherAgent.name = "Second fixture Agent"; precondition(store.ai.saveAgent(otherAgent))
         var direct = AIConfiguration(provider: .custom, baseURL: pageURL + "/v1", model: "fixture")
         direct.name = "Fixture direct"; direct.reasoningOptions = ["fixture": AIReasoningOptions(levels: ["low", "high"], defaultLevel: "high")]
-        direct.models = ["fixture", "alternate"]
+        direct.models = ["fixture", "alternate", "gateway/moonshotai/kimi-fixture"]
         precondition(store.ai.save(direct, key: "synthetic-key"))
         store.ai.select(uiAgent.id)
         let panel = Panel(contentRect: NSRect(x: 120, y: 100, width: 1000, height: 760),
@@ -463,25 +464,38 @@ enum ACPIntegrationCheck {
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
         try await AIChatPageSelfCheck.waitFor(web, """
-            !document.querySelector('#chat-executor').hidden &&
-            document.querySelector('#chat-executor').value === ''
+            document.querySelector('#chat-executor:not([hidden]) .truncate')?.textContent === 'Chat'
             """)
         try await AIChatPageSelfCheck.check(web, """
             (() => {
                 const picker=document.querySelector('#chat-executor'), status=document.querySelector('#chat-status');
                 const rect=picker.getBoundingClientRect(), container=status.getBoundingClientRect(), style=getComputedStyle(picker);
                 return Math.abs(rect.left+rect.width/2-container.left-container.width/2)<1 &&
-                    rect.width>=170 && rect.height>=42 && style.textAlign==='center' &&
-                    style.paddingLeft===style.paddingRight && style.borderTopWidth==='0px' &&
-                    parseFloat(style.borderTopLeftRadius)>=21 && document.querySelector('#chat-status-detail').hidden;
+                    rect.width>=108 && rect.height===34 && style.borderTopLeftRadius==='9px' &&
+                    picker.querySelector('[data-brand=chat]') && document.querySelector('#chat-status-detail').hidden;
             })()
-            """, "New Chat must show a wide centered capsule with centered text and no hint")
+            """, "New Chat must show the centered, compact picker with a Chat icon")
         try await fixture.click("#chat-executor", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            document.querySelector('#perch-select-options')?.getBoundingClientRect().top >
-                document.querySelector('#chat-executor').getBoundingClientRect().bottom
+            document.activeElement?.id==='executor-search' &&
+            document.querySelector('#executor-menu').getBoundingClientRect().top >
+                document.querySelector('#chat-executor').getBoundingClientRect().bottom &&
+            getComputedStyle(document.activeElement).outlineStyle==='none' &&
+            document.querySelector('#executor-option-chat[aria-selected=true] > svg') &&
+            document.querySelectorAll('#executor-list [role=group]').length===2
             """)
-        try await fixture.click("#perch-select-options [data-option='1']", web: web)
+        try await fixture.key(6, "z")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.executor-empty').hidden && !document.querySelector('.executor-option')")
+        try await fixture.key(53, "\u{1b}")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#executor-menu').inert && document.activeElement?.id==='chat-executor'")
+        try await fixture.click("#chat-executor", web: web)
+        try await fixture.key(1, "s")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#executor-search').value==='s' && !document.querySelector('#executor-option-chat')")
+        try await fixture.key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('.executor-option.active')")
+        try await fixture.key(53, "\u{1b}")
+        try await fixture.click("#chat-executor", web: web)
+        try await fixture.click("#executor-option-\(uiAgent.id.uuidString)", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
         let chatBridge = web.controller!
         let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
@@ -847,8 +861,9 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.requestID == nil)
         print("PASS: stop while authorizing")
 
-        let browser = Browser(url: URL(string: pageURL)!, dataStore: .nonPersistent(), previewDefaults: uiDefaults)
-        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil }
+        store.newTab(address: pageURL)
+        let browser = store.browser!
+        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url != nil && browser.pageFrames.mainToken != nil }
         let browserOwner = UUID()
         store.ai.selectNewChatExecutor(uiAgent.id, tab: browserOwner)
         precondition(store.ai.send("browser fixture", tab: browserOwner, browser: browser, usePage: true))
@@ -856,15 +871,26 @@ enum ACPIntegrationCheck {
         let browserSession = store.ai.sessions[browserOwner]!
         precondition(browserSession.error == nil, browserSession.error ?? "")
         precondition(browserSession.messages.last?.text == "Browser verified")
-        let access = AIBrowserAccess(references: [(browser, URL(string: pageURL)!)], referenceIDs: [1], available: [])
-        browser.webView.load(URLRequest(url: URL(string: pageURL + "/changed")!))
-        try await AISelfCheck.wait { !browser.webView.isLoading && browser.webView.url?.path == "/changed" }
+        precondition(store.ai.send("retained-reference fixture", tab: browserOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait(timeout: 15) { store.ai.sessions[browserOwner]?.requestID == nil }
+        precondition(store.ai.sessions[browserOwner]?.messages.last?.text == "Retained reference verified")
+        let token = browser.pageFrames.mainToken!
+        let page = browser.webView.url!
+        let access = AIBrowserAccess(references: [(browser, page)], referenceIDs: [1], available: [], documentTokens: [1: token])
+        browser.webView.reload()
+        try await AISelfCheck.wait {
+            !browser.webView.isLoading && browser.webView.url == page &&
+                browser.pageFrames.mainToken.map { $0 != token } == true
+        }
+        precondition(store.ai.send("empty-reference fixture", tab: browserOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait(timeout: 15) { store.ai.sessions[browserOwner]?.requestID == nil }
+        precondition(store.ai.sessions[browserOwner]?.messages.last?.text == "Unavailable reference verified")
         let invalid = try await access.result(AIPageToolCall(id: "1", name: "get_page_html", arguments: "{\"reference_id\":1}"))
         precondition(invalid.contains("已切换"))
         access.invalidate()
         do { _ = try await access.result(AIPageToolCall()); preconditionFailure("Ended capability remained active") }
         catch is CancellationError {}
-        print("PASS: MCP initialize/list/call, referenced HTML only, credential/origin rejection, navigation and turn revocation")
+        print("PASS: ACP reference survives follow-up; same-URL reload revokes live access but preserves saved text; MCP status, navigation and turn revocation")
 
         let snapshotConfig = configure(store.ai, mode: "no-http")
         let snapshotOwner = UUID()
@@ -875,6 +901,10 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[snapshotOwner]?.messages.last?.agentNotice?.contains("正文快照") == true)
         print("PASS: no HTTP MCP capability uses explicit page snapshot with notice")
 
+        var branded = store.ai.newAgentConfiguration()
+        branded.name = "Branded fixture"
+        branded.agent = ACPConfiguration(executable: python, directory: directory.path, preset: .codex)
+        precondition(store.ai.saveAgent(branded))
         store.openSettings(.ai)
         // A visible tab strip creates WebKit after its insertion animation.
         try await AISelfCheck.wait { store.browser?.webView.window === panel }
@@ -886,10 +916,27 @@ enum ACPIntegrationCheck {
               add=section.querySelector('.ai-add'), cards=section.querySelector('.ai-providers');
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
+        try await fixture.click("[data-provider='\(direct.id.uuidString)'] button", web: settingsWeb)
+        try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.model-choice [data-brand=model-kimi]')")
+        let settingsMark = try await settingsWeb.evaluateJavaScript("""
+            getComputedStyle(document.querySelector(".model-choice [data-brand=model-kimi]"),'::before').backgroundImage
+            """) as? String ?? ""
+        precondition(settingsMark.hasPrefix("url(\"data:image/png;base64,"))
+        try await fixture.click(".ai-editor .settings-back", web: settingsWeb)
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
+        try await fixture.click("[data-section=agents] .ai-add-trigger", web: settingsWeb)
+        try await AIChatPageSelfCheck.check(settingsWeb, """
+            (()=>{const section=document.querySelector('[data-section=agents]');
+              const card=section.querySelector('.ai-agent-meta [data-brand=codex]');
+              const items=[...section.querySelectorAll('.agent-template .perch-agent-icon')];
+              const codex=items.find(icon=>icon.dataset.brand==='codex');
+              const image=icon=>getComputedStyle(icon,'::before').backgroundImage;
+              return !!card && items.length===5 && codex.parentElement.disabled &&
+                codex.parentElement.textContent==='Codex · 已添加' && image(card).startsWith('url(') && image(card)===image(codex);
+            })()
+            """, "The Agent card and unavailable template must share the branded SVG")
         _ = try await settingsWeb.callAsyncJavaScript("""
             const menu=document.querySelector('[data-section=agents] .ai-add');
-            menu.querySelector('.ai-add-trigger').click();
             [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='自定义').click();
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
@@ -1016,6 +1063,16 @@ enum ACPIntegrationCheck {
             arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: direct reasoning menu native choice, animated pane height, draft/selection retention and reduced motion")
         try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('agent-directory').hidden", "直连模型仍显示 Agent 目录")
+        try await fixture.click("#model-button", web: directWeb)
+        try await fixture.click("[data-model-pane='model']", web: directWeb)
+        try await fixture.click("#model-list button:has([data-brand=model-kimi])", web: directWeb)
+        try await AIChatPageSelfCheck.waitFor(directWeb, "!!document.querySelector('#model-button [data-brand=model-kimi]')")
+        try await AIChatPageSelfCheck.check(directWeb, """
+            ['#model-button','[data-model-pane=model]'].every(selector=>{
+                const icon=document.querySelector(selector+' [data-brand=model-kimi]');
+                return icon && getComputedStyle(icon,'::before').backgroundImage===settingsMark;
+            })
+            """, "聊天按钮、模型菜单和设置应共用同一张 Kimi 官方圆角方标", arguments: ["settingsMark": settingsMark])
 
         store.openChat(owner: uiOwner)
         let directoryWeb = try await AIChatPageSelfCheck.ready(panel)

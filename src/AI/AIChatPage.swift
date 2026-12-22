@@ -231,6 +231,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
         state["agent"] = provider.agent != nil
+        state["agentBrand"] = provider.agent?.iconPreset ?? ""
         state["agentDirectory"] = provider.agent?.directory ?? ""
         state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
         state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
@@ -281,7 +282,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
             "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
         state["chatAgents"] = ai.providers.filter { $0.agent?.enabled == true }.map {
-            ["id": $0.id.uuidString, "name": $0.name]
+            ["id": $0.id.uuidString, "name": $0.name, "brand": $0.agent?.iconPreset ?? ""]
         }
         state["providerID"] = provider.id.uuidString
         state["model"] = ai.model(for: owner)
