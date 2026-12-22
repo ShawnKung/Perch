@@ -12,7 +12,7 @@ enum Style {
     static var hover: Color { Color(PerchTheme.shared.selection.hover) }
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
-    static let windowBody = Color(red: 245.0 / 255, green: 247.0 / 255, blue: 250.0 / 255)
+    static var windowBody: Color { Color(PerchTheme.shared.selection.windowBody) }
     static let chromeRadius: CGFloat = 8
 }
 
@@ -2260,6 +2260,13 @@ struct ToolbarCircleFeedback: ViewModifier {
 struct ToolbarIcon: View {
     enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar, password }
     let kind: Kind
+    @MainActor static let nativeDownloadImage: NSImage = {
+        let renderer = ImageRenderer(content: ToolbarIcon(kind: .download).foregroundStyle(.black).frame(width: 16, height: 16))
+        renderer.scale = 2
+        let image = renderer.nsImage ?? NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil) ?? NSImage()
+        image.isTemplate = true
+        return image
+    }()
 
     var body: some View {
         Canvas { context, size in
