@@ -47,7 +47,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   "$ROOT/src/AI/AIFilePreview.swift" "$ROOT/src/AI/AIInteraction.swift" "$ROOT/src/AI/AITable.swift" \
   "$ROOT/src/AI/AIAttachment.swift" "$ROOT/src/AI/AIMarkdown.swift" "$ROOT/src/AI/AIDiagram.swift" \
   "$ROOT/src/AI/AIHistory.swift" "$ROOT/src/AI/AIChatPage.swift" "$ROOT/src/AI/AIViews.swift" \
-  "$ROOT/src/App/Library.swift" "$ROOT/src/App/UpdateCheck.swift" "$ROOT/src/Browser/Bookmarks.swift" "$ROOT/src/Browser/LinkPreview.swift" \
+  "$ROOT/src/App/Library.swift" "$ROOT/src/App/UpdateCheck.swift" "$ROOT/src/App/UpdateInstall.swift" "$ROOT/src/Browser/Bookmarks.swift" "$ROOT/src/Browser/LinkPreview.swift" \
   "$ROOT/src/Browser/Passwords.swift" "$ROOT/src/Browser/ScrollRouting.swift" "$ROOT/src/Browser/AddressSuggestions.swift" \
   "$ROOT/src/Browser/NativeTabs.swift" "$ROOT/src/Browser/DragPreview.swift" "$ROOT/src/Browser/HomePage.swift" "$ROOT/src/Browser/TabContents.swift" "$ROOT/src/Browser/Favicon.swift" "$ROOT/src/Browser/ImportView.swift" \
   "${ENTRY_SOURCES[@]}" \
@@ -56,6 +56,8 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
 xcrun strip -S -x "$APP/Contents/MacOS/Perch"
 cp "$ROOT/resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE-Perch.txt"
+cp "$ROOT/scripts/update-helper.sh" "$APP/Contents/Resources/update-helper.sh"
+chmod 700 "$APP/Contents/Resources/update-helper.sh"
 swift "$ROOT/scripts/make-icon.swift" "$ROOT/build/Perch.iconset" "$ROOT/assets/noto-bird.png"
 iconutil --convert icns "$ROOT/build/Perch.iconset" --output "$APP/Contents/Resources/Perch.icns"
 python3 "$ROOT/scripts/optimize-icon.py" "$APP/Contents/Resources/Perch.icns"

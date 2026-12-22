@@ -1,0 +1,218 @@
+import Foundation
+
+enum UpdatePhase: Equatable {
+    case idle
+    case downloading
+    case staging
+    case ready
+    case installing
+    case failed(String)
+
+    var key: String {
+        switch self {
+        case .idle: return "idle"
+        case .downloading: return "downloading"
+        case .staging: return "staging"
+        case .ready: return "ready"
+        case .installing: return "installing"
+        case .failed: return "failed"
+        }
+    }
+
+    var errorMessage: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
+}
+
+struct PreparedUpdate: Sendable {
+    let release: UpdateCheck.Release
+    let stagingDirectory: URL
+    let appURL: URL
+    let targetApp: URL
+    let backupApp: URL
+}
+
+enum UpdateInstaller {
+    static let maxDownloadBytes = 64 * 1024 * 1024
+    static let appName = "Perch.app"
+    static let expectedBundleIdentifier = "dev.perch.menubar"
+
+    static var helperScriptURL: URL? {
+        Bundle.main.url(forResource: "update-helper", withExtension: "sh")
+    }
+
+    static func download(_ release: UpdateCheck.Release, session: URLSession = .shared) async throws -> URL {
+        let url = release.downloadURL
+        let releaseRoot = UpdateCheck.repositoryURL.appendingPathComponent("releases/download")
+        guard url.scheme == "https", url.host == UpdateCheck.repositoryURL.host,
+              url.path.hasPrefix(releaseRoot.path + "/") else {
+            throw PerchError("更新下载地址无效。")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        request.setValue("Perch/\(UpdateCheck.currentVersion)", forHTTPHeaderField: "User-Agent")
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await session.data(for: request) }
+        catch { throw PerchError("下载更新失败：\(error.localizedDescription)") }
+        guard let http = response as? HTTPURLResponse else { throw PerchError("下载更新失败：响应无效。") }
+        guard http.statusCode == 200 else { throw PerchError("下载更新失败（HTTP \(http.statusCode)）。") }
+        if let final = http.url {
+            let host = final.host ?? ""
+            guard final.scheme == "https", host == "github.com" || host.hasSuffix(".githubusercontent.com") else {
+                throw PerchError("下载更新被重定向到不受信任的地址。")
+            }
+        }
+        guard !data.isEmpty, data.count <= maxDownloadBytes else { throw PerchError("更新包大小异常。") }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PerchUpdate-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let archive = directory.appendingPathComponent(UpdateCheck.assetName)
+            try data.write(to: archive, options: .atomic)
+            return archive
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw PerchError("保存更新包失败：\(error.localizedDescription)")
+        }
+    }
+
+    static func prepare(archive: URL, release: UpdateCheck.Release, targetApp: URL) throws -> PreparedUpdate {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: archive.path) else { throw PerchError("更新包不存在。") }
+        let target = targetApp.standardizedFileURL
+        let parent = target.deletingLastPathComponent()
+        guard target.pathExtension == "app" else { throw PerchError("更新目标不是 Perch 应用。") }
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw PerchError("更新目标目录不存在：\(parent.path)。")
+        }
+        guard fm.isWritableFile(atPath: parent.path) else {
+            throw PerchError("没有写入 \(parent.path) 的权限，无法自动更新。")
+        }
+        let staging = parent.appendingPathComponent(".perch-update-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        } catch {
+            throw PerchError("无法创建更新暂存目录：\(error.localizedDescription)")
+        }
+        do {
+            let extracted = staging.appendingPathComponent("extract", isDirectory: true)
+            try fm.createDirectory(at: extracted, withIntermediateDirectories: false)
+            try run("/usr/bin/ditto", ["-x", "-k", archive.path, extracted.path], errorPrefix: "解压更新包失败")
+            let extractedApp = extracted.appendingPathComponent(appName, isDirectory: true)
+            var directoryFlag: ObjCBool = false
+            guard fm.fileExists(atPath: extractedApp.path, isDirectory: &directoryFlag),
+                  directoryFlag.boolValue, !isSymlink(extractedApp) else {
+                throw PerchError("更新包内缺少 \(appName)。")
+            }
+            try verify(app: extractedApp, expectedVersion: release.version)
+            if fm.fileExists(atPath: target.path) {
+                try checkKeychainCompatibility(newApp: extractedApp, target: target)
+            }
+            let stagedApp = staging.appendingPathComponent(appName, isDirectory: true)
+            try fm.moveItem(at: extractedApp, to: stagedApp)
+            try? fm.removeItem(at: extracted)
+            return PreparedUpdate(release: release, stagingDirectory: staging, appURL: stagedApp,
+                                  targetApp: target,
+                                  backupApp: staging.appendingPathComponent("previous.app", isDirectory: true))
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    static func launchInstall(_ prepared: PreparedUpdate) throws {
+        guard let helper = helperScriptURL else {
+            throw PerchError("缺少更新辅助脚本，无法自动替换应用。")
+        }
+        let script = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PerchUpdate-\(UUID().uuidString).sh")
+        do {
+            try Data(contentsOf: helper).write(to: script, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        } catch {
+            try? FileManager.default.removeItem(at: script)
+            throw PerchError("无法准备更新辅助脚本：\(error.localizedDescription)")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path,
+                             String(ProcessInfo.processInfo.processIdentifier),
+                             prepared.appURL.path,
+                             prepared.targetApp.path,
+                             prepared.backupApp.path,
+                             prepared.stagingDirectory.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            try? FileManager.default.removeItem(at: script)
+            throw PerchError("无法启动更新辅助进程：\(error.localizedDescription)")
+        }
+    }
+
+    private static func verify(app: URL, expectedVersion: String) throws {
+        let plistURL = app.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw PerchError("更新包缺少有效的 Info.plist。")
+        }
+        guard plist["CFBundleIdentifier"] as? String == expectedBundleIdentifier else {
+            throw PerchError("更新包应用标识不匹配。")
+        }
+        guard plist["CFBundleExecutable"] as? String == "Perch" else {
+            throw PerchError("更新包可执行文件名不匹配。")
+        }
+        guard plist["CFBundleShortVersionString"] as? String == expectedVersion else {
+            throw PerchError("更新包版本与发布版本不一致（期望 \(expectedVersion)）。")
+        }
+        try run("/usr/bin/codesign",
+                ["--verify", "--all-architectures", "--deep", "--strict", app.path],
+                errorPrefix: "更新包签名校验失败")
+    }
+
+    private static func checkKeychainCompatibility(newApp: URL, target: URL) throws {
+        let fm = FileManager.default
+        for helper in ["PerchVault", "PerchAIKeys"] {
+            let old = target.appendingPathComponent("Contents/MacOS/\(helper)")
+            guard fm.fileExists(atPath: old.path) else { continue }
+            let new = newApp.appendingPathComponent("Contents/MacOS/\(helper)")
+            guard fm.fileExists(atPath: new.path), fm.contentsEqual(atPath: old.path, andPath: new.path) else {
+                throw PerchError("新版本的 \(helper) 与已安装版本不同，为保护钥匙串数据已中止自动更新；请手动下载安装。")
+            }
+        }
+    }
+
+    private static func isSymlink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+    }
+
+    @discardableResult
+    private static func run(_ executable: String, _ arguments: [String], errorPrefix: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let stderr = Pipe()
+        let stdout = Pipe()
+        process.standardError = stderr
+        process.standardOutput = stdout
+        do { try process.run() }
+        catch { throw PerchError("\(errorPrefix)：\(error.localizedDescription)") }
+        process.waitUntilExit()
+        let output = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if process.terminationStatus != 0 {
+            let detail = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let firstLine = detail.split(separator: "\n").first.map(String.init) ?? ""
+            throw PerchError(firstLine.isEmpty
+                ? "\(errorPrefix)（退出码 \(process.terminationStatus)）。"
+                : "\(errorPrefix)：\(firstLine)")
+        }
+        return output
+    }
+}

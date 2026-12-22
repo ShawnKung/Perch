@@ -3,9 +3,10 @@ import SwiftUI
 
 struct UpdateIndicator: NSViewRepresentable {
     let release: UpdateCheck.Release
+    var phase: UpdatePhase = .idle
     let compact: Bool
     var alignment: NSTextAlignment = .left
-    var openRelease: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    var perform: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSButton {
@@ -14,8 +15,6 @@ struct UpdateIndicator: NSViewRepresentable {
         button.focusRingType = .none
         button.setButtonType(.momentaryPushIn)
         button.font = .systemFont(ofSize: 12)
-        button.image = NSImage(systemSymbolName: "arrow.up.circle", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
         button.imageHugsTitle = true
         button.target = context.coordinator
         button.action = #selector(Coordinator.clicked(_:))
@@ -23,22 +22,47 @@ struct UpdateIndicator: NSViewRepresentable {
     }
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.indicator = self
-        button.title = compact ? "" : "发现新版本"
+        let title: String
+        let symbol: String
+        let tip: String
+        let enabled: Bool
+        switch phase {
+        case .idle:
+            title = "发现新版本"; symbol = "arrow.up.circle"
+            tip = "检测到新 \(release.version) 版，点击更新"; enabled = true
+        case .downloading:
+            title = "正在下载"; symbol = "arrow.down.circle"
+            tip = "正在下载 \(release.version)…"; enabled = false
+        case .staging:
+            title = "正在校验"; symbol = "arrow.down.circle"
+            tip = "正在校验 \(release.version)…"; enabled = false
+        case .ready:
+            title = "立即更新"; symbol = "arrow.up.circle.fill"
+            tip = "已下载 \(release.version)，点击替换并重启"; enabled = true
+        case .installing:
+            title = "正在更新"; symbol = "arrow.triangle.2.circlepath"
+            tip = "正在更新到 \(release.version)…"; enabled = false
+        case .failed(let message):
+            title = "重试更新"; symbol = "arrow.clockwise.circle"
+            tip = "更新失败：\(message)，点击重试"; enabled = true
+        }
+        button.isEnabled = enabled
+        button.title = compact ? "" : title
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
         button.imagePosition = compact ? .imageOnly : .imageLeading
         button.alignment = compact ? .center : alignment
         button.contentTintColor = NSColor(Style.accent)
-        button.toolTip = "检测到新 \(release.version) 版，点击更新"
+        button.toolTip = tip
         button.setAccessibilityLabel("更新 Perch")
-        button.setAccessibilityHelp(button.toolTip)
+        button.setAccessibilityHelp(tip)
     }
 
     final class Coordinator: NSObject {
         var indicator: UpdateIndicator
         init(_ indicator: UpdateIndicator) { self.indicator = indicator }
         @MainActor @objc func clicked(_ sender: NSButton) {
-            if !indicator.openRelease(indicator.release.url) {
-                sender.toolTip = "无法打开更新页面：\(indicator.release.url.absoluteString)"
-            }
+            indicator.perform()
         }
     }
 }
@@ -51,12 +75,19 @@ enum UpdateCheck {
     static let apiURL = URL(string: "https://api.github.com/repos/ShawnKung/Perch/releases/latest")!
     static let releaseURL = URL(string: "https://github.com/ShawnKung/Perch/releases/latest")!
     static let feedURL = URL(string: "https://github.com/ShawnKung/Perch/releases.atom")!
+    static let assetName = "Perch-macOS-arm64.zip"
 
-    struct Release {
+    struct Release: Sendable, Equatable {
         let tag: String
         let version: String
         var notesHTML: String? = nil
         var url: URL { UpdateCheck.repositoryURL.appendingPathComponent("releases/tag").appendingPathComponent(tag) }
+        var downloadURL: URL {
+            UpdateCheck.repositoryURL
+                .appendingPathComponent("releases/download")
+                .appendingPathComponent(tag)
+                .appendingPathComponent(UpdateCheck.assetName)
+        }
     }
 
     private struct APIRelease: Decodable {

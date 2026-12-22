@@ -834,7 +834,16 @@ final class Store: ObservableObject {
     @Published var availableUpdate: UpdateCheck.Release?
     @Published private(set) var checkingUpdate = false
     @Published private(set) var updateCheckMessage: String?
+    @Published private(set) var updatePhase: UpdatePhase = .idle
+    private var preparedUpdate: PreparedUpdate?
     private var updateTask: Task<Void, Never>?
+    private var updateDownloadTask: Task<Void, Never>?
+    var updateTargetURL = Bundle.main.bundleURL
+    var updateSession: URLSession = .shared
+    var updateDownloader: (UpdateCheck.Release, URLSession) async throws -> URL = UpdateInstaller.download
+    var updatePreparer: (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate = UpdateInstaller.prepare
+    var updateLauncher: (PreparedUpdate) throws -> Void = UpdateInstaller.launchInstall
+    var quitForUpdate: () -> Void = { NSApplication.shared.terminate(nil) }
     @Published var importing = false
     @Published var recentlyClosed: [Tab] = []
     @Published var settings: BrowserSettings
@@ -874,6 +883,7 @@ final class Store: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             switch result {
             case .success(let latest):
+                if latest?.tag != self.availableUpdate?.tag { self.resetPendingUpdate() }
                 self.availableUpdate = latest
                 if manual && latest == nil { self.updateCheckMessage = "当前已是最新版本" }
             case .failure(let error):
@@ -887,6 +897,79 @@ final class Store: ObservableObject {
         updateTask?.cancel()
         updateTask = nil
         checkingUpdate = false
+    }
+    func cancelPendingUpdate() {
+        guard updatePhase != .installing else { return }
+        resetPendingUpdate()
+    }
+    private func resetPendingUpdate() {
+        guard updatePhase != .installing else { return }
+        updateDownloadTask?.cancel()
+        updateDownloadTask = nil
+        if let prepared = preparedUpdate {
+            try? FileManager.default.removeItem(at: prepared.stagingDirectory)
+        }
+        preparedUpdate = nil
+        if updatePhase != .idle { updatePhase = .idle }
+    }
+    func performUpdateAction() {
+        guard availableUpdate != nil else { return }
+        switch updatePhase {
+        case .idle, .failed: downloadUpdate()
+        case .ready: installUpdate()
+        case .downloading, .staging, .installing: break
+        }
+    }
+    func downloadUpdate() {
+        guard let release = availableUpdate else { return }
+        switch updatePhase {
+        case .downloading, .staging, .ready, .installing: return
+        case .idle, .failed: break
+        }
+        updatePhase = .downloading
+        updateDownloadTask?.cancel()
+        let target = updateTargetURL
+        let session = updateSession
+        let download = updateDownloader
+        let prepare = updatePreparer
+        updateDownloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let downloaded = try await download(release, session)
+                defer { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
+                try Task.checkCancellation()
+                guard self.availableUpdate?.tag == release.tag else { return }
+                self.updatePhase = .staging
+                let prepared = try prepare(downloaded, release, target)
+                guard !Task.isCancelled, self.availableUpdate?.tag == release.tag else {
+                    try? FileManager.default.removeItem(at: prepared.stagingDirectory)
+                    return
+                }
+                self.preparedUpdate = prepared
+                self.updatePhase = .ready
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    self.updatePhase = .idle
+                } else {
+                    self.updatePhase = .failed(error.localizedDescription)
+                }
+            }
+            self.updateDownloadTask = nil
+        }
+    }
+    func installUpdate() {
+        guard updatePhase == .ready, let prepared = preparedUpdate else { return }
+        updatePhase = .installing
+        do {
+            try updateLauncher(prepared)
+        } catch {
+            try? FileManager.default.removeItem(at: prepared.stagingDirectory)
+            preparedUpdate = nil
+            updatePhase = .failed(error.localizedDescription)
+            return
+        }
+        preparedUpdate = nil
+        quitForUpdate()
     }
     func cachedFavicon(_ address: String) -> NSImage? { FaviconCache.image(for: address, defaults: defaults) }
     func openBookmarks(scope: BookmarkScope = .root) {
@@ -3837,6 +3920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         store.cancelUpdateCheck()
+        store.cancelPendingUpdate()
         store.ai.shutdown()
     }
 

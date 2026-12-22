@@ -1240,8 +1240,19 @@
       check.id='check-update'; release.id='view-release';
       bind(() => {
         version.textContent = `版本 ${state.version}`;
-        status.textContent = state.update ? `发现新版本 ${state.update}` : state.updateMessage;
-        check.hidden=Boolean(state.update); release.hidden=!state.update;
+        const phase = state.updatePhase || 'idle';
+        let message = state.update ? `发现新版本 ${state.update}` : state.updateMessage;
+        let label = '下载更新', disabled = false;
+        if (state.update) {
+          if (phase === 'downloading') { message = `正在下载 ${state.update}…`; label = '下载中…'; disabled = true; }
+          else if (phase === 'staging') { message = `正在校验 ${state.update}…`; label = '校验中…'; disabled = true; }
+          else if (phase === 'ready') { message = `已下载 ${state.update}，可立即更新`; label = '立即更新并重启'; }
+          else if (phase === 'installing') { message = `正在更新 ${state.update}…`; label = '正在更新…'; disabled = true; }
+          else if (phase === 'failed') { message = state.updateError || '更新失败'; label = '重试下载'; }
+        }
+        status.textContent = message;
+        check.hidden = Boolean(state.update); release.hidden = !state.update;
+        release.textContent = label; release.disabled = disabled;
         check.disabled = state.checking; check.textContent = state.checking ? '正在检查…' : '检查更新';
       });
       const about = section('关于');
