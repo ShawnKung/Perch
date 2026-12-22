@@ -227,6 +227,11 @@ struct AISession: Codable, Identifiable {
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
     var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
+    var isExecuting: Bool {
+        isArchived != true && (requestID != nil || acpChildren?.contains {
+            $0.status == "running" || $0.status == "requires_action"
+        } == true)
+    }
     // A request cannot resume after the application exits.
     enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren }
     mutating func finishActivity(searchStatus: String) {

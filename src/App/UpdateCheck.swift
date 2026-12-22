@@ -1,6 +1,121 @@
 import AppKit
 import SwiftUI
 
+final class UpdateIndicatorButton: NSButton {
+    var compact = false { didSet { if oldValue != compact { needsDisplay = true } } }
+    var symbolName = "arrow.up.circle" { didSet { if oldValue != symbolName { needsDisplay = true } } }
+    var versionText = "" { didSet { if oldValue != versionText { needsDisplay = true } } }
+    var accentColor = NSColor.systemBlue { didSet { needsDisplay = true } }
+    var mutedColor = NSColor.secondaryLabelColor { didSet { needsDisplay = true } }
+    var hoverBackground = NSColor.clear { didSet { syncHover(animated: false) } }
+    private var hovered = false
+    private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        focusRingType = .none
+        setButtonType(.momentaryPushIn)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = CALayer()
+        layer.cornerRadius = 8
+        layer.masksToBounds = true
+        return layer
+    }
+    override var isEnabled: Bool {
+        didSet {
+            syncHover(animated: false)
+            needsDisplay = true
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0 else { return nil }
+        let local = superview.map { convert(point, from: $0) } ?? point
+        return bounds.contains(local) ? self : nil
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+    private func setHovered(_ value: Bool) {
+        guard hovered != value else { return }
+        hovered = value
+        syncHover(animated: true)
+    }
+    private func syncHover(animated: Bool) {
+        guard let layer else { return }
+        let color = (hovered && isEnabled ? hoverBackground : NSColor.clear).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            CATransaction.setAnimationDuration(0.12)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        }
+        layer.backgroundColor = color
+        CATransaction.commit()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { hovered = false }
+        syncHover(animated: false)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let alpha: CGFloat = isEnabled ? 1 : 0.62
+        let color = accentColor.withAlphaComponent(alpha)
+        let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbolConfiguration) else { return }
+        let iconSize = NSSize(width: 16, height: 16)
+        if compact {
+            image.draw(in: NSRect(x: (bounds.width - iconSize.width) / 2,
+                                  y: (bounds.height - iconSize.height) / 2,
+                                  width: iconSize.width, height: iconSize.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            return
+        }
+        image.draw(in: NSRect(x: 8, y: (bounds.height - iconSize.height) / 2,
+                              width: iconSize.width, height: iconSize.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: color
+        ]
+        let attributedTitle = NSAttributedString(string: title, attributes: titleAttributes)
+        let titleSize = attributedTitle.size()
+        let version: NSAttributedString? = versionText.isEmpty ? nil : NSAttributedString(
+            string: versionText,
+            attributes: [.font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
+                         .foregroundColor: mutedColor.withAlphaComponent(alpha)])
+        let versionSize = version?.size() ?? .zero
+        if let version {
+            let versionRect = NSRect(x: bounds.width - 8 - versionSize.width,
+                                     y: (bounds.height - versionSize.height) / 2,
+                                     width: versionSize.width, height: versionSize.height)
+            version.draw(in: versionRect)
+        }
+        let titleX: CGFloat = 8 + iconSize.width + 6
+        let versionInset = version == nil ? 0 : versionSize.width + 6
+        let availableTitleWidth = max(0, bounds.width - titleX - 8 - versionInset)
+        let titleRect = NSRect(x: titleX,
+                               y: (bounds.height - titleSize.height) / 2,
+                               width: min(titleSize.width, availableTitleWidth),
+                               height: titleSize.height)
+        attributedTitle.draw(with: titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+    }
+}
+
 struct UpdateIndicator: NSViewRepresentable {
     let release: UpdateCheck.Release
     var phase: UpdatePhase = .idle
@@ -9,18 +124,13 @@ struct UpdateIndicator: NSViewRepresentable {
     var perform: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton()
-        button.isBordered = false
-        button.focusRingType = .none
-        button.setButtonType(.momentaryPushIn)
-        button.font = .systemFont(ofSize: 12)
-        button.imageHugsTitle = true
+    func makeNSView(context: Context) -> UpdateIndicatorButton {
+        let button = UpdateIndicatorButton()
         button.target = context.coordinator
         button.action = #selector(Coordinator.clicked(_:))
         return button
     }
-    func updateNSView(_ button: NSButton, context: Context) {
+    func updateNSView(_ button: UpdateIndicatorButton, context: Context) {
         context.coordinator.indicator = self
         let title: String
         let symbol: String
@@ -37,7 +147,7 @@ struct UpdateIndicator: NSViewRepresentable {
             title = "正在校验"; symbol = "arrow.down.circle"
             tip = "正在校验 \(release.version)…"; enabled = false
         case .ready:
-            title = "立即更新"; symbol = "arrow.up.circle.fill"
+            title = "立即更新"; symbol = "arrow.up.circle"
             tip = "已下载 \(release.version)，点击替换并重启"; enabled = true
         case .installing:
             title = "正在更新"; symbol = "arrow.triangle.2.circlepath"
@@ -48,14 +158,17 @@ struct UpdateIndicator: NSViewRepresentable {
         }
         button.isEnabled = enabled
         button.title = compact ? "" : title
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
-        button.imagePosition = compact ? .imageOnly : .imageLeading
-        button.alignment = compact ? .center : alignment
-        button.contentTintColor = NSColor(Style.accent)
+        button.compact = compact
+        button.symbolName = symbol
+        button.versionText = !compact && phase == .ready ? release.version : ""
+        let selection = PerchTheme.shared.selection
+        button.accentColor = selection.accent
+        button.mutedColor = selection.muted.withAlphaComponent(0.84)
+        button.hoverBackground = selection.hover
         button.toolTip = tip
         button.setAccessibilityLabel("更新 Perch")
         button.setAccessibilityHelp(tip)
+        button.needsDisplay = true
     }
 
     final class Coordinator: NSObject {
@@ -64,6 +177,220 @@ struct UpdateIndicator: NSViewRepresentable {
         @MainActor @objc func clicked(_ sender: NSButton) {
             indicator.perform()
         }
+    }
+}
+
+enum UpdateSchedule {
+    static let interval: TimeInterval = 3 * 60 * 60
+    static let timerTolerance: TimeInterval = 5 * 60
+    static let lastCheckKey = "updateLastCheckAt"
+
+    static func lastCheck(in defaults: UserDefaults) -> Date? {
+        let stamp = defaults.double(forKey: lastCheckKey)
+        return stamp > 0 ? Date(timeIntervalSince1970: stamp) : nil
+    }
+    static func recordCheck(at date: Date = Date(), in defaults: UserDefaults) {
+        defaults.set(date.timeIntervalSince1970, forKey: lastCheckKey)
+    }
+    static func isDue(lastCheck: Date?, now: Date = Date()) -> Bool {
+        guard let lastCheck else { return true }
+        return now.timeIntervalSince(lastCheck) >= interval
+    }
+    static func nextCheckDate(lastCheck: Date?, now: Date = Date()) -> Date {
+        guard let lastCheck else { return now }
+        let deadline = lastCheck.addingTimeInterval(interval)
+        return deadline > now ? deadline : now
+    }
+}
+
+private enum UpdateDialogArt {
+    static let bird: NSImage? = {
+        if let url = Bundle.main.url(forResource: "noto-bird", withExtension: "png"),
+           let image = NSImage(contentsOf: url) { return image }
+        return NSApplication.shared.applicationIconImage
+    }()
+}
+
+struct UpdateConfirmationDialog: View {
+    @ObservedObject private var theme = PerchTheme.shared
+    let release: UpdateCheck.Release
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color(red: 28 / 255, green: 39 / 255, blue: 60 / 255).opacity(0.16)
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                    .accessibilityHidden(true)
+                card
+                    .frame(width: min(440, max(0, geometry.size.width - 44)))
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .ignoresSafeArea()
+        .background(UpdateConfirmationKeyMonitor(cancel: cancel))
+        .onExitCommand(perform: cancel)
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                iconTile
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("有 AI 对话正在执行")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Style.ink)
+                        .padding(.bottom, 5)
+                    Text("现在更新到 \(release.version) 并重启会中断正在运行的对话和工具调用。已生成的内容会保留，未完成的回答不会继续。")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Style.ink.opacity(0.84))
+                        .lineSpacing(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("更新包已下载并校验完成，选择「稍后更新」不会丢失本次下载。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Style.muted.opacity(0.82))
+                        .padding(.top, 7)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                UpdateDialogButton(title: "仍然重启更新", kind: .destructive, action: confirm)
+                UpdateDialogButton(title: "稍后更新", kind: .primary, isDefault: true, action: cancel)
+            }
+            .padding(.top, 17)
+        }
+        .padding(EdgeInsets(top: 20, leading: 20, bottom: 16, trailing: 20))
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: theme.selection.paper))
+                .shadow(color: Color(red: 28 / 255, green: 42 / 255, blue: 68 / 255).opacity(0.18),
+                        radius: 28, x: 0, y: 10)
+                .shadow(color: Color(red: 28 / 255, green: 42 / 255, blue: 68 / 255).opacity(0.08),
+                        radius: 7, x: 0, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color(nsColor: theme.selection.muted).opacity(0.24), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+
+    private var iconTile: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(Style.hover)
+            if let bird = UpdateDialogArt.bird {
+                Image(nsImage: bird)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 31, height: 31)
+            }
+        }
+        .frame(width: 38, height: 38)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Style.line, lineWidth: 1))
+        .accessibilityHidden(true)
+    }
+}
+
+private struct UpdateDialogButton: View {
+    enum Kind { case destructive, primary }
+    @ObservedObject private var theme = PerchTheme.shared
+    let title: String
+    let kind: Kind
+    var isDefault = false
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Group {
+            if isDefault {
+                button.keyboardShortcut(.defaultAction)
+            } else {
+                button
+            }
+        }
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+    }
+
+    private var button: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 13)
+                .frame(height: 29)
+                .background(RoundedRectangle(cornerRadius: 7).fill(background))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(border, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.12),
+                   value: hovered)
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: return .white
+        case .destructive: return Color(red: 161 / 255, green: 62 / 255, blue: 62 / 255)
+        }
+    }
+    private var background: Color {
+        switch kind {
+        case .primary:
+            let accent = theme.selection.accent
+            return Color(nsColor: hovered ? accent.blended(withFraction: 0.14, of: .black) ?? accent : accent)
+        case .destructive:
+            return hovered ? Color(red: 248 / 255, green: 237 / 255, blue: 237 / 255)
+                : Color(red: 244 / 255, green: 246 / 255, blue: 250 / 255)
+        }
+    }
+    private var border: Color {
+        switch kind {
+        case .primary: return .clear
+        case .destructive:
+            return hovered ? Color(red: 226 / 255, green: 195 / 255, blue: 195 / 255)
+                : Color(nsColor: theme.selection.line)
+        }
+    }
+}
+
+private struct UpdateConfirmationKeyMonitor: NSViewRepresentable {
+    let cancel: () -> Void
+
+    final class Coordinator {
+        var cancel: () -> Void
+        private var monitor: Any?
+        init(cancel: @escaping () -> Void) { self.cancel = cancel }
+        func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                if event.keyCode == 53 || event.keyCode == 36 || event.keyCode == 76 {
+                    self.cancel()
+                    return nil
+                }
+                return event
+            }
+        }
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+        deinit { remove() }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(cancel: cancel) }
+    func makeNSView(context: Context) -> NSView {
+        context.coordinator.install()
+        return NSView(frame: .zero)
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.cancel = cancel
+    }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.remove()
     }
 }
 
