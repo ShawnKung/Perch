@@ -429,6 +429,10 @@ enum DownloadSelfCheck {
         print("PASS: native WebKit tracking events reveal and hide HTML row actions without clicking or moving the system pointer")
         let missingDisabled = try await web.evaluateJavaScript("document.querySelectorAll('.file')[1].disabled") as? Bool
         guard missingDisabled == true else { throw PerchError("Missing file can still be opened from HTML") }
+        try await clickHTML("[data-filter='done']")
+        let completedOnly = try await web.evaluateJavaScript("document.querySelectorAll('#records .row:not([hidden])').length") as? Int
+        precondition(completedOnly == 1)
+        try await clickHTML("[data-filter='all']")
         if let root = window.contentView, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
             root.cacheDisplay(in: root.bounds, to: bitmap)
             let preview = FileManager.default.temporaryDirectory.appendingPathComponent("perch-downloads-preview.png")
@@ -436,11 +440,14 @@ enum DownloadSelfCheck {
                 preview)
             print("Download UI preview: \(preview.path)")
         }
+        try await trackedMove(hoverPoint)
         try await clickHTML(".row button[data-action='remove']")
         guard store.downloads.records.count == 1 && store.downloads.records[0].id == missing.id && record.available else {
             throw PerchError("Hovered delete button did not remove only its record")
         }
         try await clickHTML("#clear")
+        precondition(store.downloads.records.count == 1)
+        try await clickHTML("#confirm-clear")
         precondition(store.downloads.records.isEmpty && record.available)
         print("PASS: native toolbar/popover and HTML records page pointer/delete/clear event paths; missing file disabled and downloaded file preserved")
     }

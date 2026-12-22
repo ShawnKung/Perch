@@ -46,7 +46,8 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
                 icon = icons[url.path] ?? ""
             }
             return ["id": record.id.uuidString, "name": record.filename, "detail": record.detail,
-                    "available": record.available, "icon": icon, "downloading": record.state == .downloading,
+                    "available": record.available, "icon": icon, "completed": record.state == .completed,
+                    "downloading": record.state == .downloading,
                     "paused": record.state == .paused, "busy": downloads.transitioning.contains(record.id),
                     "fraction": record.fraction.map { $0 as Any } ?? NSNull()]
         }
@@ -58,7 +59,7 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
               let downloads else { return }
         if action == "ready" {
             start()
-        } else if action == "clear" { downloads.clear() }
+        } else if action == "clear" { downloads.clearFinished() }
         else if let raw = body["id"] as? String, let id = UUID(uuidString: raw),
                 let record = downloads.records.first(where: { $0.id == id }) {
             switch action {
@@ -371,6 +372,10 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
         for transfer in paused.values { try? FileManager.default.removeItem(at: transfer.temporary) }
         paused.removeAll()
         records.removeAll(); save()
+    }
+    func clearFinished() {
+        records.removeAll { $0.state != .downloading && $0.state != .paused }
+        save()
     }
     private func save() {
         guard !protectedStorage else { return }
