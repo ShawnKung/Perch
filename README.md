@@ -69,9 +69,17 @@ Perch 是一款原生 macOS 菜单栏浏览器，让常用网页和 AI 对话随
 
 ## 安装
 
-从 [Releases](https://github.com/ShawnKung/Perch/releases) 下载 Apple Silicon 应用，解压后将 `Perch.app` 移到「应用程序」文件夹。
+在终端运行下面一行即可安装或升级到最新正式版（Apple Silicon，macOS 13+）：
 
-发布包使用固定的自签名证书，未经 Apple 公证，首次打开可能需要在 macOS 设置中手动允许。
+```sh
+curl -fsSL https://raw.githubusercontent.com/ShawnKung/Perch/main/scripts/install-online.sh | bash
+```
+
+脚本会自动下载最新 Release、校验 SHA-256（新版本提供时）和代码签名，并原子替换 `/Applications/Perch.app`，完成后启动。网络不通或下载失败会给出提示；如需安装指定版本，可执行 `curl -fsSL ... | bash -s -- --version v0.4.0`。
+
+也可以从 [Releases](https://github.com/ShawnKung/Perch/releases) 手动下载 Apple Silicon 应用，解压后将 `Perch.app` 移到「应用程序」文件夹。
+
+发布包使用固定的自签名证书，未经 Apple 公证；从浏览器手动下载的包首次打开可能需要在 macOS 设置中手动允许，使用上面的终端安装脚本不会触发该提示。
 
 Perch 每次启动后会在后台检查 GitHub 最新正式版本。有新版时，侧栏底部显示更新入口：收起时只显示图标，展开时显示「发现新版本」，悬停可查看版本号。点击入口直接用系统默认浏览器打开检测到的版本页面；下载后退出 Perch，再手动替换应用。自动检查失败不会打断使用，更新提示不弹窗。
 
