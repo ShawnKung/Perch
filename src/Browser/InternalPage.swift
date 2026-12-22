@@ -89,6 +89,11 @@ enum InternalPage {
         web.callAsyncJavaScript("window.perchUpdate?.(state)", arguments: ["state": state],
                                 in: nil, in: .defaultClient, completionHandler: nil)
     }
+    static func nativeRect(_ client: CGRect, web: WKWebView) -> CGRect {
+        let scaled = client.applying(CGAffineTransform(scaleX: web.pageZoom, y: web.pageZoom))
+        return CGRect(x: scaled.minX, y: web.isFlipped ? scaled.minY : web.bounds.height - scaled.maxY,
+                      width: scaled.width, height: scaled.height)
+    }
     static func icon(_ image: NSImage) -> String {
         guard let data = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: data),

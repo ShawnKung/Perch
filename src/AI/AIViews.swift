@@ -565,7 +565,7 @@ struct AIChatSidebar: View {
                           reorderDirectories: { ai.reorderDirectories($0) },
                           sectionOrder: ai.historySectionOrder,
                           reorderSections: { ai.reorderHistorySections($0) },
-                          pageSize: store.settings.aiHistoryPageSize, interactive: visible)
+                          pageSize: store.settings.aiHistoryPageSize, zoom: store.pageZoom, interactive: visible)
             .overlay(alignment: .top) {
                 if records.isEmpty {
                     Text(archived ? "暂无已归档对话" : "暂无会话")

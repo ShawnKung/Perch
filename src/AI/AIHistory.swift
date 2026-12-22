@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import QuartzCore
 
@@ -118,6 +119,7 @@ final class AIHistoryProgress: NSProgressIndicator {
 }
 
 final class AIHistoryCell: NSTableCellView {
+    var zoom: CGFloat = 1
     var archive: (() -> Void)?
     var archiveButton: NSButton?
     var disclosure: AIHistoryChevron?
@@ -126,10 +128,11 @@ final class AIHistoryCell: NSTableCellView {
     var progress: AIHistoryProgress?
     var titleTrailing: NSLayoutConstraint?
     var headerCenter: NSLayoutConstraint?
+    fileprivate weak var headerTitle: AIHistoryHeaderTitle?
     private var hoverRevision = 0
     override func layout() {
         super.layout()
-        if let headerCenter, let title = textField as? AIHistoryHeaderTitle {
+        if let headerCenter, let title = headerTitle {
             let offset = title.opticalOffset
             if abs(headerCenter.constant - offset) > 0.01 { headerCenter.constant = offset }
         }
@@ -142,7 +145,7 @@ final class AIHistoryCell: NSTableCellView {
         let from = layer.presentation()?.value(forKeyPath: "transform.rotation.z") ?? layer.value(forKeyPath: "transform.rotation.z")
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+        layer.transform = CATransform3DScale(CATransform3DMakeRotation(angle, 0, 0, 1), zoom, zoom, 1)
         CATransaction.commit()
         layer.removeAnimation(forKey: "disclosure")
         if animated {
@@ -157,7 +160,7 @@ final class AIHistoryCell: NSTableCellView {
         hoverRevision += 1
         let revision = hoverRevision
         layoutSubtreeIfNeeded()
-        titleTrailing?.constant = progress != nil || showArchive ? -38 : -8
+        titleTrailing?.constant = (progress != nil || showArchive ? -38 : -8) * zoom
         if showArchive { archiveButton?.isHidden = false }
         archiveButton?.isEnabled = showArchive
         disclosure?.alphaValue = hovered ? 1 : 0.56
@@ -385,6 +388,13 @@ final class AIHistoryTable: NSTableView {
 
 private final class AIHistoryScrollView: TabScrollView {
     var interactive = true
+    private var zoomSubscription: AnyCancellable?
+    func bindZoom(_ zoom: PageZoom?, apply: @escaping (CGFloat) -> Void) {
+        // Rebuild native row metrics outside the SwiftUI layout pass.
+        zoomSubscription = zoom?.$levels.map { $0[PageZoom.chat] ?? 1 }.removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { apply(CGFloat($0)) }
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { interactive ? super.hitTest(point) : nil }
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
@@ -442,13 +452,14 @@ struct AIHistoryEntry {
     let origin: AIHistoryGroup
     var session: AISession?
     var more = false
+    var zoom: CGFloat = 1
     var isHeader: Bool { session == nil && !more }
     var identity: String { "\(origin.rawValue):\(session?.id.uuidString ?? (more ? "more" : "header"))" }
-    var topSpacing: CGFloat { isHeader ? (origin.depth == 0 ? 8 : 3) : 0 }
-    var contentHeight: CGFloat { PerchTheme.shared.chatFontSize(relativeTo: isHeader ? 28 : more ? 25 : 36) }
-    var height: CGFloat { contentHeight + topSpacing + 2 }
-    var iconLeading: CGFloat { 5 + 14 * CGFloat(origin.depth) }
-    var titleLeading: CGFloat { 19 + CGFloat(origin.depth) * 7 }
+    var topSpacing: CGFloat { isHeader ? (origin.depth == 0 ? 8 : 3) * zoom : 0 }
+    var contentHeight: CGFloat { PerchTheme.shared.chatFontSize(relativeTo: isHeader ? 28 : more ? 25 : 36) * zoom }
+    var height: CGFloat { contentHeight + topSpacing + 2 * zoom }
+    var iconLeading: CGFloat { (5 + 14 * CGFloat(origin.depth)) * zoom }
+    var titleLeading: CGFloat { iconLeading + 14 * zoom }
 }
 
 struct AIHistoryList: NSViewRepresentable {
@@ -473,6 +484,7 @@ struct AIHistoryList: NSViewRepresentable {
     var sectionOrder: [String] = []
     var reorderSections: ([AIHistoryGroup]) -> Void = { _ in }
     var pageSize: AIHistoryPageSize = .ten
+    var zoom: PageZoom? = nil
     var interactive = true
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -509,6 +521,10 @@ struct AIHistoryList: NSViewRepresentable {
         scroll.fadesBottom = true
         context.coordinator.table = table
         context.coordinator.refresh()
+        scroll.bindZoom(zoom) { [weak coordinator = context.coordinator] scale in
+            coordinator?.zoom = scale
+            coordinator?.refresh()
+        }
         return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -547,6 +563,8 @@ struct AIHistoryList: NSViewRepresentable {
         private var renderedContent: [String] = []
         private var renderedActive: UUID?
         private var renderedFontSize = BrowserSettings.defaultChatFontSize
+        var zoom: CGFloat = 1
+        private var renderedZoom: CGFloat = 1
         private enum Transition: Hashable { case disclosure(AIHistoryGroup), more(AIHistoryGroup) }
         private var animations: [Transition: TabWipeAnimation] = [:]
         var isAnimatingDisclosure: Bool { !animations.isEmpty }
@@ -640,10 +658,10 @@ struct AIHistoryList: NSViewRepresentable {
             if let logo { image = logo }
             else {
                 image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!
-                    .withSymbolConfiguration(.init(pointSize: 12 * scale, weight: .regular))!
+                    .withSymbolConfiguration(.init(pointSize: 12 * scale * renderedZoom, weight: .regular))!
             }
             let view = NSImageView(image: image)
-            view.imageScaling = logo != nil && scale != 1 ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
+            view.imageScaling = logo != nil && (scale != 1 || renderedZoom != 1) ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
             view.contentTintColor = logo == nil || muted ? NSColor(Style.muted) : nil
             view.alphaValue = muted ? 0.72 : 1
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -677,7 +695,7 @@ struct AIHistoryList: NSViewRepresentable {
             let signature = content + collapsed.map(\.rawValue).sorted() +
                 pageLimits.map { "limit:\($0.key.rawValue):\($0.value)" }.sorted()
             let fontSize = PerchTheme.shared.chatFontSize
-            let fontChanged = renderedFontSize != fontSize
+            let fontChanged = renderedFontSize != fontSize || renderedZoom != zoom
             guard settlingDisclosure || signature != renderedRows || renderedActive != parent.active || fontChanged else { return }
             let canKeepRows = settlingDisclosure && content == renderedContent && !fontChanged
             // Keep live rows until the height transition finishes; apply content updates afterwards.
@@ -687,6 +705,7 @@ struct AIHistoryList: NSViewRepresentable {
                 renderedConversations = parent.conversations
                 renderedContent = content
                 renderedFontSize = fontSize
+                renderedZoom = zoom
             }
             let topRow = table.rows(in: table.visibleRect).location
             let topIdentity = rows.indices.contains(topRow) ? rows[topRow].identity : nil
@@ -765,6 +784,7 @@ struct AIHistoryList: NSViewRepresentable {
                     }
                 } else { appendSessions(sessions, to: origin) }
             }
+            for index in rows.indices { rows[index].zoom = renderedZoom }
             groupRanges.removeAll()
             for (index, entry) in rows.enumerated() where entry.isHeader {
                 let end = rows[(index + 1)...].firstIndex { $0.isHeader && $0.origin.depth <= entry.origin.depth } ?? rows.count
@@ -909,6 +929,8 @@ struct AIHistoryList: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let entry = rows[row]
             let cell = AIHistoryCell()
+            let z = entry.zoom
+            cell.zoom = z
             let directory = entry.origin.depth == 1
             var titlePrefix: NSView?
             let textContainer: NSView
@@ -916,7 +938,7 @@ struct AIHistoryList: NSViewRepresentable {
                 let clip = TabTitleClipView()
                 clip.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(clip)
-                cell.titleTrailing = clip.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8)
+                cell.titleTrailing = clip.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8 * z)
                 NSLayoutConstraint.activate([
                     clip.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
                     cell.titleTrailing!,
@@ -929,7 +951,7 @@ struct AIHistoryList: NSViewRepresentable {
                 $0.title.isEmpty ? "附件对话" : $0.title
             } ?? (entry.more ? "加载更多" : title(for: entry.origin))
             let label = entry.isHeader ? AIHistoryHeaderTitle(labelWithString: titleText) : NSTextField(labelWithString: titleText)
-            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: entry.more ? 11 : 12),
+            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: entry.more ? 11 : 12) * z,
                 weight: entry.isHeader ? .medium : .regular)
             let sectionText = theme.ink.blended(withFraction: 0.42, of: theme.muted) ?? theme.ink
             label.textColor = entry.more ? NSColor(Style.accent) : entry.isHeader ? (directory ? theme.muted : sectionText) : theme.ink
@@ -937,12 +959,14 @@ struct AIHistoryList: NSViewRepresentable {
             label.lineBreakMode = .byTruncatingTail
             label.translatesAutoresizingMaskIntoConstraints = false
             textContainer.addSubview(label)
-            cell.textField = label
+            cell.headerTitle = label as? AIHistoryHeaderTitle
+            // AppKit replaces the registered text field's rendered font on native group rows.
+            if !entry.isHeader || directory { cell.textField = label }
             let source = entry.session.flatMap { sourceTitle($0, in: entry.origin) }
             if source != nil { label.maximumNumberOfLines = 1 }
             let sourceLabel = source.map { text -> NSTextField in
                 let view = NSTextField(labelWithString: text)
-                view.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 9.5))
+                view.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 9.5) * z)
                 view.textColor = .secondaryLabelColor
                 view.lineBreakMode = .byTruncatingTail
                 view.translatesAutoresizingMaskIntoConstraints = false
@@ -954,10 +978,10 @@ struct AIHistoryList: NSViewRepresentable {
                 disclosure.translatesAutoresizingMaskIntoConstraints = false
                 cell.disclosure = disclosure; cell.addSubview(disclosure)
                 NSLayoutConstraint.activate([
-                    disclosure.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                    disclosure.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4 * z),
                     disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    disclosure.widthAnchor.constraint(equalToConstant: 20),
-                    disclosure.heightAnchor.constraint(equalToConstant: 18)
+                    disclosure.widthAnchor.constraint(equalToConstant: 20 * z),
+                    disclosure.heightAnchor.constraint(equalToConstant: 18 * z)
                 ])
                 cell.rotateDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
             }
@@ -969,11 +993,12 @@ struct AIHistoryList: NSViewRepresentable {
                 NSLayoutConstraint.activate([
                     icon.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: sourceGroup == nil ? entry.iconLeading : entry.titleLeading),
                     icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    icon.widthAnchor.constraint(equalToConstant: 14), icon.heightAnchor.constraint(equalToConstant: 14)
+                    icon.widthAnchor.constraint(equalToConstant: 14 * z), icon.heightAnchor.constraint(equalToConstant: 14 * z)
                 ])
             }
             if directory && entry.isHeader {
                 let folder = NSImageView(image: DirectoryIcon.image(expanded: !collapsed.contains(entry.origin)))
+                if z != 1 { folder.imageScaling = .scaleProportionallyUpOrDown }
                 folder.contentTintColor = NSColor(Style.muted); folder.translatesAutoresizingMaskIntoConstraints = false
                 folder.setAccessibilityLabel(collapsed.contains(entry.origin) ? "已收起的目录" : "已展开的目录")
                 cell.folder = folder
@@ -982,30 +1007,31 @@ struct AIHistoryList: NSViewRepresentable {
                 NSLayoutConstraint.activate([
                     folder.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: entry.iconLeading),
                     folder.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    folder.widthAnchor.constraint(equalToConstant: 14), folder.heightAnchor.constraint(equalToConstant: 14)
+                    folder.widthAnchor.constraint(equalToConstant: 14 * z), folder.heightAnchor.constraint(equalToConstant: 14 * z)
                 ])
                 if parent.directoryPreferences.contains(where: { $0.group == entry.origin && $0.pinned }) {
                     let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "已置顶")!)
+                    if z != 1 { pin.imageScaling = .scaleProportionallyUpOrDown }
                     pin.contentTintColor = NSColor(Style.muted); pin.translatesAutoresizingMaskIntoConstraints = false
                     cell.pinnedBadge = pin; cell.addSubview(pin)
                     NSLayoutConstraint.activate([
-                        pin.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -34),
+                        pin.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -34 * z),
                         pin.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                        pin.widthAnchor.constraint(equalToConstant: 10), pin.heightAnchor.constraint(equalToConstant: 10)
+                        pin.widthAnchor.constraint(equalToConstant: 10 * z), pin.heightAnchor.constraint(equalToConstant: 10 * z)
                     ])
                 }
                 if case .directory(let id, let path) = entry.origin, let path,
                    let provider = parent.providers.first(where: { $0.id == id }),
                    path == provider.agent.map({ URL(fileURLWithPath: $0.directory, isDirectory: true).standardizedFileURL.path }) {
                     let badge = NSTextField(labelWithString: "默认")
-                    badge.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 9.5))
+                    badge.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: 9.5) * z)
                     badge.textColor = NSColor(Style.muted); badge.translatesAutoresizingMaskIntoConstraints = false
                     badge.setContentCompressionResistancePriority(.required, for: .horizontal)
                     cell.addSubview(badge)
                     NSLayoutConstraint.activate([
                         badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                        badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -48),
-                        label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6)
+                        badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -48 * z),
+                        label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6 * z)
                     ])
                 }
             }
@@ -1023,10 +1049,10 @@ struct AIHistoryList: NSViewRepresentable {
                 button.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(button)
                 NSLayoutConstraint.activate([
-                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -24),
+                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -24 * z),
                     button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    button.widthAnchor.constraint(equalToConstant: 20),
-                    button.heightAnchor.constraint(equalToConstant: 20)
+                    button.widthAnchor.constraint(equalToConstant: 20 * z),
+                    button.heightAnchor.constraint(equalToConstant: 20 * z)
                 ])
             }
             if let session = entry.session {
@@ -1044,10 +1070,10 @@ struct AIHistoryList: NSViewRepresentable {
                 }
                 cell.archiveButton = button; cell.addSubview(button)
                 NSLayoutConstraint.activate([
-                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
+                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10 * z),
                     button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    button.widthAnchor.constraint(equalToConstant: 22),
-                    button.heightAnchor.constraint(equalToConstant: 22)
+                    button.widthAnchor.constraint(equalToConstant: 22 * z),
+                    button.heightAnchor.constraint(equalToConstant: 22 * z)
                 ])
             }
             if entry.session?.requestID != nil {
@@ -1055,16 +1081,16 @@ struct AIHistoryList: NSViewRepresentable {
                 progress.translatesAutoresizingMaskIntoConstraints = false
                 cell.progress = progress; cell.addSubview(progress)
                 NSLayoutConstraint.activate([
-                    progress.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -21),
+                    progress.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -21 * z),
                     progress.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    progress.widthAnchor.constraint(equalToConstant: 16),
-                    progress.heightAnchor.constraint(equalToConstant: 16)
+                    progress.widthAnchor.constraint(equalToConstant: 16 * z),
+                    progress.heightAnchor.constraint(equalToConstant: 16 * z)
                 ])
             }
             NSLayoutConstraint.activate([
-                titlePrefix.map { label.leadingAnchor.constraint(equalTo: $0.trailingAnchor, constant: 7) } ??
+                titlePrefix.map { label.leadingAnchor.constraint(equalTo: $0.trailingAnchor, constant: 7 * z) } ??
                     label.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: entry.titleLeading),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: textContainer.trailingAnchor, constant: canCreate ? -46 : entry.isHeader ? -25 : -8)
+                label.trailingAnchor.constraint(lessThanOrEqualTo: textContainer.trailingAnchor, constant: (canCreate ? -46 : entry.isHeader ? -25 : -8) * z)
             ])
             if let sourceLabel {
                 let textGroup = NSLayoutGuide()

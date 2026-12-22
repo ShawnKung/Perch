@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
@@ -136,6 +137,73 @@ final class HomeHistoryPage: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
+final class PageZoom: ObservableObject {
+    static let home = "perch:home"
+    static let chat = "perch:chat"
+    static let range = 0.3...3.0
+    private static let storageKey = "pageZoomByHost"
+    private let defaults: UserDefaults
+    @Published private(set) var levels: [String: Double]
+    @Published private(set) var openKey: String?
+    private var dismissal: Task<Void, Never>?
+    private var hovered = false
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        levels = (defaults.dictionary(forKey: Self.storageKey) as? [String: Double] ?? [:])
+            .filter { Self.range.contains($0.value) && $0.value != 1 }
+    }
+    static func key(for address: String) -> String? {
+        if address.isEmpty { return home }
+        guard let url = URL(string: address) else { return nil }
+        if url == HomeHistoryPage.url || HomeHistoryPage.matches(url) { return home }
+        if ChatPage.matches(url) { return chat }
+        if DownloadsPage.matches(url) { return "perch:downloads" }
+        if HistoryPage.matches(url) { return "perch:history" }
+        if SettingsRoute(url) != nil { return "perch:settings" }
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        return "web:" + (host.hasSuffix(".") ? String(host.dropLast()) : host)
+    }
+    func level(_ key: String) -> Double { levels[key] ?? 1 }
+    func change(_ step: Int, key: String) {
+        let current = level(key)
+        let next = step == 0 ? 1 : step > 0 ? min(Self.range.upperBound, current * 1.1) : max(Self.range.lowerBound, current / 1.1)
+        if abs(next - current) > 0.000001 {
+            levels[key] = abs(next - 1) < 0.000001 ? nil : next
+            defaults.set(levels, forKey: Self.storageKey)
+        }
+        show(key)
+    }
+    func toggle(_ key: String) {
+        if openKey == key { close() } else { show(key) }
+    }
+    private func show(_ key: String) {
+        if openKey != key { hovered = false; openKey = key }
+        scheduleDismissal()
+    }
+    func close() {
+        dismissal?.cancel()
+        openKey = nil
+        hovered = false
+    }
+    func setHovered(_ value: Bool, key: String) {
+        guard openKey == key else { return }
+        hovered = value
+        scheduleDismissal()
+    }
+    private func scheduleDismissal() {
+        dismissal?.cancel()
+        guard !hovered else { return }
+        dismissal = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.close()
+        }
+    }
+}
+
+@MainActor
 final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, NSMenuItemValidation {
     let webView: PageWebView
     let passwordBridge: PasswordBridge
@@ -145,7 +213,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     let downloadsPage = DownloadsPageBridge()
     let historyPage = HistoryPageBridge()
     let settingsPage = SettingsPageBridge()
-    @Published var address = ""
+    @Published var address = "" { didSet { applyZoom(pageZoom.levels) } }
     @Published var title = ""
     @Published var loading = false
     @Published var progress = 0.0
@@ -155,33 +223,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published var httpAlternative: URL?
     @Published var finding = false
     @Published var findQuery = ""
-    @Published private(set) var zoomVisible = false
-    @Published private(set) var zoomPercent = 100
-    private var zoomDismissal: Task<Void, Never>?
-    private var zoomHovered = false
-
-    func changeZoom(_ change: Int) {
-        let current = webView.pageZoom
-        let value = change == 0 ? 1 : (change > 0 ? min(3, current * 1.1) : max(0.3, current / 1.1))
-        webView.pageZoom = value
-        zoomPercent = Int((value * 100).rounded())
-        zoomVisible = true
-        scheduleZoomDismissal()
-    }
-
-    func setZoomHovered(_ hovered: Bool) {
-        zoomHovered = hovered
-        scheduleZoomDismissal()
-    }
-
-    private func scheduleZoomDismissal() {
-        zoomDismissal?.cancel()
-        guard !zoomHovered else { return }
-        zoomDismissal = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.zoomVisible = false
-        }
+    private let pageZoom: PageZoom
+    private var zoomChanges: AnyCancellable?
+    private func applyZoom(_ levels: [String: Double]) {
+        let value = PageZoom.key(for: address).flatMap { levels[$0] } ?? 1
+        if webView.pageZoom != value { webView.pageZoom = value }
     }
     func find(backward: Bool = false) {
         guard !findQuery.isEmpty else { return }
@@ -225,8 +271,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     init(url: URL, userAgent: String? = nil, dataStore: WKWebsiteDataStore? = nil,
          trackHoverLinks: Bool = false, previewDefaults: UserDefaults = .standard, startsAtHome: Bool = false,
          downloads: DownloadController? = nil, nextAfterInitialLoad: URL? = nil,
-         viewport: NSSize = .zero, isAgentBackground: @escaping () -> Bool = { false }) {
+         viewport: NSSize = .zero, pageZoom: PageZoom? = nil, isAgentBackground: @escaping () -> Bool = { false }) {
         self.downloads = downloads
+        self.pageZoom = pageZoom ?? PageZoom(defaults: previewDefaults)
         self.isAgentBackground = isAgentBackground
         self.nextAfterInitialLoad = startsAtHome ? url : nextAfterInitialLoad
         self.previewDefaults = previewDefaults
@@ -296,9 +343,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 DispatchQueue.main.async { self?.syncNavigationState() }
             },
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
-                DispatchQueue.main.async { self?.address = self?.displayAddress(view.url) ?? ""; self?.syncNavigationState() }
+                DispatchQueue.main.async {
+                    if let url = view.url { self?.address = self?.displayAddress(url) ?? "" }
+                    self?.syncNavigationState()
+                }
             }
         ]
+        zoomChanges = self.pageZoom.$levels.sink { [weak self] levels in self?.applyZoom(levels) }
         if self.nextAfterInitialLoad != nil {
             let initial = startsAtHome ? HomeHistoryPage.url : url
             activeNavigation = webView.load(URLRequest(url: initial))
@@ -762,6 +813,7 @@ final class Store: ObservableObject {
     @Published var selected: UUID? { didSet {
         if oldValue != selected, let oldValue { browsers[oldValue]?.settingsPage.deactivate() }
         if oldValue != selected {
+            pageZoom.close()
             if bookmarkEditRequest != nil { bookmarkEditRequest = nil }
             bookmarkEditor.close()
         }
@@ -801,6 +853,15 @@ final class Store: ObservableObject {
     var hasWindowedTabList: (() -> Bool)?
     private var activationHistory: [UUID] = []
     let defaults: UserDefaults
+    let pageZoom: PageZoom
+    var selectedZoomKey: String? { zoomKey(for: selected) }
+    func zoomKey(for id: UUID?) -> String? {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return PageZoom.home }
+        if tab.isHome { return PageZoom.home }
+        if tab.isChat { return PageZoom.chat }
+        if let address = browsers[tab.id]?.address, !address.isEmpty { return PageZoom.key(for: address) }
+        return PageZoom.key(for: tab.address)
+    }
     func checkForUpdates(manual: Bool = false, current: String = UpdateCheck.currentVersion,
                          session: URLSession = .shared) {
         guard !checkingUpdate else { return }
@@ -853,6 +914,7 @@ final class Store: ObservableObject {
 
     init(defaults: UserDefaults = .standard, downloadDirectory: URL? = nil) {
         self.defaults = defaults
+        pageZoom = PageZoom(defaults: defaults)
         downloads = DownloadController(defaults: defaults, directory: downloadDirectory)
         ai = AIController(defaults: defaults)
         passwords = PasswordVault(memoryOnly: defaults !== UserDefaults.standard)
@@ -964,6 +1026,7 @@ final class Store: ObservableObject {
                                dataStore: websiteDataStore,
                                trackHoverLinks: true, previewDefaults: defaults, startsAtHome: startsAtHome, downloads: downloads,
                                nextAfterInitialLoad: nextAfterInitialLoad, viewport: agent ? viewport : .zero,
+                               pageZoom: pageZoom,
                                isAgentBackground: { [weak self] in
                                    self?.agentPageUses[id]?.agentControlsPage == true || (agent && self?.selected != id)
                                })
@@ -1714,7 +1777,7 @@ final class Store: ObservableObject {
         guard let url = URLInput.parse(site.address, search: false) else { return nil }
         let browser = Browser(url: url, userAgent: settings.userAgent,
                               dataStore: websiteDataStore,
-                              previewDefaults: defaults, downloads: downloads)
+                              previewDefaults: defaults, downloads: downloads, pageZoom: pageZoom)
         browser.onNewTab = { [weak self, weak browser] url, background in
             if background { self?.newTab(address: url.absoluteString, select: false) }
             else { browser?.load(url) }
@@ -2117,7 +2180,7 @@ final class PerchDropdownWindow: ObservableObject {
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
 
-    func show(_ rows: some View, maxHeight: CGFloat?) {
+    func show(_ rows: some View, maxHeight: CGFloat?, takeFocus: Bool = true) {
         guard let anchor, let parent = anchor.window, let screen = parent.screen else { return }
         if panel != nil { dismiss(immediate: true, restoreFocus: false) }
         let natural = NSHostingView(rootView: rows).fittingSize
@@ -2154,7 +2217,8 @@ final class PerchDropdownWindow: ObservableObject {
         panel.alphaValue = reduce ? 1 : 0
         self.panel = panel; presented = true
         parent.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        if takeFocus { panel.makeKeyAndOrderFront(nil) }
+        else { panel.orderFront(nil) }
         if !reduce {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
@@ -2431,13 +2495,6 @@ final class WebPageContainer: NSView {
     }
 }
 
-struct BookmarkButtonAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>?
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
 struct BrowserAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
     @ObservedObject var browser: Browser
@@ -2468,6 +2525,7 @@ struct BrowserAddressBar: View {
                 HStack(spacing: 0) {
                     AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address)
                         .resetToolbarHintOnHover()
+                    if fit.address { ZoomAddressButton(zoom: store.pageZoom, key: store.zoomKey(for: tabID)) }
                     if fit.password {
                         PasswordFillButton(store: store, browser: browser)
                             .disabled(store.agentPageUses[tabID]?.agentControlsPage == true)
@@ -2480,7 +2538,6 @@ struct BrowserAddressBar: View {
                         }
                         .disabled(URLInput.parse(browser.address, search: false) == nil)
                         .accessibilityValue(saved ? "已收藏" : "未收藏")
-                        .anchorPreference(key: BookmarkButtonAnchor.self, value: .bounds) { $0 }
                         .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
                         .padding(.trailing, 3)
                     }
@@ -2506,15 +2563,20 @@ struct HomeAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
     private let entry: AddressEntry
     private let visible: Bool
+    private let zoom: PageZoom
+    private let zoomKey: String
     init(store: Store, tabID: UUID, address: String = "", visible: Bool) {
         self.visible = visible
+        zoom = store.pageZoom
+        zoomKey = PageZoom.key(for: address) ?? PageZoom.home
         entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID,
                              visible: visible)
     }
     var body: some View {
-        entry
-            .id(entry.homeTab)
-            .resetToolbarHintOnHover()
+        HStack(spacing: 0) {
+            entry.id(entry.homeTab).resetToolbarHintOnHover()
+            if visible { ZoomAddressButton(zoom: zoom, key: zoomKey) }
+        }
             .background(Style.hover, in: Capsule())
             .toolbarAddressVisibility(visible)
     }
@@ -2572,57 +2634,69 @@ struct BrowserScreen: View {
     }
 }
 
-struct BrowserZoomOverlay: View {
-    @ObservedObject var browser: Browser
-    let bookmark: CGRect
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
+private struct ZoomAddressButton: View {
+    @ObservedObject var zoom: PageZoom
+    @StateObject private var popup = PerchDropdownWindow()
+    let key: String?
+    private var expanded: Bool { key != nil && zoom.openKey == key }
     var body: some View {
-        GeometryReader { _ in
-            if browser.zoomVisible {
-                BrowserZoomControls(browser: browser)
-                    .fixedSize()
-                    .position(x: bookmark.midX, y: bookmark.maxY + 8 + 22)
-                    .transition(.opacity)
-            }
+        // Keep the window anchor attached even at 100%, before the first shortcut reveals the icon.
+        ZStack {
+            if let key, zoom.level(key) != 1 || expanded {
+                let percent = Int((zoom.level(key) * 100).rounded())
+                GlyphButton(symbol: zoom.level(key) < 1 ? "minus.magnifyingglass" : "plus.magnifyingglass",
+                            label: "页面缩放", size: 26, symbolSize: 12) { zoom.toggle(key) }
+                    .modifier(ToolbarCircleFeedback(active: expanded))
+                    .accessibilityValue("\(percent)%")
+            } else { Color.clear.frame(width: 0, height: 26).allowsHitTesting(false) }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: browser.zoomVisible)
+        .background(PerchDropdownAnchor(dropdown: popup))
+        .onAppear { DispatchQueue.main.async { syncPopup() } }
+        .onChange(of: expanded) { _ in DispatchQueue.main.async { syncPopup() } }
+        .onChange(of: key) { _ in DispatchQueue.main.async { syncPopup() } }
+        .onChange(of: popup.presented) { if !$0 && expanded { zoom.close() } }
+    }
+    private func syncPopup() {
+        if let key, expanded, !popup.presented {
+            popup.show(BrowserZoomControls(zoom: zoom, key: key).fixedSize(), maxHeight: nil, takeFocus: false)
+        } else if !expanded {
+            popup.dismiss()
+        }
     }
 }
 
 struct BrowserZoomControls: View {
     @ObservedObject private var theme = PerchTheme.shared
-    @ObservedObject var browser: Browser
+    @ObservedObject var zoom: PageZoom
+    let key: String
 
     var body: some View {
+        let value = zoom.level(key)
         HStack(spacing: 4) {
-            GlyphButton(symbol: "minus", label: "缩小", size: 32) { browser.changeZoom(-1) }
-                .disabled(browser.webView.pageZoom <= 0.3)
-            Text("\(browser.zoomPercent)%")
+            GlyphButton(symbol: "minus", label: "缩小", size: 32) { zoom.change(-1, key: key) }
+                .disabled(value <= 0.3)
+            Text("\(Int((value * 100).rounded()))%")
                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .frame(width: 48)
                 .accessibilityLabel("网页缩放比例")
-            GlyphButton(symbol: "plus", label: "放大", size: 32) { browser.changeZoom(1) }
-                .disabled(browser.webView.pageZoom >= 3)
-            Button { browser.changeZoom(0) } label: {
+            GlyphButton(symbol: "plus", label: "放大", size: 32) { zoom.change(1, key: key) }
+                .disabled(value >= 3)
+            Button { zoom.change(0, key: key) } label: {
                 Text("重置")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(browser.webView.pageZoom == 1 ? Style.muted : Style.accent)
+                    .foregroundStyle(value == 1 ? Style.muted : Style.accent)
                     .frame(width: 54, height: 30)
                     .background(Style.sidebar, in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(browser.webView.pageZoom == 1)
+            .disabled(value == 1)
             .help("重置缩放比例")
         }
         .padding(6)
-        .background(Style.paper, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Style.line, lineWidth: 1).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-        .onHover { browser.setZoomHovered($0) }
-        .onDisappear { browser.setZoomHovered(false) }
+        .onHover { zoom.setHovered($0, key: key) }
+        .onDisappear { zoom.setHovered(false, key: key) }
     }
 }
 
@@ -3087,7 +3161,34 @@ enum ScreenPlacement {
 final class Panel: NSPanel {
     private weak var relocatedSheet: NSWindow?
     private var sheetDismissalFrame: NSRect?
+    private var consumedAddressClick = false
     private(set) var placement: (frame: NSRect, bounds: NSRect)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            consumedAddressClick = false
+            if attachedSheet == nil, event.clickCount == 1,
+               event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
+               let content = contentView,
+               let field = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow)
+                    as? AddressTextField.Field,
+               field.selectsAddressOnClick, field.currentEditor() == nil {
+                // AppKit can start field editing before NSTextField receives mouseDown.
+                // Handle the first click before it starts tracking a caret position.
+                cancelPendingFieldSelection()
+                field.selectText(nil)
+                if let editor = field.currentEditor() as? NSTextView {
+                    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+                    consumedAddressClick = true
+                    return
+                }
+            }
+        } else if consumedAddressClick {
+            if event.type == .leftMouseUp { consumedAddressClick = false; return }
+            if event.type == .leftMouseDragged { return }
+        }
+        super.sendEvent(event)
+    }
 
     func recordPlacement(in bounds: NSRect) {
         placement = (frame, bounds)
@@ -3477,6 +3578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ("查找下一个", #selector(findNext), "g", .command),
             ("查找上一个", #selector(findPrevious), "g", [.command, .shift]),
             ("放大", #selector(zoomIn), "=", .command),
+            ("放大", #selector(zoomIn), "+", .command),
             ("放大", #selector(zoomIn), "+", [.command, .shift]),
             ("缩小", #selector(zoomOut), "-", .command),
             ("实际大小", #selector(resetZoom), "0", .command),
@@ -3526,9 +3628,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func findPage() { activeBrowser?.finding = true }
     @objc func findNext() { activeBrowser?.find() }
     @objc func findPrevious() { activeBrowser?.find(backward: true) }
-    @objc func zoomIn() { activeBrowser?.changeZoom(1) }
-    @objc func zoomOut() { activeBrowser?.changeZoom(-1) }
-    @objc func resetZoom() { activeBrowser?.changeZoom(0) }
+    private func changePageZoom(_ step: Int) {
+        guard panel?.attachedSheet == nil, !store.adding, let key = store.selectedZoomKey else { return }
+        store.pageZoom.change(step, key: key)
+    }
+    @objc func zoomIn() { changePageZoom(1) }
+    @objc func zoomOut() { changePageZoom(-1) }
+    @objc func resetZoom() { changePageZoom(0) }
     @objc func nextTab() { switchTab(by: 1) }
     @objc func previousTab() { switchTab(by: -1) }
     private func switchTab(by offset: Int) {

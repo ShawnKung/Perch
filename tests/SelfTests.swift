@@ -1420,8 +1420,11 @@ final class LayoutSelfCheck {
         defaults = UserDefaults(suiteName: suite)!
         defaults.set(212.0, forKey: "sidebarWidth")
         defaults.set(CommandLine.arguments.contains("--compact"), forKey: "sidebarHidden")
+        let checkChatZoom = CommandLine.arguments.contains("--verify-chat-history-zoom")
+        if checkChatZoom { PageZoom(defaults: defaults).change(1, key: PageZoom.chat) }
         store = Store(defaults: defaults)
         store.newTab(title: "阅读"); store.newTab(title: "工作"); store.newTab()
+        if checkChatZoom { store.openChat() }
         panel.title = "Perch Layout Check"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -1435,7 +1438,9 @@ final class LayoutSelfCheck {
         NSApp.activate(ignoringOtherApps: true)
         panel.showAnimated()
         Task { @MainActor in
-            if preview {
+            if checkChatZoom {
+                await verifyChatHistoryZoom()
+            } else if preview {
                 await settle()
                 if CommandLine.arguments.contains("--verify-bookmark-editor") {
                     await verifyBookmarkEditor()
@@ -1649,6 +1654,63 @@ final class LayoutSelfCheck {
         return find(panel.contentView!)!
     }
     func settle() async { try? await Task.sleep(nanoseconds: 350_000_000) }
+    private func verifyChatHistoryZoom() async {
+        await settle()
+        func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+            if let match = view as? T { return [match] }
+            return view.subviews.flatMap { views(type, in: $0) }
+        }
+        let root = panel.contentView!
+        let tables = views(AIHistoryTable.self, in: root)
+        let web = views(AIChatWebView.self, in: root).first
+        func rowHeight(_ table: AIHistoryTable) -> CGFloat {
+            guard table.numberOfRows > 0 else { return 0 }
+            return table.convert(table.rect(ofRow: 0), to: nil).height
+        }
+        func groupTitleSizes(_ table: AIHistoryTable) -> [CGFloat] {
+            ["chat:header", "web:header"].map { identity in
+                guard let row = table.rowIdentities.firstIndex(of: identity),
+                      let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true),
+                      let title = views(NSTextField.self, in: cell).first,
+                      title.attributedStringValue.length > 0,
+                      let font = title.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                else { return 0 }
+                return font.pointSize
+            }
+        }
+        func checkGroupTitleSizes(at scale: CGFloat) {
+            let expected = PerchTheme.shared.chatFontSize(relativeTo: 12) * scale
+            for table in tables {
+                let sizes = groupTitleSizes(table)
+                precondition(sizes.allSatisfy { abs($0 - expected) < 0.1 },
+                             "Native group titles rendered at \(sizes), expected \(expected)")
+            }
+        }
+        let savedScale: CGFloat = 1.1
+        let restoredHeights = tables.map(rowHeight)
+        precondition(web?.pageZoom == savedScale && restoredHeights.count == 2 && restoredHeights.allSatisfy { $0 > 0 },
+                     "Opening the window with a saved zoom must restore the conversation and both history lists")
+        checkGroupTitleSizes(at: savedScale)
+        store.pageZoom.change(0, key: PageZoom.chat)
+        await settle()
+        let heights = tables.map(rowHeight)
+        for (saved, baseline) in zip(restoredHeights, heights) {
+            precondition(abs(saved - baseline * savedScale) < 1, "Saved zoom must also resize the native rows")
+        }
+        for (step, scale) in [(1, 1.1), (-1, 1), (-1, 1 / 1.1), (0, 1)] {
+            store.pageZoom.change(step, key: PageZoom.chat)
+            await settle()
+            precondition(abs((web?.pageZoom ?? 0) - scale) < 0.001, "Chat conversation zoom should be \(scale)")
+            checkGroupTitleSizes(at: CGFloat(scale))
+            for (table, height) in zip(tables, heights) {
+                guard let scroll = table.enclosingScrollView else { preconditionFailure("Missing history scroll view") }
+                precondition(abs(rowHeight(table) - height * scale) < 1 &&
+                             abs(table.tableColumns[0].width - scroll.contentView.bounds.width) < 1,
+                             "Chat history should match zoom \(scale) without horizontal overflow")
+            }
+        }
+        print("PASS: Chat opens at saved zoom; history, archive and conversation zoom and reset together")
+    }
     private func verifyNarrowTabs() async {
         let originalFrame = panel.frame
         let originalCompact = defaults.bool(forKey: "sidebarHidden")
@@ -3389,17 +3451,80 @@ final class LayoutSelfCheck {
         }
         precondition(command("r", code: 15), "Command-R must be handled while WebKit is active")
         precondition(command("r", code: 15, flags: [.command, .shift]))
+        let originalSelection = store.selected
+        let originalTabs = Set(store.tabs.map(\.id))
+        let firstURL = URL(string: "http://127.0.0.1:9/zoom-first")!
+        store.newTab(address: firstURL.absoluteString)
         let zoomBrowser = store.browser!
-        precondition(command("=", code: 24) && zoomBrowser.webView.pageZoom > 1)
-        precondition(zoomBrowser.zoomVisible && zoomBrowser.zoomPercent == 110)
-        precondition(command("-", code: 27) && zoomBrowser.zoomPercent == 100)
-        precondition(command("=", code: 24) && zoomBrowser.zoomPercent == 110)
-        precondition(command("0", code: 29) && zoomBrowser.webView.pageZoom == 1 && zoomBrowser.zoomPercent == 100)
-        zoomBrowser.changeZoom(-1)
-        precondition(zoomBrowser.zoomPercent == 91)
-        zoomBrowser.changeZoom(0)
-        precondition(zoomBrowser.zoomPercent == 100)
-        precondition(command("f", code: 3) && store.browser!.finding)
+        zoomBrowser.webView.loadHTMLString("<p>Zoom fixture</p>", baseURL: firstURL)
+        await settle()
+        let zoomTab = store.selected!
+        let zoomKey = PageZoom.key(for: firstURL.absoluteString)!
+        precondition(store.selectedZoomKey == zoomKey && URL(string: zoomBrowser.address)?.host == firstURL.host, "Zoom fixture URL")
+        precondition(command("=", code: 24) && zoomBrowser.webView.pageZoom == 1.1)
+        precondition(store.pageZoom.openKey == zoomKey && PageZoom(defaults: defaults).level(zoomKey) == 1.1)
+        store.newTab(address: "http://127.0.0.1:8/zoom-second")
+        let sameHost = store.browser!
+        precondition(sameHost.webView.pageZoom == 1.1)
+        precondition(command("-", code: 27) && sameHost.webView.pageZoom == 1 && zoomBrowser.webView.pageZoom == 1)
+        precondition(command("-", code: 27) && Int((zoomBrowser.webView.pageZoom * 100).rounded()) == 91)
+        precondition(command("0", code: 29) && zoomBrowser.webView.pageZoom == 1 && PageZoom(defaults: defaults).level(zoomKey) == 1)
+        store.close(store.selected!)
+        func descendant<T: NSView>(_ kind: T.Type, in view: NSView) -> T? {
+            (view as? T) ?? view.subviews.lazy.compactMap { descendant(kind, in: $0) }.first
+        }
+        let pages: [(String, () -> Void, () -> WKWebView?)] = [
+            (PageZoom.home, { self.store.newTab() }, { descendant(HomePageWebView.self, in: self.panel.contentView!) }),
+            (PageZoom.chat, { self.store.openChat() }, { descendant(AIChatWebView.self, in: self.panel.contentView!) }),
+            ("perch:downloads", { self.store.openDownloads() }, { self.store.browser?.webView }),
+            ("perch:history", { self.store.openHistory() }, { self.store.browser?.webView }),
+            ("perch:settings", { self.store.openSettings() }, { self.store.browser?.webView })
+        ]
+        for (key, open, webView) in pages {
+            open(); await settle()
+            precondition(store.selectedZoomKey == key && webView()?.pageZoom == 1, key)
+            precondition(command("=", code: 24))
+            await settle()
+            precondition(webView()?.pageZoom == 1.1 && store.pageZoom.openKey == key, key)
+            precondition(panel.childWindows?.contains(where: { $0 is PerchDropdownWindow.Panel && $0.isVisible }) == true, key)
+            precondition(command("0", code: 29))
+            await settle()
+            precondition(webView()?.pageZoom == 1, key)
+            store.pageZoom.close()
+        }
+        store.activate(zoomTab)
+        await settle()
+        panel.endAddressEditing()
+        await settle()
+        let mouseField = addressField()
+        precondition(mouseField.currentEditor() == nil && !mouseField.stringValue.isEmpty,
+                     "The initial click needs an unfocused, populated toolbar field")
+        func clickAddress(at point: NSPoint) async {
+            let now = ProcessInfo.processInfo.systemUptime
+            for (type, delay) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.04)] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: now + delay, windowNumber: panel.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!, atStart: false)
+            }
+            await settle()
+        }
+        let mousePoint = mouseField.convert(NSPoint(x: mouseField.bounds.midX, y: mouseField.bounds.midY), to: nil)
+        await clickAddress(at: mousePoint)
+        guard let mouseEditor = mouseField.currentEditor() as? NSTextView else {
+            fputs("FAIL: first address click did not start editing\n", stderr); exit(1)
+        }
+        precondition(mouseEditor.selectedRange() == NSRange(location: 0, length: mouseEditor.string.utf16.count) &&
+                     !mouseEditor.string.isEmpty,
+                     "First click selection was \(mouseEditor.selectedRange()) of \(mouseEditor.string.utf16.count)")
+        // Use the active field editor's visible area, not the field's pre-editing frame.
+        let editorRect = mouseEditor.bounds.intersection(mouseEditor.visibleRect)
+        await clickAddress(at: mouseEditor.convert(NSPoint(x: editorRect.maxX - 3, y: editorRect.midY), to: nil))
+        precondition(mouseField.currentEditor() === mouseEditor && mouseEditor.selectedRange().length == 0,
+                     "Second click selection was \(mouseEditor.selectedRange()); active=\(NSApp.isActive), key=\(panel.isKeyWindow)")
+        precondition(command("f", code: 3) && zoomBrowser.finding)
+        for id in store.tabs.map(\.id) where !originalTabs.contains(id) { store.close(id) }
+        if let originalSelection { store.activate(originalSelection) }
+        print("PASS: shared and persisted domain zoom, five internal pages, anchored popup and first address click")
         let previousID = store.selected
         precondition(command("\t", code: 48, flags: .control) && store.selected != previousID)
         precondition(command("\t", code: 48, flags: [.control, .shift]) && store.selected == previousID)

@@ -120,8 +120,8 @@ final class AIWebHoverTracker {
         guard next || inside else { return }
         inside = next
         web.callAsyncJavaScript("window.updateCitationHover?.(x,y); return window.updateChatHover?.(x,y) ?? false;",
-            arguments: ["x": next ? point.x as Any : NSNull(),
-                        "y": next ? (web.isFlipped ? point.y : web.bounds.height-point.y) as Any : NSNull()],
+            arguments: ["x": next ? (point.x / web.pageZoom) as Any : NSNull(),
+                        "y": next ? ((web.isFlipped ? point.y : web.bounds.height-point.y) / web.pageZoom) as Any : NSNull()],
             in: nil, in: world) { [weak self, weak web] result in
                 // WebKit can retain the previous text/link cursor over embedded controls.
                 guard let self, self.revision == revision, self.inside,
@@ -493,8 +493,7 @@ struct AIMarkdownView: View {
                             let x = citation["x"] as? Double, let y = citation["y"] as? Double,
                             let width = citation["width"] as? Double, let height = citation["height"] as? Double,
                             [x, y, width, height].allSatisfy({ $0.isFinite }), width > 0, height > 0 {
-                        let rect = NSRect(x: x, y: web.isFlipped ? y : web.bounds.height - y - height,
-                                          width: width, height: height)
+                        let rect = InternalPage.nativeRect(NSRect(x: x, y: y, width: width, height: height), web: web)
                         citationPreview.enter(source: source, rect: rect, web: web)
                     }
                 }

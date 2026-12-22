@@ -257,7 +257,9 @@ struct TabContentView: View {
             GeometryReader { geometry in
                 let fit = WindowToolbarFit(width: geometry.size.width)
                 HStack(spacing: 6) {
-                    if let browser {
+                    if tab?.isChat == true {
+                        HomeAddressBar(store: store, tabID: tabID, address: ChatPage.url.absoluteString, visible: fit.address)
+                    } else if let browser {
                         BrowserAddressBar(browser: browser, store: store, tabID: tabID, fit: fit).id(ObjectIdentifier(browser))
                     } else if let tab, !tab.isHome {
                         if fit.address {
@@ -293,15 +295,8 @@ struct TabContentView: View {
                         }
                     } else if tab?.isHome == false {
                         Style.paper
-                    } else { HomeScreen(page: page) }
+                    } else { HomeScreen(page: page, zoom: store.pageZoom) }
                 }.modifier(ContentChrome(joinedTrailing: store.aiVisible))
-            }
-        }
-        .overlayPreferenceValue(BookmarkButtonAnchor.self) { anchor in
-            GeometryReader { geometry in
-                if let anchor, let browser {
-                    BrowserZoomOverlay(browser: browser, bookmark: geometry[anchor])
-                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
