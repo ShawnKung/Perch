@@ -1,32 +1,28 @@
 import AppKit
 import SwiftUI
 import QuartzCore
-import CoreText
 
-final class AIHistoryChevron: NSView {
-    let shape = CAShapeLayer()
-    weak var title: NSTextField?
-    var titleGlyphMidY: CGFloat = 0
+private final class AIHistoryHeaderTitle: NSTextField {
     private var measuredTitle: NSAttributedString?
     private var measuredSize = NSSize.zero
     private var measuredScale: CGFloat = 0
     private var inkCenter: CGFloat?
-    private func titleInkCenter(_ title: NSTextField) -> CGFloat? {
+    var opticalOffset: CGFloat {
         let scale = window?.backingScaleFactor ?? 2
-        let size = title.bounds.size
-        guard size.width > 0, size.height > 0 else { return nil }
-        if measuredTitle?.isEqual(to: title.attributedStringValue) == true,
-           measuredSize == size, measuredScale == scale { return inkCenter }
-        measuredTitle = title.attributedStringValue.copy() as? NSAttributedString
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return 0 }
+        if measuredTitle?.isEqual(to: attributedStringValue) == true,
+           measuredSize == size, measuredScale == scale { return inkCenter ?? 0 }
+        measuredTitle = attributedStringValue.copy() as? NSAttributedString
         measuredSize = size; measuredScale = scale
         inkCenter = nil
         let width = Int(ceil(size.width * scale)), height = Int(ceil(size.height * scale))
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return 0 }
         bitmap.size = size
         // Measure AppKit's actual fallback-font rendering once per title/layout, not the line box.
-        title.cacheDisplay(in: title.bounds, to: bitmap)
+        cacheDisplay(in: bounds, to: bitmap)
         var weight = 0.0, moment = 0.0
         var pixel = [Int](repeating: 0, count: 4)
         for y in 0..<height {
@@ -39,10 +35,15 @@ final class AIHistoryChevron: NSView {
         }
         if weight > 0 {
             let center = CGFloat(moment / weight) / scale
-            inkCenter = title.isFlipped ? title.bounds.minY + center : title.bounds.maxY - center
+            // AppKit's positive centerY constraint constant moves text down.
+            inkCenter = size.height / 2 - center
         }
-        return inkCenter
+        return inkCenter ?? 0
     }
+}
+
+final class AIHistoryChevron: NSView {
+    let shape = CAShapeLayer()
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -58,34 +59,36 @@ final class AIHistoryChevron: NSView {
         layer?.addSublayer(shape)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsLayout = true; needsDisplay = true
-    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func layout() {
         super.layout()
         updateLayer()
     }
+    func setPointerHover(_ hovered: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = hovered ? NSColor(Style.mint).cgColor : nil
+        CATransaction.commit()
+    }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        var position = CGPoint(x: bounds.midX, y: bounds.midY)
-        if let title {
-            let baseline = title.isFlipped ? title.bounds.minY + title.firstBaselineOffsetFromTop :
-                title.bounds.maxY - title.firstBaselineOffsetFromTop
-            let glyphCenter = titleInkCenter(title) ?? baseline + (title.isFlipped ? -titleGlyphMidY : titleGlyphMidY)
-            position.y = convert(NSPoint(x: title.bounds.midX, y: glyphCenter), from: title).y
-            // AppKit can flip a backing layer independently of its view.
-            if let layer, layer.isGeometryFlipped != isFlipped {
-                position.y = bounds.minY + bounds.maxY - position.y
-            }
-        }
-        shape.position = position
+        shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        layer?.cornerRadius = 5
         CATransaction.commit()
     }
 }
 
 final class AIHistoryArchiveButton: NSButton {
+    var pointerHovered = false {
+        didSet { if oldValue != pointerHovered { needsDisplay = true } }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        if isEnabled && (pointerHovered || window?.firstResponder === self) {
+            NSColor(Style.mint).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+        }
+        super.draw(dirtyRect)
+    }
     override func hitTest(_ point: NSPoint) -> NSView? {
         isEnabled ? super.hitTest(point) : nil
     }
@@ -122,11 +125,14 @@ final class AIHistoryCell: NSTableCellView {
     var pinnedBadge: NSImageView?
     var progress: AIHistoryProgress?
     var titleTrailing: NSLayoutConstraint?
+    var headerCenter: NSLayoutConstraint?
     private var hoverRevision = 0
     override func layout() {
         super.layout()
-        disclosure?.needsLayout = true
-        disclosure?.needsDisplay = true
+        if let headerCenter, let title = textField as? AIHistoryHeaderTitle {
+            let offset = title.opticalOffset
+            if abs(headerCenter.constant - offset) > 0.01 { headerCenter.constant = offset }
+        }
     }
     func rotateDisclosure(expanded: Bool, animated: Bool) {
         folder?.image = DirectoryIcon.image(expanded: expanded)
@@ -154,21 +160,24 @@ final class AIHistoryCell: NSTableCellView {
         titleTrailing?.constant = progress != nil || showArchive ? -38 : -8
         if showArchive { archiveButton?.isHidden = false }
         archiveButton?.isEnabled = showArchive
-        let changes = {
-            self.archiveButton?.alphaValue = showArchive ? 1 : 0
-            self.pinnedBadge?.alphaValue = showArchive ? 0 : 1
-            self.layoutSubtreeIfNeeded()
-        }
+        disclosure?.alphaValue = hovered ? 1 : 0.56
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16; context.allowsImplicitAnimation = true
-                changes()
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = true
+                archiveButton?.animator().alphaValue = showArchive ? 1 : 0
+                pinnedBadge?.animator().alphaValue = showArchive ? 0 : 1
+                layoutSubtreeIfNeeded()
             } completionHandler: { [weak self] in
                 guard let self, self.hoverRevision == revision else { return }
                 self.archiveButton?.isHidden = !showArchive
             }
         } else {
-            changes(); archiveButton?.isHidden = !showArchive
+            archiveButton?.alphaValue = showArchive ? 1 : 0
+            pinnedBadge?.alphaValue = showArchive ? 0 : 1
+            archiveButton?.isHidden = !showArchive
+            layoutSubtreeIfNeeded()
         }
     }
     @objc func archiveConversation() { archive?() }
@@ -177,13 +186,14 @@ final class AIHistoryCell: NSTableCellView {
 final class AIHistoryRow: TabSelectionRow {
     private(set) var hovered = false
     var conversation = false
-    var contentHeight: CGFloat = 40 * PerchTheme.shared.chatScale
+    var contentHeight: CGFloat = 32 * PerchTheme.shared.chatScale
+    var topSpacing: CGFloat = 0
     private var tracking: NSTrackingArea?
     override func layout() {
         super.layout()
         layer?.masksToBounds = true
         for cell in subviews.compactMap({ $0 as? AIHistoryCell }) {
-            cell.frame = NSRect(x: 0, y: 1, width: bounds.width, height: contentHeight)
+            cell.frame = NSRect(x: 0, y: 1 + topSpacing, width: bounds.width, height: contentHeight)
         }
     }
     override func didAddSubview(_ subview: NSView) {
@@ -202,10 +212,16 @@ final class AIHistoryRow: TabSelectionRow {
             return
         }
         super.drawBackground(in: dirtyRect)
-        if conversation && hovered && !isSelected {
+        if hovered && !isSelected {
             theme.hover.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
+            let height = max(0, min(contentHeight, bounds.height - topSpacing - 1))
+            let highlight = NSRect(x: horizontalInset + extraLeadingInset, y: 1 + topSpacing,
+                                   width: max(0, bounds.width - 2 * horizontalInset - extraLeadingInset), height: height)
+            NSBezierPath(roundedRect: highlight, xRadius: 6, yRadius: 6).fill()
         }
+    }
+    override func drawSelection(in dirtyRect: NSRect) {
+        if conversation { super.drawSelection(in: dirtyRect) }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -214,9 +230,20 @@ final class AIHistoryRow: TabSelectionRow {
         addTrackingArea(area); tracking = area
         setHovered(window.map { $0.isKeyWindow && bounds.intersection(visibleRect).contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false)
     }
-    override func mouseEntered(with event: NSEvent) { setHovered(true) }
-    override func mouseMoved(with event: NSEvent) { setHovered(true) }
-    override func mouseExited(with event: NSEvent) { setHovered(false) }
+    private func updatePointer(_ point: NSPoint?) {
+        setHovered(point != nil)
+        for cell in subviews.compactMap({ $0 as? AIHistoryCell }) {
+            if let button = cell.archiveButton as? AIHistoryArchiveButton {
+                button.pointerHovered = point.map { button.bounds.contains(button.convert($0, from: nil)) } ?? false
+            }
+            if let disclosure = cell.disclosure {
+                disclosure.setPointerHover(point.map { disclosure.bounds.contains(disclosure.convert($0, from: nil)) } ?? false)
+            }
+        }
+    }
+    override func mouseEntered(with event: NSEvent) { updatePointer(event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { updatePointer(event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { updatePointer(nil) }
 }
 
 final class AIHistoryTable: NSTableView {
@@ -294,12 +321,12 @@ final class AIHistoryTable: NSTableView {
                 guard let cell = view(atColumn: 0, row: index, makeIfNecessary: true),
                       let snapshot = cell.dragSnapshot() else { return nil }
                 let rect = rect(ofRow: index)
-                return (NSRect(origin: NSPoint(x: 0, y: rect.minY - header.minY + 1),
+                return (NSRect(origin: NSPoint(x: 0, y: rect.minY - header.minY + cell.frame.minY),
                                size: snapshot.size), snapshot)
             }
         guard let last = parts.last else { return nil }
         var frame = header
-        frame.size.height = last.0.maxY + 1
+        frame.size.height = max(header.height, last.0.maxY + 1)
         let color = backgroundColor
         let card = NSImage(size: frame.size, flipped: true) { rect in
             color.setFill()
@@ -357,6 +384,8 @@ final class AIHistoryTable: NSTableView {
 }
 
 private final class AIHistoryScrollView: TabScrollView {
+    var interactive = true
+    override func hitTest(_ point: NSPoint) -> NSView? { interactive ? super.hitTest(point) : nil }
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
         if #available(macOS 26, *), String(describing: type(of: subview)) == "NSScrollPocket" {
@@ -415,7 +444,11 @@ struct AIHistoryEntry {
     var more = false
     var isHeader: Bool { session == nil && !more }
     var identity: String { "\(origin.rawValue):\(session?.id.uuidString ?? (more ? "more" : "header"))" }
-    var height: CGFloat { CGFloat((session == nil ? 32 : 40) * PerchTheme.shared.chatScale) + 2 }
+    var topSpacing: CGFloat { isHeader ? (origin.depth == 0 ? 8 : 3) : 0 }
+    var contentHeight: CGFloat { PerchTheme.shared.chatFontSize(relativeTo: isHeader ? 28 : more ? 25 : 36) }
+    var height: CGFloat { contentHeight + topSpacing + 2 }
+    var iconLeading: CGFloat { 5 + 14 * CGFloat(origin.depth) }
+    var titleLeading: CGFloat { 19 + CGFloat(origin.depth) * 7 }
 }
 
 struct AIHistoryList: NSViewRepresentable {
@@ -440,9 +473,11 @@ struct AIHistoryList: NSViewRepresentable {
     var sectionOrder: [String] = []
     var reorderSections: ([AIHistoryGroup]) -> Void = { _ in }
     var pageSize: AIHistoryPageSize = .ten
+    var interactive = true
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = AIHistoryScrollView()
+        scroll.interactive = interactive
         let table = AIHistoryTable()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("history"))
         table.addTableColumn(column)
@@ -477,6 +512,10 @@ struct AIHistoryList: NSViewRepresentable {
         return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if !interactive, let responder = scroll.window?.firstResponder as? NSView, responder.isDescendant(of: scroll) {
+            scroll.window?.makeFirstResponder(nil)
+        }
+        (scroll as? AIHistoryScrollView)?.interactive = interactive
         if let table = scroll.documentView as? NSTableView {
             table.backgroundColor = NSColor(Style.sidebar)
         }
@@ -505,6 +544,7 @@ struct AIHistoryList: NSViewRepresentable {
         var forkID: UUID?
         private var pinSelection = false
         private var renderedRows: [String] = []
+        private var renderedContent: [String] = []
         private var renderedActive: UUID?
         private var renderedFontSize = BrowserSettings.defaultChatFontSize
         private enum Transition: Hashable { case disclosure(AIHistoryGroup), more(AIHistoryGroup) }
@@ -564,32 +604,67 @@ struct AIHistoryList: NSViewRepresentable {
             let urls = (session.webPageURLs ?? []) + session.messages.compactMap(\.sourceURL)
             return urls.first.map { "@ " + ($0.host ?? $0.absoluteString) }
         }
-        func refresh(animatedOrigin: AIHistoryGroup? = nil) {
+        private func groupIcon(_ group: AIHistoryGroup, session: AISession? = nil, muted: Bool = false) -> NSImageView {
+            let symbol: String
+            var brand: String?
+            switch group {
+            case .pinned: symbol = "pin"
+            case .chat: symbol = "bubble.left"
+            case .web: symbol = "macwindow"
+            case .recent: symbol = "clock"
+            case .agent(let id):
+                symbol = "terminal"
+                let providerBrand = parent.providers.first { $0.id == id }?.agent?.iconPreset
+                brand = providerBrand?.isEmpty == false ? providerBrand : session?.agentBinding?.configuration.iconPreset
+            case .directory: symbol = "folder"
+            }
+            let logo = brand.flatMap { InternalPage.agentImage($0, monochrome: muted) }
+            let image: NSImage
+            if let logo { image = logo }
+            else {
+                image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!
+                    .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))!
+            }
+            let view = NSImageView(image: image)
+            view.imageScaling = .scaleProportionallyDown
+            view.contentTintColor = logo == nil || muted ? NSColor(Style.muted) : nil
+            view.alphaValue = muted ? 0.72 : 1
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.setAccessibilityElement(false)
+            return view
+        }
+        func refresh(animatedOrigin: AIHistoryGroup? = nil, settlingDisclosure: Bool = false, instantOrigin: AIHistoryGroup? = nil) {
             guard let table else { return }
             if draggingGroup == nil, directoryDropCommitted, previewIsSaved {
                 previewDirectoryOrder = []
                 directoryDropCommitted = false
             }
-            let signature = parent.conversations.map {
+            let content = parent.conversations.map {
                 "\($0.id)|\($0.title)|\(sourceTitle($0, in: .recent) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\(AIHistoryGroup.directory(for: $0, provider: nil) ?? "")|\($0.isPinned == true)|\($0.requestID != nil)"
             } +
-                collapsed.map(\.rawValue).sorted() + pageLimits.map { "limit:\($0.key.rawValue):\($0.value)" }.sorted() +
-                parent.providers.map { "\($0.id)|\($0.name)|\($0.agent?.directory ?? "")|\($0.agent?.enabled == true)" } +
+                parent.providers.map { "\($0.id)|\($0.name)|\($0.agent?.directory ?? "")|\($0.agent?.enabled == true)|\($0.agent?.iconPreset ?? "")" } +
                 parent.directoryPreferences.map { "\($0.group.rawValue)|\($0.pinned)|\($0.hidden)" } +
                 parent.sectionOrder.map { "section:\($0)" } +
-                previewDirectoryOrder.map { "preview:\($0.rawValue)" }
+                previewDirectoryOrder.map { "preview:\($0.rawValue)" } + [theme.rawValue]
+            let signature = content + collapsed.map(\.rawValue).sorted() +
+                pageLimits.map { "limit:\($0.key.rawValue):\($0.value)" }.sorted()
             let fontSize = PerchTheme.shared.chatFontSize
             let fontChanged = renderedFontSize != fontSize
-            guard signature != renderedRows || renderedActive != parent.active || fontChanged else { return }
+            guard settlingDisclosure || signature != renderedRows || renderedActive != parent.active || fontChanged else { return }
+            let canKeepRows = settlingDisclosure && content == renderedContent && !fontChanged
             // Keep live rows until the height transition finishes; apply content updates afterwards.
             if animatedOrigin == nil && !animations.isEmpty { return }
             // Reversals use the same row identities until pending inserts/deletes can be applied.
-            if animations.isEmpty { renderedConversations = parent.conversations }
+            if animations.isEmpty {
+                renderedConversations = parent.conversations
+                renderedContent = content
+                renderedFontSize = fontSize
+            }
             let topRow = table.rows(in: table.visibleRect).location
             let topIdentity = rows.indices.contains(topRow) ? rows[topRow].identity : nil
             let offset = topRow != NSNotFound && topRow < rows.count ? table.visibleRect.minY - table.rect(ofRow: topRow).minY : 0
             let activeChanged = renderedActive != parent.active
-            renderedRows = signature; renderedActive = parent.active; renderedFontSize = fontSize
+            renderedRows = signature; renderedActive = parent.active
             let selected = Set(table.selectedRowIndexes.compactMap { table.conversationIDs.indices.contains($0) ? table.conversationIDs[$0] : nil })
             let activeAlreadySelected = parent.active.map { selected.contains($0) } ?? false
             let oldRows = rows
@@ -672,11 +747,13 @@ struct AIHistoryList: NSViewRepresentable {
             table.conversationIDs = rows.map { $0.session?.id }
             table.rowIdentities = rows.map(\.identity)
             table.draggableHeaders = IndexSet(rows.indices.filter { rows[$0].isHeader })
-            if let origin = animatedOrigin {
-                if let header = oldRows.firstIndex(where: { $0.origin == origin && $0.isHeader }) {
+            if animatedOrigin != nil || canKeepRows {
+                if let origin = animatedOrigin ?? instantOrigin,
+                   let header = oldRows.firstIndex(where: { $0.origin == origin && $0.isHeader }) {
                     let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
-                    cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: true)
+                    cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: animatedOrigin != nil)
                 }
+                // Ordinary disclosure keeps the live headers and their hover state.
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     updateAnimatedRows(from: oldRows, changedHeights: changedHeights)
@@ -790,20 +867,21 @@ struct AIHistoryList: NSViewRepresentable {
             rowHeights[row]
         }
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let entry = rows[row]
             let view = AIHistoryRow()
             view.theme = theme
-            view.conversation = !rows[row].isHeader
-            view.contentHeight = rows[row].height - 2
-            view.verticalInset = 3
+            view.conversation = !entry.isHeader
+            view.contentHeight = entry.contentHeight
+            view.topSpacing = entry.topSpacing
+            view.horizontalInset = 1
+            view.extraLeadingInset = entry.isHeader ? max(0, entry.iconLeading - 8) : entry.titleLeading - 8
+            view.verticalInset = 1
             return view
         }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let entry = rows[row]
             let cell = AIHistoryCell()
             let directory = entry.origin.depth == 1
-            let indent: CGFloat = 12
-            let level = entry.origin.depth + (entry.isHeader ? 0 : 1)
-            let leading = 2 + CGFloat(level) * indent
             var titlePrefix: NSView?
             let textContainer: NSView
             if !entry.isHeader {
@@ -819,12 +897,14 @@ struct AIHistoryList: NSViewRepresentable {
                 ])
                 textContainer = clip
             } else { textContainer = cell }
-            let label = NSTextField(labelWithString: entry.session.map {
+            let titleText = entry.session.map {
                 $0.title.isEmpty ? "附件对话" : $0.title
-            } ?? (entry.more ? "加载更多" : title(for: entry.origin)))
-            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: entry.more ? 11 : directory && entry.isHeader ? 12 : 13),
-                weight: entry.isHeader && !directory ? .semibold : .regular)
-            label.textColor = NSColor(entry.more ? Style.muted : Style.ink)
+            } ?? (entry.more ? "加载更多" : title(for: entry.origin))
+            let label = entry.isHeader ? AIHistoryHeaderTitle(labelWithString: titleText) : NSTextField(labelWithString: titleText)
+            label.font = .systemFont(ofSize: PerchTheme.shared.chatFontSize(relativeTo: entry.more ? 11 : 12),
+                weight: entry.isHeader ? .medium : .regular)
+            let sectionText = theme.ink.blended(withFraction: 0.42, of: theme.muted) ?? theme.ink
+            label.textColor = entry.more ? NSColor(Style.accent) : entry.isHeader ? (directory ? theme.muted : sectionText) : theme.ink
             label.maximumNumberOfLines = entry.isHeader || entry.more ? 1 : 2
             label.lineBreakMode = .byTruncatingTail
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -841,21 +921,28 @@ struct AIHistoryList: NSViewRepresentable {
                 textContainer.addSubview(view)
                 return view
             }
-            if entry.isHeader && !directory {
-                let titleLine = CTLineCreateWithAttributedString(label.attributedStringValue)
-                let titleBounds = CTLineGetBoundsWithOptions(titleLine, .useGlyphPathBounds)
+            if entry.isHeader {
                 let disclosure = AIHistoryChevron()
-                disclosure.title = label; disclosure.titleGlyphMidY = titleBounds.midY
                 disclosure.translatesAutoresizingMaskIntoConstraints = false
                 cell.disclosure = disclosure; cell.addSubview(disclosure)
-                titlePrefix = disclosure
                 NSLayoutConstraint.activate([
-                    disclosure.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
-                    disclosure.centerYAnchor.constraint(equalTo: label.firstBaselineAnchor, constant: -titleBounds.midY),
-                    disclosure.widthAnchor.constraint(equalToConstant: 12),
-                    disclosure.heightAnchor.constraint(equalToConstant: 12)
+                    disclosure.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                    disclosure.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    disclosure.widthAnchor.constraint(equalToConstant: 20),
+                    disclosure.heightAnchor.constraint(equalToConstant: 18)
                 ])
                 cell.rotateDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
+            }
+            if entry.isHeader && !directory || entry.origin == .recent && entry.session != nil {
+                let sourceGroup = entry.session.map { AIHistoryGroup.group(for: $0, archived: true, providers: parent.providers) }
+                let icon = groupIcon(sourceGroup ?? entry.origin, session: entry.session, muted: sourceGroup != nil)
+                textContainer.addSubview(icon)
+                titlePrefix = icon
+                NSLayoutConstraint.activate([
+                    icon.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: sourceGroup == nil ? entry.iconLeading : entry.titleLeading),
+                    icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    icon.widthAnchor.constraint(equalToConstant: 14), icon.heightAnchor.constraint(equalToConstant: 14)
+                ])
             }
             if directory && entry.isHeader {
                 let folder = NSImageView(image: DirectoryIcon.image(expanded: !collapsed.contains(entry.origin)))
@@ -865,7 +952,7 @@ struct AIHistoryList: NSViewRepresentable {
                 cell.addSubview(folder)
                 titlePrefix = folder
                 NSLayoutConstraint.activate([
-                    folder.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: leading),
+                    folder.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: entry.iconLeading),
                     folder.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                     folder.widthAnchor.constraint(equalToConstant: 14), folder.heightAnchor.constraint(equalToConstant: 14)
                 ])
@@ -874,7 +961,7 @@ struct AIHistoryList: NSViewRepresentable {
                     pin.contentTintColor = NSColor(Style.muted); pin.translatesAutoresizingMaskIntoConstraints = false
                     cell.pinnedBadge = pin; cell.addSubview(pin)
                     NSLayoutConstraint.activate([
-                        pin.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -21),
+                        pin.centerXAnchor.constraint(equalTo: cell.trailingAnchor, constant: -34),
                         pin.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                         pin.widthAnchor.constraint(equalToConstant: 10), pin.heightAnchor.constraint(equalToConstant: 10)
                     ])
@@ -889,7 +976,7 @@ struct AIHistoryList: NSViewRepresentable {
                     cell.addSubview(badge)
                     NSLayoutConstraint.activate([
                         badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                        badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -38),
+                        badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -48),
                         label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6)
                     ])
                 }
@@ -908,20 +995,25 @@ struct AIHistoryList: NSViewRepresentable {
                 button.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(button)
                 NSLayoutConstraint.activate([
-                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
+                    button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -24),
                     button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    button.widthAnchor.constraint(equalToConstant: 22),
-                    button.heightAnchor.constraint(equalToConstant: 22)
+                    button.widthAnchor.constraint(equalToConstant: 20),
+                    button.heightAnchor.constraint(equalToConstant: 20)
                 ])
             }
-            if let session = entry.session, !parent.archived {
-                let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: "archivebox", accessibilityDescription: "归档对话")!,
+            if let session = entry.session {
+                let actionTitle = parent.archived ? "恢复对话" : "归档对话"
+                let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: parent.archived ? "arrow.uturn.backward" : "archivebox", accessibilityDescription: actionTitle)!,
                                       target: cell, action: #selector(AIHistoryCell.archiveConversation))
                 button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
                 button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
-                button.toolTip = "归档对话"; button.setAccessibilityLabel("归档对话")
+                button.toolTip = actionTitle; button.setAccessibilityLabel(actionTitle)
                 button.translatesAutoresizingMaskIntoConstraints = false
-                cell.archive = { [weak self] in self?.parent.delete([session.id]) }
+                cell.archive = { [weak self] in
+                    guard let self else { return }
+                    if self.parent.archived { self.parent.restore([session.id]) }
+                    else { self.parent.delete([session.id]) }
+                }
                 cell.archiveButton = button; cell.addSubview(button)
                 NSLayoutConstraint.activate([
                     button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
@@ -942,15 +1034,15 @@ struct AIHistoryList: NSViewRepresentable {
                 ])
             }
             NSLayoutConstraint.activate([
-                titlePrefix.map { label.leadingAnchor.constraint(equalTo: $0.trailingAnchor, constant: directory ? 4 : 2) } ??
-                    label.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: leading),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: textContainer.trailingAnchor, constant: canCreate ? -38 : -8)
+                titlePrefix.map { label.leadingAnchor.constraint(equalTo: $0.trailingAnchor, constant: 7) } ??
+                    label.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor, constant: entry.titleLeading),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: textContainer.trailingAnchor, constant: canCreate ? -46 : entry.isHeader ? -25 : -8)
             ])
             if let sourceLabel {
                 let textGroup = NSLayoutGuide()
                 cell.addLayoutGuide(textGroup)
                 NSLayoutConstraint.activate([
-                    textGroup.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    textGroup.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 1),
                     textGroup.topAnchor.constraint(equalTo: label.topAnchor),
                     textGroup.bottomAnchor.constraint(equalTo: sourceLabel.bottomAnchor),
                     textGroup.leadingAnchor.constraint(equalTo: label.leadingAnchor),
@@ -959,8 +1051,12 @@ struct AIHistoryList: NSViewRepresentable {
                     sourceLabel.trailingAnchor.constraint(equalTo: label.trailingAnchor),
                     sourceLabel.topAnchor.constraint(equalTo: label.bottomAnchor)
                 ])
+            } else if entry.isHeader {
+                let center = label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                cell.headerCenter = center
+                center.isActive = true
             } else {
-                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
+                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 1).isActive = true
             }
             if entry.more {
                 let button = NSButton(title: "", target: cell, action: #selector(AIHistoryCell.archiveConversation))
@@ -1027,8 +1123,12 @@ struct AIHistoryList: NSViewRepresentable {
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     animations.values.forEach { $0.stop() }
                     animations.removeAll(); progress.removeAll(); wipeSpans.removeAll(); pageWipes.removeAll()
-                    renderedRows = []
-                    refresh()
+                    if case .disclosure = transition {
+                        refresh(settlingDisclosure: true, instantOrigin: origin)
+                    } else {
+                        renderedRows = []
+                        refresh()
+                    }
                     table?.layoutSubtreeIfNeeded()
                     revealExpandedContent()
                     disclosureReveal = nil
@@ -1054,8 +1154,13 @@ struct AIHistoryList: NSViewRepresentable {
                                 self.progress.removeAll()
                                 self.wipeSpans.removeAll()
                                 self.pageWipes.removeAll()
-                                self.renderedRows = []
-                                self.refresh()
+                                if case .disclosure = transition {
+                                    self.refresh(settlingDisclosure: true)
+                                } else {
+                                    // Pagination keeps AppKit's full refresh to reconcile the scrollable extent.
+                                    self.renderedRows = []
+                                    self.refresh()
+                                }
                             }
                         }
                     }

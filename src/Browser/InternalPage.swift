@@ -29,10 +29,35 @@ enum InternalPage {
         return contents
     }()
     static var buttonStyle: String { assets["buttons.css"] ?? "" }
+    private static var agentIconStyle: String { assets["agent-icons.css"] ?? "" }
+    static func agentImage(_ brand: String, monochrome: Bool) -> NSImage? {
+        guard let images = agentImages[brand] else { return nil }
+        return monochrome ? images.mark : images.icon
+    }
+    private static let agentImages: [String: (icon: NSImage, mark: NSImage)] = {
+        let prefix = ".perch-agent-icon[data-brand="
+        let marker = "data:image/svg+xml,"
+        var images: [String: (icon: NSImage, mark: NSImage)] = [:]
+        for line in agentIconStyle.split(separator: "\n") where line.hasPrefix(prefix) {
+            guard let end = line.firstIndex(of: "]"),
+                  let encoded = line.range(of: marker),
+                  let svg = line[encoded.upperBound...].prefix(while: { $0 != "\"" }).removingPercentEncoding,
+                  let image = NSImage(data: Data(svg.utf8)) else { continue }
+            let brand = String(line.dropFirst(prefix.count).prefix(upTo: end))
+            var mark = image.copy() as! NSImage
+            if brand == ACPDiscovery.Preset.traex.rawValue, let tile = svg.range(of: "<rect[^>]+/>", options: .regularExpression) {
+                // Tint the robot silhouette without turning its opaque white tile into a square.
+                mark = NSImage(data: Data(svg.replacingCharacters(in: tile, with: "").utf8)) ?? mark
+            }
+            mark.isTemplate = true
+            images[brand] = (image, mark)
+        }
+        return images
+    }()
     static func document(_ name: String, style: String = "") -> Data {
         let html = assets["\(name).html"] ?? ""
         guard !html.isEmpty else { return Data("<p>页面组件缺失，请重新安装 Perch。</p>".utf8) }
-        let agentIcons = name == "chat" || name == "settings" ? assets["agent-icons.css"] ?? "" : ""
+        let agentIcons = name == "chat" || name == "settings" ? agentIconStyle : ""
         return Data(html.replacingOccurrences(of: "/* internal.css */", with: (assets["internal.css"] ?? "") + buttonStyle + agentIcons + style).utf8)
     }
     static func install(_ name: String, handler: WKScriptMessageHandler, in configuration: WKWebViewConfiguration,
