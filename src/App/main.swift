@@ -2180,11 +2180,16 @@ final class PerchDropdownWindow: ObservableObject {
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
 
-    func show(_ rows: some View, maxHeight: CGFloat?, takeFocus: Bool = true) {
-        guard let anchor, let parent = anchor.window, let screen = parent.screen else { return }
+    func show(_ rows: some View, maxHeight: CGFloat?, takeFocus: Bool = true, beside anchorRect: NSRect? = nil) {
+        guard let anchor, let parent = anchor.window else { return }
+        let rect = parent.convertToScreen(anchor.convert(anchorRect ?? anchor.bounds, to: nil))
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) })
+                ?? parent.screen else { return }
         if panel != nil { dismiss(immediate: true, restoreFocus: false) }
         let natural = NSHostingView(rootView: rows).fittingSize
-        let size = NSSize(width: natural.width, height: min(natural.height, maxHeight ?? natural.height))
+        let bounds = screen.visibleFrame
+        let size = NSSize(width: min(natural.width, bounds.width),
+                          height: min(natural.height, maxHeight ?? natural.height, bounds.height))
         let shadowInset: CGFloat = 12
         let shape = RoundedRectangle(cornerRadius: 9)
         let layout = Group {
@@ -2202,11 +2207,16 @@ final class PerchDropdownWindow: ObservableObject {
         .padding(shadowInset)
         let content = NSHostingView(rootView: layout)
         content.sizingOptions = []
-        let rect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-        let bounds = screen.visibleFrame
-        let below = rect.minY - size.height - 5
-        let frame = NSRect(x: rect.maxX - size.width, y: below >= bounds.minY ? below : rect.maxY + 5,
-                           width: size.width, height: size.height)
+        let origin: NSPoint
+        if anchorRect != nil {
+            let right = rect.maxX + 5, left = rect.minX - size.width - 5
+            origin = NSPoint(x: right + size.width <= bounds.maxX || left < bounds.minX ? right : left,
+                             y: rect.maxY - size.height)
+        } else {
+            let below = rect.minY - size.height - 5
+            origin = NSPoint(x: rect.maxX - size.width, y: below >= bounds.minY ? below : rect.maxY + 5)
+        }
+        let frame = NSRect(origin: origin, size: size)
         let bodyFrame = ScreenPlacement.fit(frame, from: bounds, to: bounds)
         let panel = Panel(contentRect: bodyFrame.insetBy(dx: -shadowInset, dy: -shadowInset),
                           styleMask: [.borderless], backing: .buffered, defer: false)
@@ -2235,7 +2245,7 @@ final class PerchDropdownWindow: ObservableObject {
                 let inParent = event.window === panel?.parent
                 self?.dismiss(restoreFocus: inParent)
                 // A second click on the trigger closes this menu; don't pass it back and reopen.
-                if inParent, event.type == .leftMouseDown, let anchor = self?.anchor,
+                if anchorRect == nil, inParent, event.type == .leftMouseDown, let anchor = self?.anchor,
                    anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) { return nil }
             }
             return event

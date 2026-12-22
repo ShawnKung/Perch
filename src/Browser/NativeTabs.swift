@@ -1228,6 +1228,9 @@ struct NativeTabList: NSViewRepresentable {
         context.coordinator.update(table, compact: compact, theme: theme.selection)
         container.needsLayout = true
     }
+    static func dismantleNSView(_ container: TabListContainer, coordinator: Coordinator) {
+        coordinator.editor.dismiss(immediate: true, restoreFocus: false)
+    }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var store: Store
@@ -1255,7 +1258,7 @@ struct NativeTabList: NSViewRepresentable {
         private var lastIcons: [UUID: NSImage] = [:]
         private var lastSelection: UUID?
         private var lastExpansion: CGFloat = -1
-        private(set) var editor: NSPopover?
+        let editor = PerchDropdownWindow()
         init(store: Store) { self.store = store }
         func update(_ table: TabTable, compact: Bool, theme: ThemeColor) {
             updating = true
@@ -1809,13 +1812,11 @@ struct NativeTabList: NSViewRepresentable {
         }
         func editGroup(_ id: UUID) {
             guard let table, let row = rows.firstIndex(of: .group(id)) else { return }
-            editor?.close()
-            let popover = NSPopover()
-            popover.behavior = .transient
-            popover.contentViewController = NSHostingController(rootView: TabGroupEditor(store: store, id: id,
-                dismiss: { [weak popover] in popover?.close() }))
-            editor = popover
-            popover.show(relativeTo: table.rect(ofRow: row), of: table, preferredEdge: .maxX)
+            let anchor = table.rect(ofRow: row).intersection(table.visibleRect)
+            guard !anchor.isEmpty else { return }
+            editor.anchor = table
+            editor.show(TabGroupEditor(store: store, id: id, dismiss: { [weak editor] in editor?.dismiss() })
+                .fixedSize(horizontal: false, vertical: true), maxHeight: nil, beside: anchor)
         }
         func menu(_ row: Int) -> NSMenu? {
             guard rows.indices.contains(row) else { return nil }

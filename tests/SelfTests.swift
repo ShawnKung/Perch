@@ -1440,6 +1440,8 @@ final class LayoutSelfCheck {
         Task { @MainActor in
             if checkChatZoom {
                 await verifyChatHistoryZoom()
+            } else if CommandLine.arguments.contains("--verify-agent-group-editor") {
+                await verifyAgentGroupEditor()
             } else if preview {
                 await settle()
                 if CommandLine.arguments.contains("--verify-bookmark-editor") {
@@ -1984,6 +1986,37 @@ final class LayoutSelfCheck {
         }
         SelfTests.click(point, in: panel)
     }
+    private func verifyAgentGroupEditor() async {
+        _ = store.openAgentPage(URL(string: "https://fixture.invalid")!, turn: UUID())
+        let screen = panel.screen!.visibleFrame
+        panel.setFrameOrigin(NSPoint(x: screen.minX + 24, y: screen.maxY - panel.frame.height))
+        panel.focusWindow()
+        await settle()
+        let table = table()
+        let row = table.ids.firstIndex(of: TabGroup.agentID)!
+        let rect = table.rect(ofRow: row)
+        let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        NSApp.sendEvent(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!)
+        await settle()
+        let coordinator = table.delegate as! NativeTabList.Coordinator
+        guard coordinator.editor.presented,
+              let popup = panel.childWindows?.last(where: { $0 is PerchDropdownWindow.Panel }),
+              let title = popup.firstResponder as? NSTextView else {
+            fputs("FAIL: Agent group popup did not open and focus its name\n", stderr); exit(1)
+        }
+        let body = popup.frame.insetBy(dx: 12, dy: 12)
+        let anchor = panel.convertToScreen(table.convert(rect, to: nil))
+        let titleFrame = popup.convertToScreen(title.convert(title.bounds.intersection(title.visibleRect), to: nil))
+        precondition(screen.contains(body) && abs(body.maxY - anchor.maxY) < 1 &&
+                     body.contains(titleFrame) && !titleFrame.isEmpty,
+                     "Agent group popup and its name field must stay below the top screen edge")
+        precondition(title.string == "Agent 打开的页面")
+        coordinator.editor.dismiss(immediate: true)
+        precondition(!coordinator.editor.presented && panel.childWindows?.contains(popup) != true)
+        print("PASS: right-click on the Agent group shows a complete editor beside the top row")
+    }
     func verifyTabGroups() async {
         // Keep assertion locations available in the stripped release executable used by UI checks.
         func precondition(_ condition: @autoclosure () -> Bool, _ message: String = "", line: UInt = #line) {
@@ -2041,27 +2074,28 @@ final class LayoutSelfCheck {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
             context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!)
         await settle()
-        precondition(coordinator.editor?.isShown == true, "Right-click must open the native group editor")
+        precondition(coordinator.editor.presented, "Right-click must open the native group editor")
+        func editorWindow() -> NSWindow? { panel.childWindows?.last(where: { $0 is PerchDropdownWindow.Panel }) }
         do {
             try await AISelfCheck.wait {
-                coordinator.editor?.contentViewController?.view.window?.firstResponder is NSTextView
+                editorWindow()?.firstResponder is NSTextView
             }
         } catch {
             fputs("FAIL: group editor did not acquire its native name field: \(error)\n", stderr)
             exit(1)
         }
-        if let view = coordinator.editor?.contentViewController?.view,
+        if let view = editorWindow()?.contentView,
            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try? bitmap.representation(using: .png, properties: [:])?.write(
                 to: FileManager.default.temporaryDirectory.appendingPathComponent("perch-group-editor.png"))
         }
-        if let editor = coordinator.editor?.contentViewController?.view.window?.firstResponder as? NSTextView {
+        if let editor = editorWindow()?.firstResponder as? NSTextView {
             editor.insertText("发布", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
             await settle()
             precondition(store.tabGroups[0].name == "发布", "Native text editing must save the group name")
         } else { preconditionFailure("Group editor must focus its name field") }
-        coordinator.editor?.close()
+        coordinator.editor.dismiss()
         await settle()
         store.toggleTabGroup(group)
         store.activate(ids[1])
