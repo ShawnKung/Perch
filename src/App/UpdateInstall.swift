@@ -182,10 +182,52 @@ enum UpdateInstaller {
             let old = target.appendingPathComponent("Contents/MacOS/\(helper)")
             guard fm.fileExists(atPath: old.path) else { continue }
             let new = newApp.appendingPathComponent("Contents/MacOS/\(helper)")
-            guard fm.fileExists(atPath: new.path), fm.contentsEqual(atPath: old.path, andPath: new.path) else {
+            guard fm.fileExists(atPath: new.path) else {
+                throw PerchError("新版本缺少 \(helper)，为保护钥匙串数据已中止自动更新；请手动下载安装。")
+            }
+            let oldIdentity = try signingIdentity(old)
+            let newIdentity = try signingIdentity(new)
+            guard oldIdentity == newIdentity else {
                 throw PerchError("新版本的 \(helper) 与已安装版本不同，为保护钥匙串数据已中止自动更新；请手动下载安装。")
             }
         }
+    }
+
+    // Compare the code identity rather than raw bytes: codesign embeds the
+    // signing time in each signature, so identical helpers rebuilt at different
+    // times have different bytes but the same CDHash and certificate requirement.
+    private static func signingIdentity(_ executable: URL) throws -> String {
+        let details = try signingOutput(["-dvvv", executable.path])
+        let cdhash = details.split(whereSeparator: \.isNewline)
+            .first { $0.hasPrefix("CDHash=") }
+            .map { String($0.dropFirst("CDHash=".count)) } ?? ""
+        let requirements = try signingOutput(["-d", "-r-", executable.path])
+        var requirement = ""
+        for line in requirements.split(whereSeparator: \.isNewline) where line.contains("designated =>") {
+            if let range = line.range(of: "designated => ") { requirement = String(line[range.upperBound...]) }
+            break
+        }
+        guard !cdhash.isEmpty, !requirement.isEmpty else {
+            throw PerchError("无法读取 \(executable.lastPathComponent) 的签名信息。")
+        }
+        return cdhash + "|" + requirement
+    }
+
+    private static func signingOutput(_ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() }
+        catch { throw PerchError("无法读取应用签名信息：\(error.localizedDescription)") }
+        process.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else {
+            throw PerchError("无法读取 \(arguments.last ?? "应用") 的签名信息。")
+        }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     private static func isSymlink(_ url: URL) -> Bool {

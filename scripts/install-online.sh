@@ -18,6 +18,12 @@ COMMITTED=0
 
 log() { printf '[%s] [%s] %s\n' "$(date '+%H:%M:%S')" "$1" "$2"; }
 fail() { log "失败" "$1" >&2; exit 1; }
+signature_requirement() {
+  /usr/bin/codesign -d -r- "$1" 2>&1 | awk '/designated =>/ { sub(/^.*designated => /, ""); print; exit }'
+}
+signature_cdhash() {
+  /usr/bin/codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/ { print $2; exit }'
+}
 
 cleanup() {
   local status=$?
@@ -147,12 +153,19 @@ if [[ -L "$TARGET" || ( -e "$TARGET" && ! -d "$TARGET" ) ]]; then
   fail "$TARGET 不是普通应用目录。"
 fi
 if [[ -d "$TARGET" ]]; then
+  OLD_APP_REQUIREMENT="$(signature_requirement "$TARGET")"
+  NEW_APP_REQUIREMENT="$(signature_requirement "$NEW_APP")"
+  if [[ -z "$OLD_APP_REQUIREMENT" || "$OLD_APP_REQUIREMENT" != "$NEW_APP_REQUIREMENT" ]]; then
+    fail "已安装应用的签名证书与发布包不同（可能是本机源码构建）。为避免破坏密码与 AI Key 的钥匙串访问，已中止安装；请备份后手动移除 $TARGET 再重试。"
+  fi
   for helper in PerchVault PerchAIKeys; do
     OLD_HELPER="$TARGET/Contents/MacOS/$helper"
     NEW_HELPER="$NEW_APP/Contents/MacOS/$helper"
     if [[ -f "$OLD_HELPER" ]]; then
-      if [[ ! -f "$NEW_HELPER" ]] || ! cmp -s "$OLD_HELPER" "$NEW_HELPER"; then
-        fail "已安装版本的 $helper 与发布包不同（可能是本机源码构建，或新版本修改了钥匙串组件）。为避免破坏密码与 AI Key 的钥匙串访问，已中止安装；请备份后手动移除 $TARGET 再重试。"
+      if [[ ! -f "$NEW_HELPER" ]] \
+        || [[ "$(signature_cdhash "$OLD_HELPER")" != "$(signature_cdhash "$NEW_HELPER")" ]] \
+        || [[ "$(signature_requirement "$OLD_HELPER")" != "$(signature_requirement "$NEW_HELPER")" ]]; then
+        fail "已安装版本的 $helper 与发布包不同（可能是新版本修改了钥匙串组件）。为避免破坏密码与 AI Key 的钥匙串访问，已中止安装；请备份后手动移除 $TARGET 再重试。"
       fi
     fi
   done

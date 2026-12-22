@@ -585,6 +585,7 @@ enum UpdateSelfCheck {
                      updateButton.toolTip == "已下载 0.2.10，点击替换并重启" && !launched,
                      "Retry must download and offer one-click replace")
         _ = updateButton.accessibilityPerformPress()
+        try? await AISelfCheck.wait(timeout: 2) { launched && quit && store.updatePhase == .installing }
         await settle()
         precondition(launched && quit && store.updatePhase == .installing && !updateButton.isEnabled,
                      "One-click update must launch the replacement and quit")
