@@ -229,6 +229,7 @@ final class ChatContentContainer: NSView {
 }
 
 struct WindowToolbarFit {
+    static let minimumWindowSize = NSSize(width: 50, height: 50)
     let width: CGFloat
 
     // Width inside the toolbar padding; each tier leaves room for full targets and their gaps.

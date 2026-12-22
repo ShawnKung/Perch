@@ -1442,6 +1442,8 @@ final class LayoutSelfCheck {
                 await verifyChatHistoryZoom()
             } else if CommandLine.arguments.contains("--verify-agent-group-editor") {
                 await verifyAgentGroupEditor()
+            } else if CommandLine.arguments.contains("--verify-preview-placement") {
+                await verifyPreviewPlacement()
             } else if preview {
                 await settle()
                 if CommandLine.arguments.contains("--verify-bookmark-editor") {
@@ -2888,6 +2890,68 @@ final class LayoutSelfCheck {
             precondition(restored == true, "Saved HTML must reopen with its encoding, doctype and relative links")
         } catch { precondition(false, "HTML export fixture failed: \(error)") }
         print("PASS: actual WebKit right-click menu, Chinese navigation deduplication, native item preservation, isolated clipboard, find, native HTML/Markdown save panels/cancel and snapshot/file round trip")
+    }
+    private func verifyPreviewPlacement() async {
+        let site = Site(title: "Preview fixture", address: "https://preview.invalid")
+        let bounds = panel.screen!.visibleFrame
+        let frameKey = LayoutPreference.previewFrame.rawValue
+        defaults.set(NSStringFromSize(NSSize(width: 800, height: 540)), forKey: LayoutPreference.previewContentSize.rawValue)
+        func show(using store: Store) -> BookmarkPreviewController {
+            let preview = BookmarkPreviewController(browser: store.bookmarkPreviewBrowser(for: site)!,
+                                                    title: site.title, parent: panel, defaults: store.defaults)
+            preview.show(in: panel)
+            return preview
+        }
+        let first = show(using: store)
+        precondition(first.window.contentView?.bounds.size == NSSize(width: 800, height: 540))
+        precondition(first.window.minSize == WindowToolbarFit.minimumWindowSize)
+        first.window.setContentSize(NSSize(width: 720, height: 460))
+        first.window.setFrameOrigin(NSPoint(x: bounds.minX + 32, y: bounds.minY + 45))
+        await settle()
+        precondition(defaults.string(forKey: frameKey).map(NSRectFromString) == first.window.frame,
+                     "Move and resize must persist the preview frame")
+        for size in [NSSize(width: 520, height: 328), NSSize(width: 160, height: 96), WindowToolbarFit.minimumWindowSize] {
+            first.window.setContentSize(size)
+            await settle()
+            let root = first.window.contentView!
+            let windowRect = root.convert(root.bounds, to: nil)
+            let web = first.browser.webView
+            let webRect = web.convert(web.bounds, to: nil)
+            precondition(abs(webRect.width - size.width) < 1 && webRect.height > 0 &&
+                         abs(webRect.minX - windowRect.minX) < 1 && windowRect.maxY - webRect.maxY >= 43,
+                         "WebKit should fill only the area below the titlebar at \(size); web=\(webRect) window=\(windowRect)")
+            var previous = CGFloat(-1)
+            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                let button = first.window.standardWindowButton(type)!
+                let frame = button.convert(button.bounds, to: nil)
+                precondition(!button.isHidden && windowRect.contains(frame) && frame.minX >= previous - 0.5 &&
+                             frame.minY > webRect.maxY, "Window controls must stay visible and separate at \(size)")
+                previous = frame.maxX
+            }
+        }
+        let expected = first.window.frame
+        precondition(expected.size == WindowToolbarFit.minimumWindowSize &&
+                     defaults.string(forKey: frameKey).map(NSRectFromString) == expected,
+                     "The minimum-size preview must be saved")
+        first.close()
+        await settle()
+        panel.setFrameOrigin(NSPoint(x: bounds.minX + 128, y: bounds.minY + 128))
+        let reopened = show(using: Store(defaults: defaults))
+        await settle()
+        precondition(reopened.window.frame == expected, "A new preview must restore its frame independently of the parent position")
+        reopened.close()
+        await settle()
+
+        let unavailable = NSRect(x: -90000, y: -90000, width: 720, height: 460)
+        defaults.set(NSStringFromRect(unavailable), forKey: frameKey)
+        let fallback = show(using: store)
+        await settle()
+        precondition(bounds.contains(fallback.window.frame), "A preview must stay visible if its saved screen is gone")
+        fallback.close()
+        await settle()
+        precondition(defaults.string(forKey: frameKey).map(NSRectFromString) == unavailable,
+                     "Showing a temporary fallback must not overwrite the remembered position")
+        print("PASS: preview size migration, move/resize persistence, restore independent of parent, and screen fallback")
     }
     func verifyLinkPreview() async {
         func check(_ condition: @autoclosure () -> Bool, _ message: String) {

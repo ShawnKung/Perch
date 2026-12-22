@@ -47,7 +47,8 @@ enum BackupSelfCheck {
         let layout: [String: LayoutPreference.Value] = [
             "sidebarHidden": .flag(true), "sidebarWidth": .number(222),
             "aiSidebarWidth": .number(390), "chatHistoryWidth": .number(260),
-            "previewContentSize": .text("{800, 600}"), "windowFrame": .text("{{-1200, 200}, {1000, 700}}"),
+            "previewContentSize": .text("{50, 50}"), "previewFrame": .text("{{-1150, 240}, {50, 50}}"),
+            "windowFrame": .text("{{-1200, 200}, {1000, 700}}"),
             "windowScreenBounds": .text("{{-1600, 25}, {1600, 975}}")
         ]
         LayoutPreference.restore(layout, to: defaults)

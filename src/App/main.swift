@@ -2449,7 +2449,12 @@ struct ToolbarIconButton: View {
 
 struct WebContent: NSViewRepresentable {
     let browser: Browser
-    func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
+    var tracksPreviewBounds = false
+    func makeNSView(context: Context) -> WebPageContainer {
+        let container = WebPageContainer()
+        container.tracksPreviewBounds = tracksPreviewBounds
+        return container
+    }
     func updateNSView(_ view: WebPageContainer, context: Context) {
         view.show(browser)
     }
@@ -2458,6 +2463,7 @@ struct WebContent: NSViewRepresentable {
 final class WebPageContainer: NSView {
     private weak var browser: Browser?
     private var standalonePage: WKWebView?
+    var tracksPreviewBounds = false
     var blocksPageInput: Bool { browser?.isAgentBackground() == true }
 
     func show(_ browser: Browser) {
@@ -2498,9 +2504,17 @@ final class WebPageContainer: NSView {
 
     override func layout() {
         super.layout()
+        sizePage()
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        // SwiftUI can defer laying out a nearly empty viewport during native window resizing.
+        if tracksPreviewBounds { sizePage() }
+    }
+    private func sizePage() {
         // The native tab controller owns visibility; detached pages keep their viewport.
         guard window != nil, let page = browser?.webView ?? standalonePage, page.superview === self,
-              bounds.width > 0, bounds.height > 0 else { return }
+              tracksPreviewBounds || (bounds.width > 0 && bounds.height > 0) else { return }
         if page.frame != bounds { page.frame = bounds }
     }
 }
@@ -3510,7 +3524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.minSize = NSSize(width: 50, height: 50)
+        panel.minSize = WindowToolbarFit.minimumWindowSize
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
         panel.contentView = RootHostingView(rootView: RootView(store: store))
         panel.bindTabFocus(to: store)
@@ -3771,7 +3785,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
         let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
         let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
-        panel.minSize = NSSize(width: min(50, bounds.width), height: min(50, bounds.height))
+        let minimum = WindowToolbarFit.minimumWindowSize
+        panel.minSize = NSSize(width: min(minimum.width, bounds.width), height: min(minimum.height, bounds.height))
         panel.maxSize = bounds.size
         if panel.frame != frame { panel.setPlacement(frame, display: true) }
         panel.recordPlacement(in: bounds)
