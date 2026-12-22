@@ -892,6 +892,7 @@ final class TabCell: NSTableCellView {
             tab.isHome ? "house" : nil
         label.font = .systemFont(ofSize: 12)
         icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.contentTintColor = downloadsPage ? .labelColor : nil
         if downloadsPage {
             icon.image = ToolbarIcon.nativeDownloadImage
         } else if let symbol {
