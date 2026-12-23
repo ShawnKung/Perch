@@ -809,7 +809,7 @@ extension AISelfCheck {
             let table = find(host)!
             func pressHeader(_ title: String = "网页对话", fraction: CGFloat = 0.5) throws {
                 guard let header = (0..<table.numberOfRows).first(where: {
-                    (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell)?.textField?.stringValue == title
+                    (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell)?.subviews.compactMap { $0 as? NSTextField }.first?.stringValue == title
                 }) else { throw PerchError("History header was missing: \(title)") }
                 if !table.visibleRect.contains(table.rect(ofRow: header)) { table.scrollRowToVisible(header) }
                 table.layoutSubtreeIfNeeded()
@@ -837,12 +837,7 @@ extension AISelfCheck {
                       hit?.isDescendant(of: table) == true || hit?.isDescendant(of: headerView) == true else {
                     throw PerchError("History disclosure was blocked in the native window event path: title=\(title), hit=\(String(describing: hit)), header=\(headerView.frame), point=\(location)")
                 }
-                let time = ProcessInfo.processInfo.systemUptime
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                        timestamp: time + (type == .leftMouseUp ? 0.04 : 0), windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
-                }
+                SelfTests.click(location, in: window)
             }
             func animatedLayers(_ layer: CALayer?) -> [CALayer] {
                 guard let layer else { return [] }
@@ -925,8 +920,9 @@ extension AISelfCheck {
                     visibleRows.contains { $0.window === window } &&
                     visibleRows.allSatisfy { $0.alphaValue == 1 && $0.layer?.opacity == 1 }
                 let disclosure = layers.contains {
-                    guard let shown = $0.presentation(), $0.animation(forKey: "disclosure") != nil else { return false }
-                    return !CATransform3DEqualToTransform(shown.transform, $0.transform)
+                    guard let shown = $0.presentation(),
+                          $0.animation(forKey: "transform") != nil || $0.animation(forKey: "opacity") != nil else { return false }
+                    return !CATransform3DEqualToTransform(shown.transform, $0.transform) || shown.opacity != $0.opacity
                 }
                 print("History disclosure count=\(webCount), closing=\(closing), visibleRows=\(intermediate), arrow=\(disclosure)")
                 if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -1045,13 +1041,9 @@ extension AISelfCheck {
         }
         let header = coordinator.rows.firstIndex { $0.session == nil && $0.origin == .agent(firstAgent.id) }!
         let cell = table.view(atColumn: 0, row: header, makeIfNecessary: true) as! AIHistoryCell
-        guard cell.textField?.stringValue == firstAgent.name else { throw PerchError("History group did not use the Agent name") }
+        guard cell.subviews.compactMap({ $0 as? NSTextField }).first?.stringValue == firstAgent.name else { throw PerchError("History group did not use the Agent name") }
         let location = table.convert(NSPoint(x: table.bounds.midX, y: table.rect(ofRow: header).midY), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
-        }
+        SelfTests.click(location, in: window)
         try await wait { !coordinator.isAnimatingDisclosure && !coordinator.rows.contains { $0.origin == .directory(firstAgent.id, firstAgent.agent!.directory) && $0.session?.id == first.id } }
         guard table.conversationIDs.contains(direct.id) && table.conversationIDs.contains(second.id) else {
             throw PerchError("Collapsing one Agent changed another history group")
