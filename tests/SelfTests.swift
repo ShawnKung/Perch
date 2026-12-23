@@ -4498,7 +4498,7 @@ final class WindowSelfCheck {
         store.settings.followMouseOnShow = true
         delegate.show()
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main!
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
         precondition(screen.visibleFrame.contains(restored.frame))
         let expected = ScreenPlacement.nearMouse(mouse, size: restored.frame.size, in: screen.visibleFrame)
         // AppKit aligns native window origins to screen pixels.
@@ -4508,7 +4508,7 @@ final class WindowSelfCheck {
         restored.setFrameOrigin(NSPoint(x: followed.minX + 30, y: followed.minY + 30))
         delegate.show()
         let nextMouse = NSEvent.mouseLocation
-        let nextScreen = NSScreen.screens.first { $0.frame.contains(nextMouse) } ?? NSScreen.main!
+        let nextScreen = NSScreen.screens.first { NSMouseInRect(nextMouse, $0.frame, false) } ?? NSScreen.main!
         let nextExpected = ScreenPlacement.nearMouse(nextMouse, size: restored.frame.size, in: nextScreen.visibleFrame)
         precondition(abs(restored.frame.minX - nextExpected.minX) <= 1 &&
                      abs(restored.frame.minY - nextExpected.minY) <= 1,
@@ -4570,8 +4570,20 @@ final class WindowSelfCheck {
         }
         restored.orderOut(nil)
         print("PASS: real window show follows mouse on each presentation, disabled placement and multi-screen edge fitting")
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.title = "●"
+        delegate.statusItem = statusItem
         panel.showAnimated()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+            let statusWindow = statusItem.button!.window!
+            let frame = statusWindow.frame
+            precondition(delegate.statusItemContains(NSPoint(x: frame.midX, y: frame.midY)))
+            precondition(delegate.statusItemContains(NSPoint(x: frame.midX, y: frame.maxY)),
+                         "A click at the top edge must retain Perch's hide intent")
+            precondition(!delegate.statusItemContains(NSPoint(x: frame.maxX, y: frame.maxY)),
+                         "A neighboring status item must not retain Perch's hide intent")
+            NSStatusBar.system.removeStatusItem(statusItem)
+            print("PASS: native status item covers its top edge and excludes the adjacent item")
             precondition(panel.isVisible && panel.alphaValue == 1)
             precondition(panel.frame == savedFrame, "Showing must preserve the saved window frame")
             panel.hideAnimated()

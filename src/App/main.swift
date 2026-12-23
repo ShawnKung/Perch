@@ -3866,7 +3866,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if store.tabs.indices.contains(index) { store.activate(store.tabs[index].id) }
     }
     @objc func toggle() {
-        let clickedScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        let clickedScreen = mouseScreen()
         if NSApp.currentEvent?.type == .rightMouseUp {
             statusItem.menu = makeStatusMenu()
             menuScreen = clickedScreen
@@ -3931,9 +3931,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func isPressingStatusItem() -> Bool {
         guard NSEvent.pressedMouseButtons & 1 != 0 ||
                 NSApp.currentEvent?.type == .leftMouseDown ||
-                NSApp.currentEvent?.type == .leftMouseUp,
-              let button = statusItem?.button, let window = button.window else { return false }
-        return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation)
+                NSApp.currentEvent?.type == .leftMouseUp else { return false }
+        return statusItemContains(NSEvent.mouseLocation)
+    }
+
+    func statusItemContains(_ point: NSPoint) -> Bool {
+        guard let window = statusItem?.button?.window else { return false }
+        // The native status item extends past its inset button to the screen's top edge.
+        return NSMouseInRect(point, window.frame, false)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -3945,7 +3950,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func mouseScreen() -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let point = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
     }
 
     private func currentScreen() -> NSScreen? {
