@@ -1223,9 +1223,9 @@
       window.addEventListener('pagehide',()=>clearTimeout(preview));
       building.leave=()=>clearTimeout(preview);
       section('主题')('主题色', colors);
-      const reset=act('恢复默认',()=>send('change',{key:'chatFontSize',value:13}));
+      const reset=act('恢复默认',()=>send('change',{key:'chatFontSize',value:14}));
       reset.id='reset-chat-font';
-      section('字体')('Chat 字号（pt）', group(numeric('chatFontSize',11,22),reset), '默认 13 pt');
+      section('字体')('Chat 字号（pt）', group(numeric('chatFontSize',11,22),reset), '默认 14 pt');
       break;
     }
     case 'ai': buildAI(); break;

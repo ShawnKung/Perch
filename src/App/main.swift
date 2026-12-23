@@ -1493,6 +1493,7 @@ final class Store: ObservableObject {
     }
     func referenceBrowser(_ id: UUID) -> Browser? {
         guard tabs.contains(where: { $0.id == id && !$0.isHome && !$0.isChat }) else { return nil }
+        if browsers[id] == nil { activate(id, select: false) }
         return browsers[id]
     }
     var loadedReferencePages: [Browser] { tabs.filter { !$0.isHome && !$0.isChat }.compactMap { browsers[$0.id] } }

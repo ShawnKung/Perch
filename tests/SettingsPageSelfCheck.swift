@@ -250,7 +250,7 @@ enum SettingsPageSelfCheck {
         try await script("const x=document.querySelector('#chatFontSize'); x.value=18; x.dispatchEvent(new Event('change'));")
         try await AISelfCheck.wait { store.settings.chatFontSize == 18 }
         try await fixture.click("#reset-chat-font", web: web)
-        try await AISelfCheck.wait { store.settings.chatFontSize == 13 }
+        try await AISelfCheck.wait { store.settings.chatFontSize == 14 }
         try await fixture.click("#search", web: web)
         for _ in 0..<40 {
             try await fixture.key(48, "\t", flags: .option)

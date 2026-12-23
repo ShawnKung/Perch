@@ -289,21 +289,25 @@ struct AIMarkdownView: View {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">
         <style>
         :root {color-scheme:light;\(ThemeColor.blue.webColors.sorted { $0.key < $1.key }.map { "--perch-\($0.key):\($0.value);" }.joined())} *{box-sizing:border-box}
-        html,body{margin:0;padding:0;background:transparent;color:var(--perch-ink);font:var(--perch-chat-font-size,13px)/1.65 -apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden}
+        html,body{margin:0;padding:0;background:transparent;color:var(--perch-ink);font:var(--perch-chat-font-size,14px)/1.65 -apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden}
         #content{overflow-wrap:anywhere;padding-bottom:2px} #content>:first-child{margin-top:0} #content>:last-child{margin-bottom:0}
         h1,h2,h3{font-size:1.3em;line-height:1.4;margin:14px 0 8px} p,ul,ol{margin:8px 0}
         ul,ol{padding-left:22px} a{color:var(--perch-accent)} blockquote{margin:10px 0;padding:2px 12px;border-left:3px solid var(--perch-line);color:var(--perch-muted);background:var(--perch-hover)}
-        code{font:calc(var(--perch-chat-font-size,13px) * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-hover);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-        pre{position:relative;overflow-x:auto;background:var(--perch-hover);padding:calc(34px + (var(--perch-chat-font-size,13px) - 13px) * 1.2) 12px 12px;border-radius:8px;margin:10px 0}
-        pre[data-language]::before{content:attr(data-language);position:absolute;top:8px;left:12px;max-width:calc(100% - 152px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--perch-muted);font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);line-height:1.5}
+        code{font:calc(var(--perch-chat-font-size,14px) * 12 / 13)/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--perch-hover);border-radius:4px;padding:2px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+        pre{position:relative;overflow-x:auto;background:var(--perch-hover);padding:calc(34px + (var(--perch-chat-font-size,14px) - 14px) * 1.2) 12px 12px;border-radius:8px;margin:10px 0}
+        pre[data-language]::before{content:attr(data-language);position:absolute;top:8px;left:12px;max-width:calc(100% - 152px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--perch-muted);font-size:calc(var(--perch-chat-font-size,14px) * 11 / 13);line-height:1.5}
         .code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px}
-        pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal} pre button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;white-space:nowrap;cursor:pointer}
-        .table-wrap{overflow-x:auto} table{border-collapse:collapse;font-size:calc(var(--perch-chat-font-size,13px) * 12 / 13);min-width:100%;margin:8px 0}
-        .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,13px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
+        pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal} pre button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font:calc(var(--perch-chat-font-size,14px) * 11 / 13) -apple-system;white-space:nowrap;cursor:pointer}
+        .table-wrap{overflow-x:auto} .table-frame{display:inline-block;min-width:100%;margin:8px 0;border:1px solid var(--perch-line);border-radius:10px;overflow:hidden;background:var(--perch-paper,#fff);vertical-align:top}
+        table{border-collapse:collapse;font-size:calc(var(--perch-chat-font-size,14px) * 12 / 13);min-width:100%;margin:0}
+        .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,14px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
         th button{border:0;background:none;text-align:left;padding:0;width:100%;font:inherit;font-weight:600}
         th[aria-sort=ascending]::after{content:' ↑'} th[aria-sort=descending]::after{content:' ↓'}
-        .source-citation{font-size:calc(var(--perch-chat-font-size,13px) * 11 / 13);padding:3px 0;color:var(--perch-muted);text-decoration:underline dashed;text-underline-offset:3px}
+        .source-citation{font-size:calc(var(--perch-chat-font-size,14px) * 11 / 13);padding:3px 0;color:var(--perch-muted);text-decoration:underline dashed;text-underline-offset:3px}
         #quote-selection{position:fixed;z-index:1000;border-radius:7px;background:white;color:var(--perch-accent);padding:5px 10px;font:12px -apple-system;box-shadow:0 2px 8px #0002;cursor:pointer}
+        .table-frame th,.table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line);padding:6px 8px;text-align:left}
+        .table-frame th:last-child,.table-frame td:last-child{border-right:0}
+        .table-frame tbody tr:last-child td{border-bottom:0}
         th,td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left} th{background:var(--perch-hover)} hr{border:0;border-top:1px solid var(--perch-line)}
         input[type=checkbox]{accent-color:var(--perch-accent)} img{max-width:100%}
         \(AIDiagram.assets.style)
