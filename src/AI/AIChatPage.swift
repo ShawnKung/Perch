@@ -71,6 +71,29 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var childParent: UUID?
     private var thumbnails: [UUID: String] = [:]
     private var savedFiles: [UUID: URL] = [:]
+    private var attachmentFiles: [UUID: URL] = [:]
+    private var referencePreparation: Task<Void, Never>?
+    private func thumbnail(for file: AIAttachment) -> String? {
+        if let cached = thumbnails[file.id] { return cached }
+        guard file.isImage, let image = NSImage(data: file.data), image.size.width > 0, image.size.height > 0,
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144,
+                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        // Match the 72-point cover tile at Retina resolution without enlarging a short side in WebKit.
+        let scale = 144 / min(image.size.width, image.size.height)
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let rect = NSRect(x: (144 - size.width) / 2, y: (144 - size.height) / 2, width: size.width, height: size.height)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        image.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
+        let value = "data:image/png;base64," + png.base64EncodedString()
+        thumbnails[file.id] = value
+        return value
+    }
     var openLocalFile: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     var revealLocalFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var presentLocalFileMenu: (NSMenu, NSPoint, WKWebView) -> Void = { menu, point, web in
@@ -122,7 +145,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         web.load(URLRequest(url: AIChatScheme.url))
         markdown.openURL = { [weak store] in store?.openReferencedPage($0) }
     }
-    deinit { fileTask?.cancel() }
+    deinit { fileTask?.cancel(); referencePreparation?.cancel() }
     func suspend() {
         markdown.citationPreview.close()
         web?.callAsyncJavaScript("window.perchSuspend?.()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
@@ -159,12 +182,38 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
         }
         let provider = ai.provider(for: owner)
+        let pages = store.tabs.filter { !$0.address.isEmpty && !$0.isChat }
+        let closedReferences = ai.draftClosedReferences[owner] ?? []
+        let faviconAddresses = pages.map(\.address)
+            + closedReferences.compactMap { $0.url?.absoluteString }
+            + value.messages.flatMap { message in
+                message.references.compactMap { $0.url?.absoluteString }
+                    + (message.searchSources ?? []).map { $0.url.absoluteString }
+            }
+        let faviconPNGs = FaviconCache.pngDataURLs(for: faviconAddresses, defaults: store.defaults)
+        func favicon(_ address: String?) -> String {
+            guard let address, let key = FaviconCache.key(address) else { return "" }
+            return faviconPNGs[key] ?? ""
+        }
         let messages: [[String: Any]] = value.messages.map { message in
+            let references: [[String: Any]] = message.references.map { ref in
+                var item: [String: Any] = ["title": ref.title, "url": ref.url?.absoluteString ?? ""]
+                let icon = favicon(ref.url?.absoluteString)
+                if !icon.isEmpty { item["icon"] = icon }
+                return item
+            }
+            let searchSources: [[String: Any]] = (message.searchSources ?? []).map { source in
+                var item: [String: Any] = ["id": source.id, "title": source.title, "url": source.url.absoluteString]
+                if let excerpt = source.excerpt { item["excerpt"] = excerpt }
+                let icon = favicon(source.url.absoluteString)
+                if !icon.isEmpty { item["icon"] = icon }
+                return item
+            }
             var result: [String: Any] = [
                 "id": message.id.uuidString, "role": message.role, "text": message.text,
                 "tableWidths": message.tableWidths ?? [:],
                 "providerName": message.providerName ?? acpChild?.displayTitle ?? provider.name, "quote": encoded(message.quote),
-                "references": encoded(message.references), "source": message.source ?? "",
+                "references": references, "source": message.source ?? "",
                 "sourceURL": message.sourceURL?.absoluteString ?? "", "reasoning": message.reasoning ?? "",
                 "researchTasks": message.displayedResearchTasks.map { task -> [String: Any] in
                     var data: [String: Any] = ["title": task.title, "status": task.status, "findings": task.findings ?? "",
@@ -172,7 +221,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                     if let id = task.thread?.id { data["childID"] = id.uuidString }
                     return data
                 },
-                "searchSources": encoded(message.searchSources ?? []), "searchStatus": message.searchStatus ?? "",
+                "searchSources": searchSources, "searchStatus": message.searchStatus ?? "",
                 "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []
             ]
@@ -185,7 +234,21 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             if let name = message.providerName, name.hasSuffix(" · Agent 默认") {
                 result["providerName"] = String(name.dropLast(" · Agent 默认".count))
             }
-            result["attachments"] = message.attachments.map { ["id": $0.id.uuidString, "name": $0.name, "image": $0.isImage] as [String: Any] }
+            if message.role == "user" {
+                result["agentBrand"] = ""
+            } else if let name = message.providerName,
+                      let match = ai.providers.first(where: { $0.agent != nil && ($0.name == name || name.hasPrefix($0.name + " · ")) }) {
+                result["agentBrand"] = match.agent?.iconPreset ?? "chat"
+            } else if message.providerName == nil || message.providerName == provider.name {
+                result["agentBrand"] = provider.agent?.iconPreset ?? "chat"
+            } else {
+                result["agentBrand"] = "chat"
+            }
+            result["attachments"] = message.attachments.map { attachment -> [String: Any] in
+                var item: [String: Any] = ["id": attachment.id.uuidString, "name": attachment.name, "image": attachment.isImage]
+                if attachment.isImage, let image = thumbnail(for: attachment) { item["thumbnail"] = image }
+                return item
+            }
             result["timestamp"] = message.timestamp?.formatted(date: .numeric, time: .standard) ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
             result["phase"] = value.requestID != nil && message.id == value.messages.last?.id ? (value.phase ?? .waiting).title : ""
@@ -199,35 +262,16 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             web.evaluateJavaScript(AIMarkdownView.asset("mermaid.js") ?? "", in: nil, in: .defaultClient) { [weak self] _ in self?.update() }
         }
         markdown.sources = value.messages.flatMap { $0.searchSources ?? [] }
-        let pages = store.tabs.filter { !$0.address.isEmpty && !$0.isChat }
         let files: [[String: Any]] = (ai.draftFiles[owner] ?? []).map {
             var item: [String: Any] = ["id": $0.id.uuidString, "name": $0.name]
-            if $0.isImage {
-                if thumbnails[$0.id] == nil, let image = NSImage(data: $0.data), image.size.width > 0, image.size.height > 0,
-                   let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144,
-                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-                   let context = NSGraphicsContext(bitmapImageRep: bitmap) {
-                    // Match the 72-point cover tile at Retina resolution without enlarging a short side in WebKit.
-                    let scale = 144 / min(image.size.width, image.size.height)
-                    let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-                    let rect = NSRect(x: (144 - size.width) / 2, y: (144 - size.height) / 2,
-                                      width: size.width, height: size.height)
-                    NSGraphicsContext.saveGraphicsState()
-                    NSGraphicsContext.current = context
-                    context.imageInterpolation = .high
-                    image.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
-                    NSGraphicsContext.restoreGraphicsState()
-                    if let png = bitmap.representation(using: .png, properties: [:]) {
-                        thumbnails[$0.id] = "data:image/png;base64," + png.base64EncodedString()
-                    }
-                }
-                item["image"] = thumbnails[$0.id]
-            }
+            if $0.isImage, let image = thumbnail(for: $0) { item["image"] = image }
             return item
         }
-        let fileIDs = Set((ai.draftFiles[owner] ?? []).map(\.id))
-        thumbnails = thumbnails.filter { fileIDs.contains($0.key) }
+        var thumbnailIDs = Set((ai.draftFiles[owner] ?? []).map(\.id))
+        for message in value.messages {
+            for attachment in message.attachments where attachment.isImage { thumbnailIDs.insert(attachment.id) }
+        }
+        thumbnails = thumbnails.filter { thumbnailIDs.contains($0.key) }
         let resolved = provider.resolved(for: ai.model(for: owner), searching: true)
         let native = resolved.nativeSearch.definition(protocol: resolved.apiProtocol) != nil
         let sources: [[String: Any]] = [
@@ -282,10 +326,19 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["files"] = files
         state["references"] = (ai.draftReferences[owner] ?? []).map(\.uuidString)
         let loadedReferences = store.loadedReferencePages
-        state["closedReferences"] = (ai.draftClosedReferences[owner] ?? []).map { ref in
-            ["id": ref.id.uuidString, "title": ref.title, "available": loadedReferences.contains(where: ref.matches)] as [String: Any]
+        state["closedReferences"] = closedReferences.map { ref in
+            var item: [String: Any] = ["id": ref.id.uuidString, "title": ref.title,
+                                       "available": loadedReferences.contains(where: ref.matches)]
+            let icon = favicon(ref.url?.absoluteString)
+            if !icon.isEmpty { item["icon"] = icon }
+            return item
         }
-        state["pages"] = pages.map { ["id": $0.id.uuidString, "title": $0.title, "address": $0.address] }
+        state["pages"] = pages.map { page in
+            var item: [String: Any] = ["id": page.id.uuidString, "title": page.title, "address": page.address]
+            let icon = favicon(page.address)
+            if !icon.isEmpty { item["icon"] = icon }
+            return item
+        }
         state["edit"] = ai.pendingEdits[owner]?.messageID.uuidString ?? ""
         state["fork"] = ai.pendingEdits[owner]?.fork == true
         state["queue"] = (ai.queuedMessages[owner] ?? []).map {
@@ -417,11 +470,23 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
     }
     private func addFiles(_ added: [AIAttachment], owner: UUID) throws {
-        let files = (ai.draftFiles[owner] ?? []) + added
-        guard files.count <= 5, files.reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else {
+        let existing = ai.draftFiles[owner] ?? []
+        guard existing.count + added.count <= 5, (existing + added).reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else {
             throw PerchError("最多添加 5 个文件，总大小不能超过 12 MB。")
         }
-        ai.draftFiles[owner] = files; fileError = nil
+        var used = Set(existing.map(\.name))
+        let unique = added.map { file -> AIAttachment in
+            let extensionPart = (file.name as NSString).pathExtension
+            let stem = (file.name as NSString).deletingPathExtension
+            var name = file.name, suffix = 2
+            while used.contains(name) {
+                name = extensionPart.isEmpty ? "\(stem) \(suffix)" : "\(stem) \(suffix).\(extensionPart)"
+                suffix += 1
+            }
+            used.insert(name)
+            return name == file.name ? file : AIAttachment(id: file.id, name: name, data: file.data, text: file.text, mime: file.mime)
+        }
+        ai.draftFiles[owner] = existing + unique; fileError = nil
     }
     private func attach() {
         guard canEdit, fileTask == nil else { return }
@@ -497,17 +562,50 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
     }
     private func send() {
-        guard let store, canEdit, ai.ready(for: owner), fileTask == nil else { return }
+        guard let store, canEdit, ai.ready(for: owner), fileTask == nil, referencePreparation == nil else { return }
         let text = ai.drafts[owner] ?? "", files = ai.draftFiles[owner] ?? []
         guard text.count <= 8000, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         let references = ai.draftReferences[owner] ?? []
         var pages = references.compactMap { store.referenceBrowser($0) }
-        guard pages.count == references.count else { fail(PerchError("引用的网页未加载，请先在原标签页查看，或移除引用。")); return }
+        guard pages.count == references.count else { fail(PerchError("引用的网页无法加载，请移除引用或稍后重试。")); return }
         for reference in ai.draftClosedReferences[owner] ?? [] {
             guard let browser = store.loadedReferencePages.first(where: reference.matches) else {
                 fail(PerchError("引用「\(reference.title)」的原页面已不可用，请移除或重新选择。")); return
             }
             if !pages.contains(where: { $0 === browser }) { pages.append(browser) }
+        }
+        let ready: (Browser) -> Bool = { $0.webView.url != nil && !$0.webView.isLoading && $0.pageFrames.mainToken != nil }
+        if pages.contains(where: { !ready($0) }) {
+            let owner = owner, conversation = session.id
+            referencePreparation = Task { @MainActor [weak self] in
+                guard let self else { return }
+                var hosts: [(Browser, NSWindow)] = []
+                for browser in pages where browser.pageContainer?.window?.isVisible != true && browser.agentCaptureHost == nil {
+                    let web = browser.webView
+                    let size = web.bounds.width > 0 && web.bounds.height > 0 ? web.bounds.size : NSSize(width: 1024, height: 768)
+                    web.frame = NSRect(origin: .zero, size: size)
+                    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+                    window.alphaValue = 0; window.ignoresMouseEvents = true
+                    window.isExcludedFromWindowsMenu = true; window.collectionBehavior = [.transient, .ignoresCycle]
+                    browser.agentCaptureHost = window.contentView
+                    browser.mountWebView(); window.orderBack(nil)
+                    hosts.append((browser, window))
+                }
+                let deadline = Date().addingTimeInterval(15)
+                while Date() < deadline, !Task.isCancelled, self.owner == owner, self.session.id == conversation,
+                      pages.contains(where: { !ready($0) }) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                for (browser, window) in hosts {
+                    if browser.pageContainer?.window?.isVisible != true { browser.agentCaptureHost = nil; browser.mountWebView() }
+                    window.orderOut(nil)
+                }
+                self.referencePreparation = nil
+                guard !Task.isCancelled, self.owner == owner, self.session.id == conversation else { return }
+                if pages.allSatisfy({ ready($0) }) { self.send() }
+                else { self.fail(PerchError("引用的网页加载超时，请稍后重试或在原标签页查看后再引用。")) }
+            }
+            return
         }
         if ai.send(text, tab: owner, browser: nil, usePage: false, attachments: files, pages: pages,
                    availablePageProvider: { [weak store] in store?.loadedReferencePages ?? [] },
@@ -644,6 +742,15 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             do { if let file = try AIAttachment.pasteImage(.general) { try addFiles([file], owner: owner) } }
             catch { fail(error) }
         case "removeFile": if canEdit { ai.draftFiles[owner]?.removeAll { $0.id == id } }
+        case "openAttachment":
+            guard let id, let file = attachment(id: id, messageID: (body["messageID"] as? String).flatMap(UUID.init(uuidString:))) else { return }
+            openAttachment(file)
+        case "attachmentMenu":
+            guard let id, let file = attachment(id: id, messageID: (body["messageID"] as? String).flatMap(UUID.init(uuidString:))),
+                  let x = body["x"] as? Double, let y = body["y"] as? Double, x.isFinite, y.isFinite else { return }
+            let point = InternalPage.nativeRect(CGRect(x: x, y: y, width: 0, height: 0), web: web).origin
+            guard web.bounds.contains(point) else { return }
+            presentLocalFileMenu(attachmentMenu(file), point, web)
         case "previewAttachment":
             guard let id else { return }
             let file: AIAttachment?
@@ -664,9 +771,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
             ai.draftQuotes[owner] = nil
         case "reference":
-            guard canEdit, let id, store.tabs.contains(where: { $0.id == id && !$0.address.isEmpty && !$0.isChat }) else { return }
-            guard store.referenceBrowser(id) != nil else {
-                fail(PerchError("请先在该标签页查看网页，再添加引用。")); return
+            guard canEdit, let id, let tab = store.tabs.first(where: { $0.id == id && !$0.address.isEmpty && !$0.isChat }),
+                  URLInput.parseNavigation(tab.address, search: false) != nil else { return }
+            if store.cachedBrowser(for: id) == nil { store.activate(id, select: false) }
+            if let browser = store.cachedBrowser(for: id), browser.webView.bounds.isEmpty {
+                browser.webView.frame = NSRect(x: 0, y: 0, width: 1024, height: 768)
             }
             if !(ai.draftReferences[owner] ?? []).contains(id) { ai.draftReferences[owner, default: []].append(id) }
         case "edit", "fork":
@@ -757,6 +866,77 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
         @objc func activate(_ sender: Any?) { run() }
+    }
+    private func attachment(id: UUID, messageID: UUID?) -> AIAttachment? {
+        if let messageID {
+            return session.messages.first(where: { $0.id == messageID })?.attachments.first(where: { $0.id == id })
+        }
+        return ai.draftFiles[owner]?.first(where: { $0.id == id })
+    }
+    private func attachmentFileURL(_ file: AIAttachment) throws -> URL {
+        if let cached = attachmentFiles[file.id], FileManager.default.fileExists(atPath: cached.path) { return cached }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Perch Attachments", isDirectory: true)
+            .appendingPathComponent(file.id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let safeName = (file.name as NSString).lastPathComponent
+        let url = folder.appendingPathComponent(safeName.isEmpty || safeName == "." || safeName == ".." ? "附件" : safeName)
+        try file.data.write(to: url, options: .atomic)
+        attachmentFiles[file.id] = url
+        return url
+    }
+    private func openAttachment(_ file: AIAttachment) {
+        do {
+            let url = try attachmentFileURL(file)
+            guard openLocalFile(url) else { throw PerchError("无法打开文件：\(file.name)") }
+            fileError = nil; update()
+        } catch { fail(error) }
+    }
+    private func saveAttachment(_ file: AIAttachment) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (file.name as NSString).lastPathComponent
+        panel.canCreateDirectories = true
+        let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do { try file.data.write(to: url, options: .atomic) }
+            catch { self?.fail(error) }
+        }
+        if let window = web.window { panel.beginSheetModal(for: window, completionHandler: complete) }
+        else { panel.begin(completionHandler: complete) }
+    }
+    private func attachmentMenu(_ file: AIAttachment) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ symbol: String, _ run: @escaping () -> Void) {
+            let action = NativeMenuAction(run)
+            let item = menu.addItem(withTitle: title, action: #selector(NativeMenuAction.activate(_:)), keyEquivalent: "")
+            item.target = action; item.representedObject = action
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.showImageIfSupported()
+        }
+        add("打开", "arrow.up.forward.square") { [weak self] in guard let self else { return }; self.openAttachment(file) }
+        add("在 Finder 中显示", "folder") { [weak self] in
+            guard let self else { return }
+            do { self.revealLocalFile(try self.attachmentFileURL(file)) } catch { self.fail(error) }
+        }
+        add("另存为…", "square.and.arrow.down") { [weak self] in self?.saveAttachment(file) }
+        menu.addItem(.separator())
+        add("复制文件", "doc.on.doc") { [weak self] in
+            guard let self else { return }
+            do {
+                let url = try self.attachmentFileURL(file)
+                let board = NSPasteboard.general; board.clearContents(); board.writeObjects([url as NSURL])
+            } catch { self.fail(error) }
+        }
+        if file.isImage {
+            add("复制图片", "photo") {
+                guard let image = NSImage(data: file.data) else { return }
+                let board = NSPasteboard.general; board.clearContents(); board.writeObjects([image])
+            }
+        } else if let text = file.text {
+            add("复制文本内容", "doc.text") {
+                let board = NSPasteboard.general; board.clearContents(); board.setString(text, forType: .string)
+            }
+        }
+        return menu
     }
     private func localFileMenu(_ url: URL) -> NSMenu {
         let menu = NSMenu()

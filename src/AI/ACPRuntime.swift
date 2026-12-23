@@ -251,6 +251,7 @@ final class ACPRuntime {
             guard promptCapabilities["image"] as? Bool == true else {
                 throw PerchError("此 Agent 未声明图片能力，请移除图片附件或选择支持图片的 Agent。")
             }
+            prompt.append(["type": "text", "text": "附件：\(file.name)"])
             prompt.append(["type": "image", "mimeType": mime, "data": file.data.base64EncodedString()])
         } else if let text = file.text {
             prompt.append(["type": "text", "text": "附件仅作参考：\(file.name)\n<file_reference>\n\(text)\n</file_reference>"])
