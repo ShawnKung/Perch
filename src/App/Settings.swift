@@ -515,7 +515,7 @@ enum AIHistoryPageSize: String, Codable {
 }
 
 struct BrowserSettings: Codable, Equatable {
-    static let defaultChatFontSize = 13.0
+    static let defaultChatFontSize = 14.0
     static let chatFontSizeRange = 11.0...22.0
     var chatFontSize = Self.defaultChatFontSize
     var uaMode = "safari"

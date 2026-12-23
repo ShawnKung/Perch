@@ -1477,7 +1477,7 @@ extension AISelfCheck {
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
         }
         let legacy = try JSONDecoder().decode(BrowserSettings.self, from: Data("{}".utf8))
-        precondition(legacy.chatFontSize == 13 && !legacy.followMouseOnShow)
+        precondition(legacy.chatFontSize == 14 && !legacy.followMouseOnShow)
         for invalid in [0, 23] {
             precondition((try? JSONDecoder().decode(BrowserSettings.self, from: Data("{\"chatFontSize\":\(invalid)}".utf8))) == nil)
         }
