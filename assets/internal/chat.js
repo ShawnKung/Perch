@@ -62,6 +62,29 @@
     }
     return svg;
   }
+  function chevron() {
+    const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('class','chev'); svg.setAttribute('viewBox','0 0 12 12'); svg.setAttribute('aria-hidden','true');
+    for (const [className,d] of [['arrow-right','M4.6 2.5 8.1 6l-3.5 3.5'],['arrow-down','M2.5 4.6 6 8.1l3.5-3.5']]) {
+      const path=document.createElementNS(ns,'path'); path.setAttribute('class',className); path.setAttribute('d',d);
+      path.setAttribute('stroke','url(#perch-chevron-gradient)'); svg.append(path);
+    }
+    return svg;
+  }
+  {
+    const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('width','0'); svg.setAttribute('height','0'); svg.setAttribute('aria-hidden','true'); svg.style.position='absolute';
+    const defs=document.createElementNS(ns,'defs'), gradient=document.createElementNS(ns,'linearGradient');
+    gradient.id='perch-chevron-gradient'; gradient.setAttribute('x1','2'); gradient.setAttribute('y1','2');
+    gradient.setAttribute('x2','10'); gradient.setAttribute('y2','10'); gradient.setAttribute('gradientUnits','userSpaceOnUse');
+    for (const [offset,color] of [['0','#a9bad2'],['1','#6d8bb6']]) {
+      const stop=document.createElementNS(ns,'stop'); stop.setAttribute('offset',offset); stop.setAttribute('stop-color',color); gradient.append(stop);
+    }
+    defs.append(gradient); svg.append(defs); document.body.append(svg);
+  }
+  function summaryNode(className = '', label = '') {
+    const summary=node('summary',className); summary.append(chevron(),node('span','summary-label',label)); return summary;
+  }
   const executorPicker = window.perchAgentPicker(icon, id => send('chatExecutor', id ? {id} : {mode:'chat'}));
   function iconButton(name, label, run) {
     const b = button('',run,'icon-button'); b.append(icon(name)); b.title = label; b.setAttribute('aria-label',label); return b;
@@ -398,10 +421,10 @@
     if (identity) { badge.append(agentIcon); identity.append(badge,author); }
     const actions = node('div','message-actions');
     const refs = node('div','chips'), quote = node('blockquote'), evidence = node('details'), sources = node('div','sources');
-    const searchTitle = node('summary'); evidence.append(searchTitle,sources);
-    const reasoning = node('details'), reasoningTitle = node('summary'), reasoningText = node('div','reasoning-text');
+    const searchTitle = summaryNode(); evidence.append(searchTitle,sources);
+    const reasoning = node('details'), reasoningTitle = summaryNode(), reasoningText = node('div','reasoning-text');
     reasoning.append(reasoningTitle,reasoningText);
-    const research = node('details','research'), researchTitle = node('summary'), researchRows = node('div','research-rows');
+    const research = node('details','research'), researchTitle = summaryNode(), researchRows = node('div','research-rows');
     research.append(researchTitle,researchRows);
     anchorDisclosure(searchTitle);
     anchorDisclosure(reasoningTitle);
@@ -491,7 +514,7 @@
       const pending=ended<tasks.length;
       const label=`${ended}/${tasks.length} ${pending?'执行中':'全部完成'}`;
       preserve('signature',card.researchTitle,label,()=>{
-        card.researchTitle.replaceChildren(node('span','',`并行子任务 · ${label}`));
+        card.researchTitle.replaceChildren(chevron(),node('span','summary-label',`并行子任务 · ${label}`));
         if(pending) card.researchTitle.append(node('span','spinner'));
       });
       tasks.forEach((task,index)=>{
@@ -500,18 +523,19 @@
           row=node('details','research-row');
           const title=node('summary');
           const open=button('打开会话',event=>{event.preventDefault();event.stopPropagation();navigatePath(open.dataset.child);},'research-open');
-          title.append(node('span','research-name'),node('span','research-status'),open);
+          title.append(chevron(),node('span','research-name'),node('span','research-status'),open);
           anchorDisclosure(title);
           row.append(title,node('ol','research-events'),node('p','research-findings'));
           card.researchRows.append(row);
         }
         row.dataset.status=task.status;
         const [title,events,findings]=row.children;
-        text(title.children[0],task.title);
-        text(title.children[1],researchLabels[task.status]||'状态未知');
-        title.children[1].dataset.label=title.children[1].textContent;
-        title.children[2].hidden=!task.childID;
-        title.children[2].dataset.child=task.childID||'';
+        const name=title.querySelector('.research-name'), status=title.querySelector('.research-status'), open=title.querySelector('.research-open');
+        text(name,task.title);
+        text(status,researchLabels[task.status]||'状态未知');
+        status.dataset.label=status.textContent;
+        open.hidden=!task.childID;
+        open.dataset.child=task.childID||'';
         const steps=task.events||[];
         preserve('signature',events,signature(steps),()=>{
           events.replaceChildren(...steps.map(step=>{
@@ -531,15 +555,31 @@
   }
   function updateTool(details,tool,messageID) {
     if(!details.firstChild) {
-      details.append(node('summary'),node('pre','plain-text'),node('div','tool-files small'));
-      anchorDisclosure(details.firstChild);
+      const summary=node('summary');
+      summary.append(chevron(),node('span','tool-status'),node('span','tool-sep','·'),node('span','tool-action'),
+        node('span','tool-sep'),node('span','tool-target truncate'));
+      const body=node('div','tool-detail'), files=node('div','tool-files small');
+      details.append(summary,body,files);
+      anchorDisclosure(summary);
     }
-    details.dataset.tool=tool.id;
-    text(details.firstChild,`${toolLabels[tool.status]||tool.status} · ${tool.title}`);
+    details.dataset.tool=tool.id; details.dataset.status=tool.status;
+    const [summary,content,files]=details.children;
+    const statusLabel=toolLabels[tool.status]||tool.status;
+    text(summary.querySelector('.tool-status'),statusLabel);
+    const parts=String(tool.title||'').split(/[：:]/), action=parts.shift(), target=parts.join('：');
+    text(summary.querySelector('.tool-action'),action);
+    text(summary.querySelector('.tool-target'),target);
+    summary.children[4].hidden=!target; summary.children[5].hidden=!target;
+    summary.setAttribute('aria-label',`${statusLabel} · ${tool.title}`);
     details.classList.toggle('running',['pending','in_progress'].includes(tool.status));
-    const content = details.children[1], files = details.children[2];
-    text(content,[tool.input&&'输入\n'+tool.input,tool.detail&&'结果\n'+tool.detail].filter(Boolean).join('\n\n'));
-    content.hidden=!tool.input&&!tool.detail;
+    const rows=[tool.input&&['输入',tool.input],tool.detail&&['结果',tool.detail]].filter(Boolean);
+    content.hidden=!rows.length;
+    preserve('signature',content,signature([tool.input,tool.detail]),()=>{
+      content.replaceChildren(...rows.flatMap(([label,value],index)=>[
+        node('div','tool-detail-label'+(index?' tool-detail-label-next':''),label),
+        node('pre','tool-detail-text plain-text',value)
+      ]));
+    });
     preserve('signature',files,signature([tool.locations,tool.childLinks]),()=>{
       files.replaceChildren(...(tool.locations||[]).map(location=>{
         const a=node('a','',location.path);a.href='#';localFileLink(a,location.path,messageID);
@@ -560,7 +600,7 @@
         if(block.kind==='text') {root.classList.add('markdown');part.body=root;}
         if(block.kind==='tool') root.classList.add('agent-tool');
         if(block.kind==='thought') {
-          const title=node('summary','','思考过程'), content=node('div','reasoning-text');
+          const title=summaryNode('','思考过程'), content=node('div','reasoning-text');
           root.dataset.answerExclude='true';root.append(title,content);anchorDisclosure(title);
           Object.assign(part,{reasoning:root,reasoningText:content});
           root.open=active && index===value.agentBlocks.length-1 && !value.text;
@@ -575,7 +615,7 @@
         const start=Math.max(0,block.start), end=Math.min(value.text.length,block.end);
         markdown(part,{...value,text:value.text.slice(start,end)},running||part.active);
       } else if(block.kind==='thought') {
-        if(state.child)text(part.root.firstElementChild,running&&value.phase==='正在思考…'?'正在思考…':'思考过程');
+        if(state.child) { const label=part.root.querySelector('.summary-label'); if(label) text(label,running&&value.phase==='正在思考…'?'正在思考…':'思考过程'); }
         reasoning(part,(value.reasoning||'').slice(Math.max(0,block.start),block.end),running);
       } else if(block.kind==='session') {
         renderSessionMessage(part.root,block.sessionMessage);
@@ -646,7 +686,7 @@
     });
     card.quote.hidden = !value.quote; text(card.quote,value.quote?.text || '');
     card.evidence.hidden = !value.searchVisible;
-    text(card.searchTitle,(value.searchStatus || '联网搜索')+((value.searchSources || []).length ? ` · ${value.searchSources.length} 个来源` : ''));
+    text(card.searchTitle.querySelector('.summary-label'),(value.searchStatus || '联网搜索')+((value.searchSources || []).length ? ` · ${value.searchSources.length} 个来源` : ''));
     preserve('signature',card.sources,signature(value.searchSources),() => {
       card.sources.replaceChildren(...(value.searchSources || []).map(source => {
         const a=link('',source.url);a.title=source.title;
@@ -671,7 +711,7 @@
     }
     card.hasBody = !!value.text; card.phase = value.phase; card.hasReasoning = !!value.reasoning;
     preserve('signature',card.reasoningTitle,signature([value.phase,active,delegating]),() => {
-      card.reasoningTitle.replaceChildren(document.createTextNode((!delegating && value.phase) || '思考过程'));
+      card.reasoningTitle.replaceChildren(chevron(),node('span','summary-label',(!delegating && value.phase) || '思考过程'));
       if (active && !delegating) card.reasoningTitle.append(node('span','spinner'));
     });
     if(!timeline)reasoning(card,value.reasoning,active);
@@ -702,7 +742,7 @@
       root.replaceChildren();root.hidden=!permission;
       if(!permission)return;
       const detail=node('details'), title=node('strong','','Agent 请求授权');
-      detail.append(node('summary','','查看完整操作'),node('pre','plain-text',permission.detail));
+      detail.append(summaryNode('','查看完整操作'),node('pre','plain-text',permission.detail));
       root.append(title,node('p','',permission.title),detail);
       for(const option of permission.options){
         const choice=button(option.name,()=>{
