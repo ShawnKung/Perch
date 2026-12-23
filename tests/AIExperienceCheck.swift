@@ -2287,11 +2287,14 @@ extension AISelfCheck {
         try await Task.sleep(nanoseconds: 250_000_000)
         let tableResult = try await web.evaluateJavaScript("""
         (() => {
-          const table=document.querySelector('table'); table.querySelectorAll('th button')[1].click();
-          const ascending=table.tBodies[0].rows[0].cells[1].textContent==='2';
+          const table=document.querySelector('table'), first=()=>table.tBodies[0].rows[0].cells[1].textContent;
           table.querySelectorAll('th button')[1].click();
-          const descending=table.tBodies[0].rows[0].cells[1].textContent==='10';
-          return ascending && descending && document.querySelectorAll('.table-tools button').length===3;
+          const descending=first()==='10';
+          table.querySelectorAll('th button')[1].click();
+          const ascending=first()==='2';
+          table.querySelectorAll('th button')[1].click();
+          const reset=first()==='10' && table.querySelector('th[aria-sort]').getAttribute('aria-sort')==='none';
+          return descending && ascending && reset && !document.querySelector('.table-tools');
         })()
         """) as? Bool
         precondition(tableResult == true)
@@ -2437,7 +2440,7 @@ extension AISelfCheck {
         let viewer = AITable.open(rows: [["Name", "Description"],
             ["A", String(repeating: "长内容拉宽后应该减少换行。", count: 12)]], from: window)!
         try await wait { viewer.loaded }
-        let expanded = try await viewer.web.evaluateJavaScript("window.tableExpanded && document.querySelectorAll('.table-tools button').length===2") as? Bool
+        let expanded = try await viewer.web.evaluateJavaScript("window.tableExpanded && !document.querySelector('.table-tools')") as? Bool
         precondition(expanded == true && viewer.window.level == window.level)
         try await AIChatPageSelfCheck.resizeTable(viewer.web, world: .page)
         viewer.window.close()

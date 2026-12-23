@@ -701,6 +701,9 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.check(web, """
             [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool,text'
             """, "工具调用顺序未保留")
+        try await AIChatPageSelfCheck.check(web, """
+            [...document.querySelectorAll('.assistant:last-of-type .message-timeline [data-block="thought"]')].every(e=>!e.open)
+            """, "思考结束后未自动收起")
         _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"]').scrollIntoView({block:'center'})")
         try await fixture.click(".assistant:last-of-type [data-tool='read'] summary", web: web)
         _ = try await web.callAsyncJavaScript(

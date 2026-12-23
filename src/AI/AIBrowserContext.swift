@@ -98,8 +98,13 @@ final class AIBrowserAccess {
     }
 
     static let navigationTools = ["open_page", "read_page", "scroll_page", "close_page"]
+    nonisolated static let openPageLimit = 8
     static let referenceInstructions = "用户问「这里」「这个页面」或已引用网页时，只使用引用正文或 get_page_html 读取原标签当前已加载的 DOM。不得重新打开、刷新、搜索或另行抓取引用的同一个页面。原页面不可用或所需区域尚未渲染时，请用户在原标签显示该区域后重新引用。"
-    static let navigationInstructions = "仅在任务需要访问另一个网页时，调用 open_page 在 Perch 后台打开它；不可用于重新打开已引用的页面。使用返回的 page_id 调用 read_page、scroll_page（up/down）或 close_page，仅本轮有效。用户接管后停止操作该页，直到用户交还。如需访问引用网页里的目标链接，先用 get_page_html 从原标签取得链接。timeout 仍可能包含已渲染内容。不点击、不输入。"
+    static let navigationInstructions = "仅在任务需要访问另一个网页时，调用 open_page 在 Perch 后台打开它；不可用于重新打开已引用的页面。本轮同时打开的 Agent 网页总数最多 \(openPageLimit) 个，这些页面会一直占用名额，直到调用 close_page 关闭；剩余名额按 \(openPageLimit) 减去当前仍打开的页面数计算，不是每批重新获得 \(openPageLimit) 个。需要访问多个网页时，先列出待访问网址并按剩余名额分批：在同一轮并行调用 open_page 批量打开本批全部网页，然后读取并处理本批内容（open_page 已返回视口正文，可按需调用 read_page、scroll_page）；本批处理完后，必须在同一轮并行调用 close_page 关闭本批释放名额，之后才能发起下一批 open_page。未关闭本批前不得继续发起下一批 open_page；已开满 \(openPageLimit) 个时新的 open_page 会失败，每批数量不得超过当前剩余名额。使用返回的 page_id 调用 read_page、scroll_page（up/down）或 close_page，仅本轮有效。用户接管后停止操作该页，直到用户交还。如需访问引用网页里的目标链接，先用 get_page_html 从原标签取得链接。timeout 仍可能包含已渲染内容。不点击、不输入。"
+
+    private func openPages(in store: Store) -> [Tab] {
+        store.tabs.filter { store.agentPageUses[$0.id]?.turn == turnID }
+    }
 
     private func navigate(_ name: String, args: [String: String]) async throws -> String {
         try Task.checkCancellation()
@@ -112,7 +117,16 @@ final class AIBrowserAccess {
             if let page = AIController.pageURL(url), referencedURLs.contains(page) {
                 throw PerchError("这是已引用的页面，请用 get_page_html 读取原标签；原页面不可用时请用户重新引用。")
             }
-            guard agentPages.count < 30 else { throw PerchError("本轮打开的网页已达上限。") }
+            let open = openPages(in: store)
+            guard open.count < Self.openPageLimit else {
+                return Self.json([
+                    "error": "本轮同时打开的网页已达上限（\(Self.openPageLimit) 个），名额不会因分批重置。请先用 close_page 关闭已读完或不再需要的页面释放名额，再打开下一批 open_page。",
+                    "open_pages": open.map { tab -> [String: Any] in
+                        ["page_id": tab.id.uuidString, "title": tab.title,
+                         "url": agentPages[tab.id].map(Self.safeURL) ?? tab.address]
+                    }
+                ])
+            }
             id = store.openAgentPage(url, turn: turnID); agentPages[id] = url; direction = nil
         case "scroll_page", "read_page", "close_page":
             let scroll = name == "scroll_page"

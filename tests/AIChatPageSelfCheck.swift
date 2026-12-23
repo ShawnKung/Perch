@@ -176,10 +176,10 @@ enum AIChatPageSelfCheck {
             document.querySelectorAll('table')[1].querySelector('col').style.width==='220px' &&
             document.querySelectorAll('table')[1].querySelectorAll('col')[1].style.width==='320px'
             """, "相同表头的多个表格串用了列宽")
-        if storageOnly {
-            _ = try await web.callAsyncJavaScript("document.querySelector('.markdown .table-tools button:last-child').click()",
-                arguments: [:], in: nil, contentWorld: .defaultClient)
-        } else { try await fixture.click(".markdown .table-tools button:last-child", web: web) }
+        _ = try await web.callAsyncJavaScript("""
+            const table=document.querySelector('.markdown table');
+            window.perchTableAction?.(table?.dataset.perchTable, 'expand');
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AISelfCheck.wait { NSApp.windows.contains(where: { ($0.delegate as? AITable)?.loaded == true }) }
         let viewer = NSApp.windows.compactMap { $0.delegate as? AITable }.first(where: { $0.loaded })!
         defer { viewer.window.close() }
@@ -276,6 +276,74 @@ enum AIChatPageSelfCheck {
         precondition(fixture.store.chatOwner == owner && fixture.store.ai.sessions[owner]!.messages.map(\.id) == messages)
         print("PASS: actual Chat right click replaces Reload with Markdown export, opens the native save sheet and cancels without changing the conversation")
     }
+    static func tableMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
+        NSApp.activate(ignoringOtherApps: true)
+        fixture.panel.focusWindow()
+        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
+        let tracking = MenuTracking()
+        let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                           object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                tracking.menu = menu
+                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        if let index = menu.items.firstIndex(where: { $0.title == "复制单元格" }) {
+                            menu.performActionForItem(at: index)
+                        }
+                        menu.cancelTrackingWithoutAnimation()
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification,
+                                                         object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { tracking.ended = true }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(begin)
+            NotificationCenter.default.removeObserver(end)
+        }
+        func openMenu(selectText: Bool) async throws -> [String] {
+            tracking.menu = nil; tracking.ended = false
+            _ = try await web.callAsyncJavaScript("""
+                const cell=document.querySelector('.markdown table tbody td');
+                cell.scrollIntoView({block:'center'});
+                getSelection().removeAllRanges();
+                if (select) {
+                  const range=document.createRange(); range.selectNodeContents(cell);
+                  getSelection().addRange(range);
+                }
+                return true;
+                """, arguments: ["select": selectText], in: nil, contentWorld: .defaultClient)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            let point = try await fixture.point(".markdown table tbody td", web: web)
+            let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+            let local = web.convert(point, from: nil)
+            DispatchQueue.main.async { (web.hitTest(local) ?? web).rightMouseDown(with: event) }
+            try await AISelfCheck.wait { tracking.menu != nil && tracking.ended }
+            return tracking.menu?.items.map(\.title) ?? []
+        }
+        let unselected = try await openMenu(selectText: false)
+        guard let copyCell = unselected.firstIndex(of: "复制单元格"),
+              let copyTable = unselected.firstIndex(of: "复制表格"),
+              let csv = unselected.firstIndex(of: "导出 CSV"),
+              let expand = unselected.firstIndex(of: "展开"),
+              let export = unselected.firstIndex(of: "导出为 Markdown"),
+              copyCell < copyTable, copyTable < csv, csv < expand, expand < export else {
+            throw PerchError("Table context menu was not merged with export: \(unselected)")
+        }
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string) == "Beta" }
+        let selected = try await openMenu(selectText: true)
+        guard !selected.contains("复制单元格"), selected.contains("复制表格"), selected.contains("导出 CSV"),
+              selected.contains("展开"), selected.contains("导出为 Markdown") else {
+            throw PerchError("Selected table text must keep native copy instead of cell copy: \(selected)")
+        }
+        print("PASS: table right click merges table actions with native menu and only adds cell copy without selection")
+    }
     static func click(_ label: String, within selector: String, fixture: HomePageFixture, web: WKWebView) async throws {
         _ = try await web.callAsyncJavaScript("""
             document.querySelectorAll('[data-test-target]').forEach(e=>e.removeAttribute('data-test-target'));
@@ -351,12 +419,15 @@ enum AIChatPageSelfCheck {
         try await fixture.focus()
         defer { NSCursor.arrow.set() }
         var restorations = 0, restoredArrow = false
+        var lastCursor: NSCursor?
         var focusLosses = 0
         let focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
             object: fixture.panel, queue: .main) { _ in focusLosses += 1 }
         defer { NotificationCenter.default.removeObserver(focusObserver) }
-        let tracker = AIWebHoverTracker(web: web, world: .defaultClient) {
-            NSCursor.arrow.set()
+        let tracker = AIWebHoverTracker(web: web, world: .defaultClient) { cursor in
+            lastCursor = cursor
+            guard cursor == .arrow else { return }
+            cursor.set()
             restoredArrow = NSCursor.current == NSCursor.arrow
             restorations += 1
         }
@@ -410,6 +481,21 @@ enum AIChatPageSelfCheck {
                 }
             }
         }
+        // Reproduce a cursor crossing from a grab surface into blank space and the text editor.
+        _ = try await web.callAsyncJavaScript("""
+            const probe = document.createElement('div');
+            probe.id = 'fixture-cursor-probe';
+            probe.style.cssText = 'position:fixed;top:15%;left:15%;width:80px;height:40px;z-index:9999;display:flex';
+            probe.innerHTML = '<div id="fixture-grab" style="width:40px;cursor:grab"></div><div id="fixture-blank" style="width:40px"></div>';
+            document.body.append(probe);
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        for (selector, cursor) in [("#fixture-grab", NSCursor.openHand), ("#fixture-blank", .arrow), ("#composer", .iBeam)] {
+            lastCursor = nil
+            fixture.mouse(.mouseMoved, at: try await fixture.point(selector, web: web))
+            try await AISelfCheck.wait { lastCursor == cursor }
+        }
+        _ = try await web.callAsyncJavaScript("document.querySelector('#fixture-cursor-probe').remove();",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
         // Hold a toolbar reply until a later native text event has been processed.
         _ = try await web.callAsyncJavaScript("""
             window.fixtureCursorHover=window.updateChatHover;
@@ -430,7 +516,7 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         _ = try await web.callAsyncJavaScript("return true;", arguments: [:], in: nil, contentWorld: .defaultClient)
         guard restorations == restorationsBeforeRelease else { throw PerchError("Toolbar hover restored a cursor after the later text event") }
-        print("PASS: native toolbar mouse events restore arrow from hand/I-beam; later text events invalidate delayed restoration")
+        print("PASS: native cursor follows toolbar, grab surface, blank space and text; stale replies cannot override the new position")
     }
     static func run(baseURL: String? = nil, styleOnly: Bool = false, quoteOnly: Bool = false) async throws {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {
@@ -500,7 +586,7 @@ enum AIChatPageSelfCheck {
         if CommandLine.arguments.contains("--table-resize-only") {
             try await waitFor(web, "document.querySelectorAll('.table-resize').length===2")
             try await click("名称", within: ".markdown table", fixture: fixture, web: web)
-            try await check(web, "document.querySelector('tbody tr td').textContent==='Alpha'", "拖动前表格排序失效")
+            try await check(web, "document.querySelector('tbody tr td').textContent==='Beta'", "拖动前表格排序失效")
             try await resizeTable(web, world: .defaultClient)
             let widths = try await web.callAsyncJavaScript("""
                 return [...document.querySelectorAll('col')].map(col=>col.style.width);
@@ -520,10 +606,11 @@ enum AIChatPageSelfCheck {
             try await check(web, """
                 JSON.stringify([...document.querySelectorAll('col')].map(col=>col.style.width))===JSON.stringify(widths)
                 """, "聊天正文更新丢失列宽", arguments: ["widths": widths])
-            try await click("复制表格", within: ".markdown", fixture: fixture, web: web)
-            guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else {
-                throw PerchError("Column resizing changed table copy data")
-            }
+            _ = try await web.callAsyncJavaScript("""
+                const table=document.querySelector('.markdown table');
+                window.perchTableAction?.(table?.dataset.perchTable, 'copyTable');
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("Beta\t2") == true }
             print("PASS: actual Chat message rerender retains column widths and table copy data")
             try await AISelfCheck.wait {
                 store.ai.sessions[owner]?.messages.first(where: { $0.role == "assistant" })?.tableWidths?.isEmpty == false
@@ -531,6 +618,8 @@ enum AIChatPageSelfCheck {
             try await tablePersistence(store.ai.sessions[owner]!)
             return
         }
+        try await fixture.click(".assistant .task-process-header", web: web)
+        try await waitFor(web, "document.querySelector('.assistant .task-process').classList.contains('open')")
         try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
@@ -546,6 +635,7 @@ enum AIChatPageSelfCheck {
                 getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
             """)
         try await fixture.click(".research:not([hidden]) > summary", web: web)
+        try await waitFor(web, "!document.querySelector('.research:not([hidden])').open")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应能再次收起")
         if CommandLine.arguments.contains("--chat-research-only") {
             let tabIDs = store.tabs.map(\.id)
@@ -793,6 +883,41 @@ enum AIChatPageSelfCheck {
               if(text.textContent!=='第二段思考\n保留段内换行')throw new Error('Thought after tool displays a leading blank line');
             } finally {window.perchUpdate(saved);}
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await web.callAsyncJavaScript(#"""
+            const saved=window.fixtureState, template=saved.messages.find(m=>m.role==='assistant');
+            const state=JSON.parse(JSON.stringify(saved)), message={...JSON.parse(JSON.stringify(template)),
+                id:'thinking-collapse-fixture',text:'',reasoning:'推理内容',phase:'正在思考…',agentBlocks:null,agentTools:[]};
+            state.busy=true; state.messages=[...state.messages,message];
+            try {
+              window.perchUpdate(state);
+              const reasoning=document.querySelector('[data-id="thinking-collapse-fixture"] .reasoning-text').parentElement;
+              const box=reasoning.closest('.task-process');
+              if(!reasoning.open || !box.classList.contains('open'))throw new Error('Reasoning and running process box should start expanded');
+              message.phase='正在处理工具…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded by default');
+              message.phase='正在思考…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded for thinking before body');
+              message.text='开始回答'; message.phase='正在生成…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded inside the collapsed task box');
+              if(box.classList.contains('open'))throw new Error('Task process box should collapse when body starts');
+
+              const timeline={...JSON.parse(JSON.stringify(template)),id:'timeline-collapse-fixture',text:'',reasoning:'思考',
+                  phase:'正在思考…',agentTools:[],agentBlocks:[{id:'thought',kind:'thought',start:0,end:2}]};
+              state.messages=[...saved.messages,timeline];
+              window.perchUpdate(state);
+              const thought=document.querySelector('[data-id="timeline-collapse-fixture"] [data-block="thought"]');
+              const timelineBox=thought.closest('.task-process');
+              if(!thought.open || !timelineBox.classList.contains('open'))throw new Error('Active thought block and process box should start expanded');
+              timeline.text='正文'; timeline.phase='正在生成…';
+              timeline.agentBlocks=[...timeline.agentBlocks,{id:'answer',kind:'text',start:0,end:2}];
+              window.perchUpdate(state);
+              if(!thought.open)throw new Error('Thought block should stay expanded inside the collapsed process box');
+              if(timelineBox.classList.contains('open'))throw new Error('Timeline process box should collapse when body starts');
+            } finally {window.perchUpdate(saved);}
+            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, """
             document.querySelectorAll('.markdown math').length===2 &&
             document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
@@ -815,6 +940,7 @@ enum AIChatPageSelfCheck {
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
         try await exportMenuChecks(fixture: fixture, web: web)
+        try await tableMenuChecks(fixture: fixture, web: web)
         try await check(web, """
             (() => {
                 const table=document.querySelector('.markdown table'), link=document.querySelector('.source-citation');
@@ -911,6 +1037,7 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, "window.fixtureSearchBottomGap < 2", "搜索展开夹具必须从底部开始")
         try await fixture.click(".assistant details:has(.sources) summary", web: web)
+        try await waitFor(web, "document.querySelector('.assistant .sources').parentElement.open && !document.querySelector('.assistant .sources').parentElement.style.overflow")
         try await check(web, """
             document.querySelector('.assistant .sources').parentElement.open &&
                 document.querySelector('.assistant .sources').clientHeight===220 &&
@@ -939,6 +1066,7 @@ enum AIChatPageSelfCheck {
             throw PerchError("Native search scrolling: \(diagnostic ?? "none"); \(error)")
         }
         try await fixture.click(".assistant details:has(.sources) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.assistant .sources').parentElement.open")
         try await check(web, "!document.querySelector('.assistant .sources').parentElement.open", "搜索结果无法收起")
         _ = try await web.evaluateJavaScript("""
             document.querySelector('.assistant').style.removeProperty('margin-top');
@@ -1371,9 +1499,16 @@ enum AIChatPageSelfCheck {
 
     static func richContent(fixture sourceFixture: HomePageFixture, web sourceWeb: AIChatWebView, owner: UUID) async throws {
         try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
-        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格排序失效")
-        try await click("复制表格", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
-        guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else { throw PerchError("Table copy missed bridge") }
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta'", "表格降序失效")
+        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格升序失效")
+        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta' && document.querySelector('.markdown tbody tr td').closest('table').querySelector('th').getAttribute('aria-sort')==='none'", "表格取消排序未恢复原始顺序")
+        _ = try await sourceWeb.callAsyncJavaScript("""
+            const table=document.querySelector('.markdown table');
+            window.perchTableAction?.(table?.dataset.perchTable, 'copyTable');
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("Beta\t2") == true }
         try await resizeTable(sourceWeb, world: .defaultClient)
         try await click("复制代码", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
         guard NSPasteboard.general.string(forType: .string)?.contains("print(\"fixture\")") == true else { throw PerchError("Code copy missed bridge") }
@@ -1444,9 +1579,16 @@ enum AIChatPageSelfCheck {
         try await waitFor(web, "window.fixtureSandbox?.parentBlocked===true && window.fixtureSandbox?.bridge===false")
         guard ai.drafts[owner] == "保留草稿" else { throw PerchError("Child frame changed the host draft") }
         try await check(web, "!document.body.dataset.escaped", "文件预览越过沙箱")
-        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "历史思考区应默认折叠")
+        try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
+                        "历史思考区应默认展开且有高度限制")
+        try await fixture.click(".message:first-of-type .task-process-header", web: web)
+        try await waitFor(web, "document.querySelector('.message:first-of-type .task-process').classList.contains('open')")
         _ = try await web.evaluateJavaScript("document.querySelector('.reasoning-text').previousElementSibling.scrollIntoView({block:'center'})")
         try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
+        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "原生点击未折叠思考区")
+        try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "document.querySelector('.reasoning-text').parentElement.open")
         try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
                         "原生点击未展开有界思考区")
         _ = try await web.callAsyncJavaScript("""
@@ -1460,6 +1602,7 @@ enum AIChatPageSelfCheck {
                         "草稿刷新丢失思考展开状态或选区")
         _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
         try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
         try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "思考区无法再次折叠")
         print("PASS: native reasoning disclosure retains its bounded height, manual state and selected text across draft updates")
         try await click("显示变更", within: ".message:last-of-type .file", fixture: fixture, web: web)

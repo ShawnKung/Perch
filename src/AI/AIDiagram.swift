@@ -26,7 +26,7 @@ final class AIDiagram: NSObject, WKScriptMessageHandler, WKNavigationDelegate, N
         self.svg = svg; self.source = source
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        web = WKWebView(frame: .zero, configuration: config)
+        web = AIMarkdownWindowWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
@@ -106,8 +106,24 @@ final class AIDiagram: NSObject, WKScriptMessageHandler, WKNavigationDelegate, N
             }
         }
     }
-    static func imageMenu(svg: String, web: WKWebView) -> NSMenu {
+    private final class OpenDiagramAction: NSObject {
+        let svg: String
+        let source: String
+        weak var web: WKWebView?
+        init(svg: String, source: String, web: WKWebView) {
+            self.svg = svg; self.source = source; self.web = web
+        }
+        @objc func openDiagram(_ sender: Any?) {
+            _ = AIDiagram.open(svg: svg, source: source, from: web?.window)
+        }
+    }
+    static func imageMenu(svg: String, source: String, canOpen: Bool, web: WKWebView) -> NSMenu {
         let menu = NSMenu()
+        if canOpen {
+            let action = OpenDiagramAction(svg: svg, source: source, web: web)
+            let item = menu.addItem(withTitle: "在窗口中打开", action: #selector(OpenDiagramAction.openDiagram(_:)), keyEquivalent: "")
+            item.target = action; item.representedObject = action
+        }
         let action = SaveImageAction(svg: svg, web: web)
         let item = menu.addItem(withTitle: "保存为图片…", action: #selector(SaveImageAction.saveImage(_:)), keyEquivalent: "")
         item.target = action; item.representedObject = action
@@ -117,7 +133,9 @@ final class AIDiagram: NSObject, WKScriptMessageHandler, WKNavigationDelegate, N
         guard let svg = body["diagramMenu"] as? String, let x = body["x"] as? Double,
               let y = body["y"] as? Double, x.isFinite, y.isFinite else { return }
         let point = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y)
-        imageMenu(svg: svg, web: web).popUp(positioning: nil, at: point, in: web)
+        let source = body["diagramSource"] as? String ?? ""
+        let canOpen = body["canOpen"] as? Bool == true
+        imageMenu(svg: svg, source: source, canOpen: canOpen, web: web).popUp(positioning: nil, at: point, in: web)
     }
     private static func report(_ error: Error, window: NSWindow?) {
         let alert = NSAlert(); alert.messageText = "无法保存或显示图表"

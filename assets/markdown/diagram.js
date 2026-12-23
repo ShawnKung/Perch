@@ -31,6 +31,7 @@ window.diagramPNG = async svgText => {
 window.makeDiagram = (svgText, source, viewer = false) => {
   const card = document.createElement('section'); card.className = 'mermaid-diagram' + (viewer ? ' diagram-viewer' : '');
   const toolbar = document.createElement('div'); toolbar.className = 'diagram-toolbar';
+  const content = document.createElement('div'); content.className = 'diagram-content';
   const image = document.createElement('div'); image.className = 'diagram-image';
   image.innerHTML = DOMPurify.sanitize(svgText, {USE_PROFILES:{svg:true,svgFilters:true}, FORBID_TAGS:['foreignObject']});
   const svg = image.querySelector('svg');
@@ -54,40 +55,78 @@ window.makeDiagram = (svgText, source, viewer = false) => {
     element.dataset.action = action; element.textContent = label; element.onclick = click;
     container.append(element); return element;
   };
-  const modeControl = document.createElement('div'); modeControl.className = 'diagram-mode'; toolbar.append(modeControl);
-  const toggle = button('mode', '', () => mode(sourcePane.hidden), modeControl);
-  toggle.className = 'diagram-switch'; toggle.setAttribute('role', 'switch'); toggle.setAttribute('aria-label', '显示源码');
-  const modeLabel = document.createElement('span'); modeLabel.className = 'diagram-mode-label'; modeControl.append(modeLabel);
+  const modeControl = button('mode', '', () => mode(!currentMode));
+  modeControl.className = 'diagram-mode';
+  modeControl.setAttribute('role', 'switch'); modeControl.setAttribute('aria-label', '显示 Mermaid 代码');
+  const modeSegment = (label, drawing) =>
+    `<span><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">${drawing}</svg>${label}</span>`;
+  modeControl.innerHTML =
+    modeSegment('图片', '<rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="6" cy="6" r="1"/><path d="m3 12 4-4 2 2 2-2 2 2"/>') +
+    modeSegment('代码', '<path d="m5 4.5-3.5 3.5L5 11.5m6-7 3.5 3.5-3.5 3.5M9 3l-2 10"/>');
   const copy = button('copy', '复制源码', () => {send({copy:source}); copy.textContent = '已复制';}, sourceToolbar);
   image.oncontextmenu = event => {
     event.preventDefault();
-    send({diagramMenu:cleanSVG, x:event.clientX, y:event.clientY});
+    send({diagramMenu:cleanSVG, diagramSource:source, canOpen:!viewer, x:event.clientX, y:event.clientY});
   };
-  let fit = () => {};
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let currentMode, finishTransition;
   const zoomButtons = [];
   function mode(isSource) {
+    if (currentMode === isSource) return;
+    finishTransition?.();
+    const previous = currentMode === undefined ? null : (currentMode ? sourcePane : image);
+    const next = isSource ? sourcePane : image;
+    currentMode = isSource;
     image.hidden = isSource; sourcePane.hidden = !isSource;
-    toggle.setAttribute('aria-checked', String(isSource)); modeLabel.textContent = isSource ? '源码' : '图片';
+    modeControl.setAttribute('aria-checked', String(isSource));
     zoomButtons.forEach(b => b.disabled = isSource);
-    if (!isSource && viewer) requestAnimationFrame(fit);
+    if (!previous || reducedMotion.matches) return;
+    previous.inert = true;
+    previous.classList.add('diagram-leaving');
+    const timing = {duration:180, easing:'ease-in-out'};
+    const leaving = previous.animate([{opacity:1}, {opacity:0}], timing);
+    const entering = next.animate([{opacity:0}, {opacity:1}], timing);
+    finishTransition = () => {
+      previous.classList.remove('diagram-leaving');
+      previous.inert = false;
+      leaving.cancel(); entering.cancel();
+      finishTransition = null;
+    };
+    leaving.onfinish = finishTransition;
   }
   {
-    let scale = 1, x = 0, y = 0, drag = null, dragged = false, baseline = null, fittedWidth = 0;
+    let scale = 1, x = 0, y = 0, drag = null, dragged = false, baseline = null, fittedWidth = 0, fittedHeight = 0;
     const box = svg.viewBox.baseVal;
     const width = box.width || parseFloat(svg.getAttribute('width')) || 800;
     const height = box.height || parseFloat(svg.getAttribute('height')) || 600;
     svg.style.width = width + 'px'; svg.style.height = height + 'px'; svg.style.maxWidth = 'none';
-    let reset;
+    let wheelFrame = 0, wheelScale, wheelPoint, wheelTime;
+    const stopWheelZoom = () => {
+      cancelAnimationFrame(wheelFrame); wheelFrame = 0;
+    };
     const apply = () => {
       svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`; card.dataset.scale = scale;
-      if (!viewer && reset) reset.hidden = !baseline ||
-        (Math.abs(scale - baseline.scale) < 0.00001 && Math.abs(x - baseline.x) < 0.01 && Math.abs(y - baseline.y) < 0.01);
+      const label = `${Math.round(100 * scale / (baseline ?? scale))}%`;
+      if (reset.textContent !== label) reset.textContent = label;
     };
-    const zoom = (factor, px = image.clientWidth / 2, py = image.clientHeight / 2) => {
-      const next = Math.max(0.05, Math.min(8, scale * factor));
+    const clampScale = value => Math.max(0.05, Math.min(8, value));
+    const zoomTo = (next, px = image.clientWidth / 2, py = image.clientHeight / 2) => {
       x = px - (px - x) * next / scale; y = py - (py - y) * next / scale; scale = next; apply();
     };
-    fit = () => {
+    const stepWheelZoom = now => {
+      const remaining = wheelScale - scale;
+      if (Math.abs(remaining) < scale * 0.001) {
+        wheelFrame = 0; zoomTo(wheelScale, ...wheelPoint); return;
+      }
+      zoomTo(scale + remaining * (1 - Math.exp(-Math.max(0, now - wheelTime) / 45)), ...wheelPoint);
+      wheelTime = now;
+      wheelFrame = requestAnimationFrame(stepWheelZoom);
+    };
+    const zoomBy = factor => {
+      stopWheelZoom(); zoomTo(clampScale(scale * factor));
+    };
+    const fit = () => {
+      stopWheelZoom();
       if (image.hidden) return;
       if (viewer) {
         scale = Math.max(0.05, Math.min(2, (image.clientWidth - 48) / width, (image.clientHeight - 48) / height));
@@ -97,39 +136,101 @@ window.makeDiagram = (svgText, source, viewer = false) => {
         image.style.height = (height * scale + 20) + 'px'; y = 10;
       }
       x = (image.clientWidth - width * scale) / 2;
-      baseline = {scale, x, y}; fittedWidth = image.clientWidth; apply();
+      baseline = scale; fittedWidth = image.clientWidth; fittedHeight = image.clientHeight; apply();
     };
     if (viewer) {
-      zoomButtons.push(button('zoom-out', '−', () => zoom(1 / 1.25)), button('zoom-in', '＋', () => zoom(1.25)),
-        button('reset', '还原', fit));
+      zoomButtons.push(button('zoom-out', '−', () => zoomBy(1 / 1.25)), button('zoom-in', '＋', () => zoomBy(1.25)));
       zoomButtons[0].setAttribute('aria-label', '缩小图表'); zoomButtons[1].setAttribute('aria-label', '放大图表');
+    }
+    let dragListeners, suppressReset = false;
+    const reset = button('reset', '100%', event => {
+      if (!suppressReset || event.detail === 0) fit();
+    });
+    reset.className = 'diagram-scale';
+    reset.setAttribute('aria-description', '向上或向下拖动以缩放；单击以还原');
+    reset.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const {pointerId, clientY} = event;
+      dragListeners?.abort();
+      const listeners = dragListeners = new AbortController();
+      const options = {capture:true, signal:listeners.signal};
+      let previousDistance = 0;
+      suppressReset = false;
+      // Track the drag without locking WebKit's cursor to the zoom button.
+      window.addEventListener('pointermove', move => {
+        if (move.pointerId !== pointerId) return;
+        if (!(move.buttons & 1) || !reset.isConnected || reset.disabled) {
+          listeners.abort(); return;
+        }
+        const distance = clientY - move.clientY;
+        if (!suppressReset && Math.abs(distance) < 3) return;
+        suppressReset = true;
+        zoomBy(Math.exp((distance - previousDistance) * 0.01));
+        previousDistance = distance;
+      }, options);
+      const end = release => { if (release.pointerId === pointerId) listeners.abort(); };
+      window.addEventListener('pointerup', end, options);
+      window.addEventListener('pointercancel', end, options);
+      window.addEventListener('blur', () => listeners.abort(), {signal:listeners.signal});
+    };
+    zoomButtons.push(reset);
+    if (viewer) {
       button('fullscreen', '全屏', () => send({fullscreen:true}));
     } else {
-      reset = button('reset', '还原', event => {event.stopPropagation(); fit();}, image);
-      reset.className = 'diagram-reset'; reset.hidden = true;
-      image.onclick = event => {
-        if (dragged) {dragged = false; return;}
-        if (!event.ctrlKey) send({diagram:cleanSVG, source});
-      };
-      image.title = '滚轮缩放，拖动平移，点击放大';
+      const open = button('open', '', () => send({diagram:cleanSVG, source}));
+      open.className = 'diagram-open';
+      open.title = '在窗口中打开';
+      open.setAttribute('aria-label', open.title);
+      open.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="8.5" height="8.5" rx="1.5"/><path d="M8 5h3m0 0v3m0-3L8 8M2 6.5v6A1.5 1.5 0 0 0 3.5 14h6"/></svg>';
     }
+    let gesture, pointer;
+    const anchor = event => {
+      const rect = image.getBoundingClientRect();
+      const px = event.clientX - rect.left, py = event.clientY - rect.top;
+      if (px >= 0 && px < rect.width && py >= 0 && py < rect.height) return [px, py];
+      return pointer ?? [image.clientWidth / 2, image.clientHeight / 2];
+    };
     image.addEventListener('wheel', event => {
-      event.preventDefault(); const rect = image.getBoundingClientRect();
-      zoom(Math.exp(-event.deltaY * 0.008), event.clientX - rect.left, event.clientY - rect.top);
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? image.clientHeight : 1;
+      if (event.ctrlKey) {
+        if (gesture || !event.deltaY) return;
+        wheelScale = clampScale((wheelFrame ? wheelScale : scale) * Math.exp(-event.deltaY * unit * 0.0025));
+        wheelPoint = anchor(event);
+        if (reducedMotion.matches) {
+          stopWheelZoom(); zoomTo(wheelScale, ...wheelPoint);
+        } else if (!wheelFrame && wheelScale !== scale) {
+          wheelTime = performance.now(); wheelFrame = requestAnimationFrame(stepWheelZoom);
+        }
+      } else {
+        stopWheelZoom();
+        x -= event.deltaX * unit; y -= event.deltaY * unit; apply();
+      }
     }, {passive:false});
-    let gestureScale = 1;
-    image.addEventListener('gesturestart', event => {event.preventDefault(); gestureScale = 1;});
+    // WebKit can deliver native gesture events instead of Ctrl-wheel.
+    image.addEventListener('gesturestart', event => {
+      event.preventDefault(); stopWheelZoom(); gesture = {scale:1, point:anchor(event)};
+    }, {passive:false});
     image.addEventListener('gesturechange', event => {
-      event.preventDefault(); zoom(event.scale / gestureScale); gestureScale = event.scale;
-    });
-    image.addEventListener('gestureend', () => {gestureScale = 1;});
+      if (!gesture || !Number.isFinite(event.scale) || event.scale <= 0) return;
+      event.preventDefault();
+      zoomTo(clampScale(scale * event.scale / gesture.scale), ...gesture.point);
+      gesture.scale = event.scale;
+    }, {passive:false});
+    image.addEventListener('gestureend', event => {
+      event.preventDefault(); gesture = null;
+    }, {passive:false});
+    image.addEventListener('pointerleave', () => {pointer = null;});
     image.onpointerdown = event => {
       if (event.button !== 0 || event.ctrlKey || event.target.closest('button')) return;
+      stopWheelZoom();
       dragged = false;
       drag = {id:event.pointerId, px:event.clientX, py:event.clientY, x, y};
       image.setPointerCapture(event.pointerId); image.classList.add('dragging'); event.preventDefault();
     };
     image.onpointermove = event => {
+      pointer = anchor(event);
       if (!drag || event.pointerId !== drag.id) return;
       if (!dragged && Math.hypot(event.clientX - drag.px, event.clientY - drag.py) < 3) return;
       dragged = true;
@@ -138,9 +239,10 @@ window.makeDiagram = (svgText, source, viewer = false) => {
     const release = () => {drag = null; image.classList.remove('dragging');};
     image.onpointerup = release; image.onpointercancel = release; image.onlostpointercapture = release;
     new ResizeObserver(() => {
-      if (viewer || !baseline || image.clientWidth !== fittedWidth) fit();
+      if (!baseline || image.clientWidth !== fittedWidth || (viewer && image.clientHeight !== fittedHeight)) fit();
       if (!viewer) window.updateDiagramBounds?.();
     }).observe(image);
   }
-  card.append(toolbar, image, sourcePane); mode(false); return card;
+  content.append(image, sourcePane);
+  card.append(toolbar, content); mode(false); return card;
 };

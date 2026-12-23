@@ -53,6 +53,11 @@ struct AIChatPage: NSViewRepresentable {
 // The bridge owns presentation and native actions; requests and drafts remain in AIController.
 @MainActor
 final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, NSMenuItemValidation {
+    private static let timestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
     weak var store: Store?
     private var controllerAI: AIController?
     private(set) var owner = AIController.homeID
@@ -249,7 +254,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 if attachment.isImage, let image = thumbnail(for: attachment) { item["thumbnail"] = image }
                 return item
             }
-            result["timestamp"] = message.timestamp?.formatted(date: .numeric, time: .standard) ?? ""
+            result["timestamp"] = message.timestamp.map { Self.timestampFormatter.string(from: $0) } ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
             result["phase"] = value.requestID != nil && message.id == value.messages.last?.id ? (value.phase ?? .waiting).title : ""
             result["versions"] = Dictionary(uniqueKeysWithValues: (message.generatedFiles ?? []).map {
@@ -350,6 +355,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["sendWithCommand"] = store.settings.aiSendWithCommand
         state["revealDuration"] = store.settings.aiRevealDuration
         state["revealWidth"] = store.settings.aiRevealWidth
+        state["expandTaskProcess"] = store.settings.aiExpandTaskProcess
         state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
             "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
         state["chatAgents"] = ai.providers.filter { $0.agent?.enabled == true }.map {
@@ -427,11 +433,17 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     func extendContextMenu(_ menu: NSMenu) {
         let index = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
         if let index { menu.removeItem(at: index) }
+        var insertion = index ?? menu.items.count
+        let beforeTable = insertion
+        insertion = markdown.extendTableMenu(menu, before: insertion)
+        if insertion != beforeTable, insertion > 0 {
+            menu.insertItem(.separator(), at: insertion); insertion += 1
+        }
         let item = NSMenuItem(title: "导出为 Markdown", action: #selector(exportFromMenu), keyEquivalent: "")
         item.target = self; item.isEnabled = !session.messages.isEmpty
         item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
         item.showImageIfSupported()
-        menu.insertItem(item, at: index ?? menu.items.count)
+        menu.insertItem(item, at: insertion)
     }
     @objc private func exportFromMenu() { exportMarkdown() }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

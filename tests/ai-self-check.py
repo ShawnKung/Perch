@@ -237,7 +237,7 @@ class Provider(BaseHTTPRequestHandler):
             )
             offered = payload.get("tools", [])
             if self.path == "/agent-pages/chat/completions":
-                self.agent_browsing_reply(offered, last, content)
+                self.agent_browsing_reply(offered, last, content, payload)
                 return
             if self.path == "/research/chat/completions":
                 self.research_reply(payload, content, tool_result)
@@ -835,11 +835,47 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
 
-    def agent_browsing_reply(self, offered, last, content):
+    def agent_browsing_reply(self, offered, last, content, payload=None):
         names = {tool.get("function", tool).get("name") for tool in offered}
         assert {"open_page", "read_page", "scroll_page"} <= names and not {"click", "type"} & names
         base = f"http://127.0.0.1:{self.server.server_port}/agent-pages/"
         step = last.get("tool_call_id")
+        if last.get("role") == "user" and content == "Parallel browser fixture":
+            args = json.dumps({"url": base + "read"})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.sse({"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "parallel-a", "function": {"name": "open_page", "arguments": args}},
+                {"index": 1, "id": "parallel-b", "function": {"name": "open_page", "arguments": args}}
+            ]}}]})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+        if str(step or "").startswith("parallel-"):
+            messages = payload["messages"]
+            results = {}
+            for message in messages:
+                if message.get("role") == "tool" and str(message.get("tool_call_id", "")).startswith("parallel-"):
+                    results[message["tool_call_id"]] = json.loads(message["content"])
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if step == "parallel-b":
+                a, b = results["parallel-a"], results["parallel-b"]
+                assert a.get("status") == "ready" and b.get("status") == "ready", (a, b)
+                assert a["page_id"] != b["page_id"], (a, b)
+                self.sse({"choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "parallel-close-a", "function": {"name": "close_page", "arguments": json.dumps({"page_id": a["page_id"]})}},
+                    {"index": 1, "id": "parallel-close-b", "function": {"name": "close_page", "arguments": json.dumps({"page_id": b["page_id"]})}}
+                ]}}]})
+            else:
+                assert step == "parallel-close-b" and results["parallel-close-a"].get("status") == "closed" \
+                    and results["parallel-close-b"].get("status") == "closed", results
+                self.event("Parallel tools verified")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
         assert ("request_web_search" in names) == (step != "enable-search")
         assert any(tool["type"] == "deepseek_web_search" for tool in offered) == (step == "enable-search")
         if step is None:

@@ -59,6 +59,21 @@ enum AISelfCheck {
               page.webView.window == nil,
               store.previewMovingGroup(TabGroup.agentID, to: store.tabs.count) == nil
         else { throw PerchError("Agent tabs escaped their pinned group or changed the selected tab") }
+        let parallelPages = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        var parallelAnswer = AIMessage(role: "assistant", text: "")
+        let parallelInput = AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: nil,
+            key: "synthetic-key", search: nil, searchKey: nil, route: .native, history: [],
+            content: "Parallel browser fixture", attachments: [], pages: parallelPages, assistant: parallelAnswer)
+        try await AIModelRuntime().run(parallelInput) {
+            if case .message(let message, _) = $0 { parallelAnswer = message }
+        }
+        guard parallelAnswer.text == "Parallel tools verified",
+              parallelAnswer.agentTools?.map(\.status) == Array(repeating: "completed", count: 4),
+              parallelAnswer.toolRounds?.map({ $0.calls.count }) == [2, 2],
+              store.tabs(inGroup: TabGroup.agentID).count == 1 else {
+            throw PerchError("Parallel browser tool calls were duplicated or misrouted")
+        }
+        parallelPages.invalidate()
         let mcp = ACPBrowserServer()
         let endpoint = try await mcp.start()
         defer { mcp.close() }
@@ -147,6 +162,43 @@ enum AISelfCheck {
         guard resumed.contains("\"status\":\"ready\""), page.pageContainer?.blocksPageInput == true else {
             throw PerchError("Returning control did not restore Agent access: \(resumed.prefix(180))")
         }
+        let limited = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        defer { limited.invalidate() }
+        var limitedIDs: [UUID] = []
+        for _ in 0..<AIBrowserAccess.openPageLimit {
+            let response = try await limited.result(AIPageToolCall(id: UUID().uuidString, name: "open_page",
+                arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+            guard let payload = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+                  let raw = payload["page_id"] as? String, let opened = UUID(uuidString: raw) else {
+                throw PerchError("Concurrent page fixture failed to open: \(response.prefix(180))")
+            }
+            limitedIDs.append(opened)
+        }
+        let overflow = try await limited.result(AIPageToolCall(id: "overflow", name: "open_page",
+            arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+        let overflowPayload = try JSONSerialization.jsonObject(with: Data(overflow.utf8)) as? [String: Any]
+        let listed = overflowPayload?["open_pages"] as? [[String: Any]]
+        guard let overflowError = overflowPayload?["error"] as? String, overflowError.contains("close_page"),
+              listed?.count == AIBrowserAccess.openPageLimit,
+              Set(listed?.compactMap { ($0["page_id"] as? String).flatMap(UUID.init(uuidString:)) } ?? []) == Set(limitedIDs),
+              store.tabs(inGroup: TabGroup.agentID).count == AIBrowserAccess.openPageLimit + 1 else {
+            throw PerchError("Concurrent page limit did not report closable open pages: \(overflow.prefix(240))")
+        }
+        let freed = try await limited.result(AIPageToolCall(id: "free-slot", name: "close_page",
+            arguments: "{\"page_id\":\"\(limitedIDs[0].uuidString)\"}"))
+        let reopened = try await limited.result(AIPageToolCall(id: "reopen", name: "open_page",
+            arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+        let reopenedID = ((try JSONSerialization.jsonObject(with: Data(reopened.utf8)) as? [String: Any])?["page_id"] as? String)
+            .flatMap(UUID.init(uuidString:))
+        guard freed.contains("\"status\":\"closed\""), let reopenedID, !limitedIDs.contains(reopenedID) else {
+            throw PerchError("Closing an agent page did not release the concurrent slot: \(reopened.prefix(180))")
+        }
+        for id in limitedIDs.dropFirst() + [reopenedID] {
+            let closed = try await limited.result(AIPageToolCall(id: UUID().uuidString, name: "close_page",
+                arguments: "{\"page_id\":\"\(id.uuidString)\"}"))
+            guard closed.contains("\"status\":\"closed\"") else { throw PerchError("Closing a limited page failed: \(closed.prefix(120))") }
+        }
+        limited.invalidate()
         let other = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
         defer { other.invalidate() }
         let otherID = store.openAgentPage(originalURL, turn: other.turnID)
@@ -161,7 +213,7 @@ enum AISelfCheck {
             _ = try await pages.result(call)
             throw PerchError("Invalidated access still allowed browser tools")
         } catch is CancellationError { }
-        print("PASS: grouped browsing, shared HttpOnly login, soft timeout, foreground capture and scroll, explicit takeover/return, turn cleanup")
+        print("PASS: grouped browsing, shared HttpOnly login, soft timeout, foreground capture and scroll, explicit takeover/return, concurrent page limit, turn cleanup")
     }
 
     static func wait(timeout: TimeInterval = 8, file: StaticString = #fileID, line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -1850,16 +1902,16 @@ enum AISelfCheck {
         """, web: web)
         try await wait { (web as! AIMarkdownWebView).mermaidLoaded }
         let diagrams = try await web.callAsyncJavaScript("""
-        return document.querySelectorAll('#content .mermaid-diagram svg').length === 2 &&
+        return document.querySelectorAll('#content .diagram-image > svg').length === 2 &&
           document.querySelector('#content').textContent.includes('开始') &&
           !document.querySelector('#content foreignObject') &&
-          document.querySelector('.mermaid-diagram svg').getBoundingClientRect().width > 0;
+          document.querySelector('.diagram-image > svg').getBoundingClientRect().width > 0;
         """, arguments: [:], in: nil, contentWorld: .page)
         precondition(diagrams as? Bool == true, "Mermaid flowchart and sequence must render locally under the CSP")
         print("PASS: local Mermaid rendering before inline viewport checks"); fflush(stdout)
         _ = try await web.evaluateJavaScript("""
         window.themeNode = document.querySelector('.mermaid-diagram');
-        window.themeSVG = themeNode.querySelector('svg');
+        window.themeSVG = themeNode.querySelector('.diagram-image > svg');
         window.themeHeight = document.getElementById('content').getBoundingClientRect().height;
         window.themeTransform = themeSVG.style.transform;
         window.themeIdentity = Math.random();
@@ -1871,7 +1923,7 @@ enum AISelfCheck {
             let preserved = try await web.callAsyncJavaScript("""
             return document.documentElement.dataset.perchTheme === name &&
               document.querySelector('.mermaid-diagram') === themeNode &&
-              themeNode.querySelector('svg') === themeSVG && themeSVG.style.transform === themeTransform &&
+              themeNode.querySelector('.diagram-image > svg') === themeSVG && themeSVG.style.transform === themeTransform &&
               document.getElementById('content').getBoundingClientRect().height === themeHeight &&
               getComputedStyle(document.documentElement).getPropertyValue('--perch-mint').trim() === mint &&
               getComputedStyle(document.documentElement).getPropertyValue('--perch-ink').trim() === ink &&
@@ -1904,17 +1956,20 @@ enum AISelfCheck {
         let interaction = try await web.callAsyncJavaScript("""
         const card = document.querySelector('.mermaid-diagram'), source = card.querySelector('.diagram-source');
         const image = card.querySelector('.diagram-image');
-        if (card.querySelector('.diagram-toolbar button').dataset.action !== 'mode' ||
-            card.querySelectorAll('.diagram-toolbar button').length !== 1 ||
-            card.querySelector('.diagram-toolbar [data-action=copy]') ||
-            card.querySelector('[data-action=save]') || card.querySelector('[data-action=open]')) throw new Error('Inline toolbar must only contain image/source');
+        const toolbar = card.querySelector('.diagram-toolbar'), open = toolbar.querySelector('[data-action=open]');
+        if ([...toolbar.querySelectorAll('button')].map(button => button.dataset.action).join() !== 'mode,reset,open' ||
+            open.getAttribute('aria-label') !== '在窗口中打开' ||
+            getComputedStyle(open).cursor !== 'default' ||
+            toolbar.getBoundingClientRect().right - open.getBoundingClientRect().right > 12 ||
+            card.querySelector('[data-action=save]')) throw new Error('Inline toolbar must show the window icon on the right');
         if (typeof image.oncontextmenu !== 'function') throw new Error('Image context menu missing');
         if (!source.hidden || image.hidden) throw new Error('Default mode must be image');
-        const toggle = card.querySelector('[data-action=mode]'), label = card.querySelector('.diagram-mode-label');
-        if (toggle.getAttribute('aria-checked') !== 'false' || label.textContent !== '图片') throw new Error('Default switch state missing');
-        toggle.click();
-        if (toggle.getAttribute('aria-checked') !== 'true' || label.textContent !== '源码' ||
-            label.getBoundingClientRect().left <= toggle.getBoundingClientRect().right) throw new Error('Switch must display its mode to the right');
+        const mode = toolbar.querySelector('[data-action=mode]'), [imageMode, codeMode] = mode.children;
+        if (mode.getAttribute('aria-checked') !== 'false' ||
+            imageMode.textContent !== '图片' || codeMode.textContent !== '代码') throw new Error('Default segment state missing');
+        imageMode.click();
+        if (mode.getAttribute('aria-checked') !== 'true' ||
+            codeMode.getBoundingClientRect().left < imageMode.getBoundingClientRect().right) throw new Error('Clicking the selected segment must switch modes');
         if (source.hidden || !image.hidden || !source.textContent.includes('A[开始]')) throw new Error('Source switch failed');
         const code = source.querySelector('code'), copy = source.querySelector('[data-action=copy]');
         if (!copy || copy.getBoundingClientRect().right > source.getBoundingClientRect().right) throw new Error('Source copy must be inside the upper right');
@@ -1931,30 +1986,37 @@ enum AISelfCheck {
         const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let ink = 0; for (let i = 0; i < pixels.length; i += 4) if (pixels[i] < 220 || pixels[i+1] < 220 || pixels[i+2] < 220) ink++;
         if (ink < 100) throw new Error('Exported PNG is blank');
-        toggle.click();
-        if (toggle.getAttribute('aria-checked') !== 'false' || label.textContent !== '图片') throw new Error('Image switch state missing');
+        codeMode.click();
+        if (mode.getAttribute('aria-checked') !== 'false') throw new Error('Image segment state missing');
         if (image.hidden || !source.hidden) throw new Error('Image switch failed');
         await new Promise(resolve => setTimeout(resolve, 100));
-        const reset = image.querySelector('[data-action=reset]'), svg = image.querySelector('svg');
+        const reset = toolbar.querySelector('[data-action=reset]'), svg = image.querySelector('svg');
         const fitted = Number(card.dataset.scale), defaultTransform = svg.style.transform, defaultHeight = image.clientHeight;
-        if (!reset.hidden) throw new Error('Default image must hide reset');
+        if (reset.hidden || reset.textContent !== '100%') throw new Error('Toolbar must always show zoom');
         const capture = image.setPointerCapture; image.setPointerCapture = () => {};
         image.dispatchEvent(new PointerEvent('pointerdown', {pointerId:2,button:0,clientX:100,clientY:100}));
         image.dispatchEvent(new PointerEvent('pointermove', {pointerId:2,clientX:160,clientY:135}));
         image.dispatchEvent(new PointerEvent('pointerup', {pointerId:2}));
         image.setPointerCapture = capture;
         image.click();
-        if (svg.style.transform === defaultTransform || reset.hidden) throw new Error('Inline pan must reveal reset');
-        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-30,clientX:150,clientY:100,cancelable:true}));
-        if (!(Number(card.dataset.scale) > fitted) || image.clientHeight !== defaultHeight) throw new Error('Inline zoom must keep Chat layout stable');
+        if (svg.style.transform === defaultTransform || reset.textContent !== '100%') throw new Error('Dragging must not change zoom');
+        const beforePan = new DOMMatrix(getComputedStyle(svg).transform);
+        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:-30,cancelable:true}));
+        const afterPan = new DOMMatrix(getComputedStyle(svg).transform);
+        if (Math.abs(afterPan.e - beforePan.e + 24) > .01 || Math.abs(afterPan.f - beforePan.f - 30) > .01 ||
+            Number(card.dataset.scale) !== fitted) throw new Error('Two-finger pan must move both axes without scaling');
+        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-30,ctrlKey:true,clientX:150,clientY:100,cancelable:true}));
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches && Number(card.dataset.scale) !== fitted) throw new Error('Wheel zoom must start on an animation frame');
+        await new Promise(resolve => setTimeout(resolve, 350));
+        if (!(Number(card.dataset.scale) > fitted) || reset.textContent === '100%' || image.clientHeight !== defaultHeight)
+            throw new Error('Inline wheel zoom must update the toolbar without resizing Chat layout');
         const movedTransform = svg.style.transform;
-        toggle.click(); toggle.click();
+        mode.click(); mode.click();
         await new Promise(resolve => setTimeout(resolve, 100));
         if (svg.style.transform !== movedTransform || reset.hidden) throw new Error('Source switching must preserve viewport');
-        const corner = reset.getBoundingClientRect(), viewport = image.getBoundingClientRect();
-        if (viewport.right - corner.right > 12 || corner.top - viewport.top > 12) throw new Error('Inline reset must be in the upper right');
         reset.click();
-        if (!reset.hidden || svg.style.transform !== defaultTransform) throw new Error('Inline reset must restore the default and hide itself');
+        if (reset.hidden || reset.textContent !== '100%' || svg.style.transform !== defaultTransform)
+            throw new Error('Toolbar zoom must restore the default and remain visible');
         return {svg:image.querySelector('svg').outerHTML, source:code.textContent, png};
         """, arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
         let diagramSource = interaction["source"] as! String
@@ -1962,7 +2024,7 @@ enum AISelfCheck {
         precondition(!NSApp.windows.contains { $0.title == "Mermaid 图表" && $0.isVisible },
                      "Dragging or resetting inline must not open the diagram window")
         try await wait { !(web as! AIMarkdownWebView).diagramRects.isEmpty }
-        print("PASS: inline Mermaid pan, wheel zoom, stable height, mode preservation, conditional corner reset and drag click suppression")
+        print("PASS: inline Mermaid pan, smooth wheel zoom, stable height, mode preservation and toolbar zoom reset")
         let png = AIDiagram.pngData(interaction["png"] as! String)!
         precondition((NSBitmapImageRep(data: png)?.pixelsWide ?? 0) > 100)
         precondition(AIDiagram.pngData("data:image/png;base64,invalid") == nil &&
@@ -1973,11 +2035,12 @@ enum AISelfCheck {
         let savedPNG = try Data(contentsOf: exported)
         precondition(savedPNG == png)
         print("PASS: inline PNG disk round trip"); fflush(stdout)
-        func savePanelFromImageMenu(_ view: WKWebView, parent: NSWindow) async throws {
+        func savePanelFromImageMenu(_ view: WKWebView, parent: NSWindow, canOpen: Bool) async throws {
             parent.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-            let menu = AIDiagram.imageMenu(svg: interaction["svg"] as! String, web: view)
-            precondition(menu.items.map(\.title) == ["保存为图片…"])
-            let save = menu.items[0]
+            let menu = AIDiagram.imageMenu(svg: interaction["svg"] as! String, source: diagramSource,
+                                           canOpen: canOpen, web: view)
+            precondition(menu.items.map(\.title) == (canOpen ? ["在窗口中打开", "保存为图片…"] : ["保存为图片…"]))
+            let save = menu.items.first { $0.title == "保存为图片…" }!
             precondition(NSApp.sendAction(save.action!, to: save.target, from: save))
             try await wait { parent.sheets.first is NSSavePanel }
             let panel = parent.sheets.first as! NSSavePanel
@@ -1986,11 +2049,24 @@ enum AISelfCheck {
             panel.cancel(nil)
             try await wait { parent.sheets.isEmpty }
         }
-        try await savePanelFromImageMenu(web, parent: window)
+        try await savePanelFromImageMenu(web, parent: window, canOpen: true)
         print("PASS: inline native image menu opens and cancels PNG save panel"); fflush(stdout)
-        window.level = .floating; window.makeKeyAndOrderFront(nil)
         _ = try await web.callAsyncJavaScript("document.querySelector('.diagram-image').click();",
             arguments: [:], in: nil, contentWorld: .page)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        precondition(!NSApp.windows.contains { $0.title == "Mermaid 图表" && $0.isVisible },
+                     "Single click must not open the diagram window")
+        window.level = .floating; window.makeKeyAndOrderFront(nil)
+        _ = try await web.callAsyncJavaScript("document.querySelector('.diagram-open').click();",
+            arguments: [:], in: nil, contentWorld: .page)
+        try await wait { NSApp.windows.contains { $0.title == "Mermaid 图表" && $0.isVisible } }
+        let iconWindow = NSApp.windows.first { $0.title == "Mermaid 图表" && $0.isVisible }!
+        precondition(iconWindow.level == .floating, "The window icon must preserve the source window level")
+        iconWindow.close()
+        let openMenu = AIDiagram.imageMenu(svg: interaction["svg"] as! String, source: diagramSource,
+                                           canOpen: true, web: web)
+        let openItem = openMenu.items.first { $0.title == "在窗口中打开" }!
+        precondition(NSApp.sendAction(openItem.action!, to: openItem.target, from: openItem))
         try await wait { NSApp.windows.contains { $0.title == "Mermaid 图表" && $0.isVisible } }
         let viewerWindow = NSApp.windows.first { $0.title == "Mermaid 图表" && $0.isVisible }!
         precondition(viewerWindow.level == .floating, "The diagram must remain above a pinned conversation")
@@ -1999,9 +2075,10 @@ enum AISelfCheck {
         try await wait { (viewerWeb.navigationDelegate as? AIDiagram)?.loaded == true }
         precondition(!(viewerWeb is AIMarkdownWebView), "Diagram wheels must not use conversation scroll forwarding")
         try await AIChatPageSelfCheck.check(viewerWeb, """
-            [...document.querySelectorAll('button')].every(button=>
+            getComputedStyle(document.querySelector('.diagram-scale')).borderTopWidth==='1px' &&
+            [...document.querySelectorAll('button:not(.diagram-scale)')].every(button=>
                 ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
-            """, "独立图表窗口按钮仍有边框")
+            """, "独立图表窗口的边框应仅出现在缩放百分比按钮")
         let viewerInteraction = try await viewerWeb.callAsyncJavaScript("""
         const card = document.querySelector('.diagram-viewer'), image = card.querySelector('.diagram-image');
         // Background WebKit windows can suspend animation frames.
@@ -2020,8 +2097,15 @@ enum AISelfCheck {
         image.dispatchEvent(new PointerEvent('pointerup', {pointerId:1}));
         image.setPointerCapture = capture;
         if (svg.style.transform === before || image.classList.contains('dragging')) throw new Error('Drag failed');
-        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-30,cancelable:true}));
-        if (!(Number(card.dataset.scale) > fitted)) throw new Error('Wheel zoom failed');
+        const beforePan = svg.style.transform;
+        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:-30,cancelable:true}));
+        if (svg.style.transform === beforePan || Math.abs(Number(card.dataset.scale) - fitted) > .001) throw new Error('Viewer two-finger pan failed');
+        for (const [type, scale] of [['gesturestart', 1], ['gesturechange', 1.25], ['gestureend', 1.25]]) {
+            const event = new MouseEvent(type, {cancelable:true});
+            Object.defineProperty(event, 'scale', {value:scale});
+            image.dispatchEvent(event);
+        }
+        if (Math.abs(Number(card.dataset.scale) - fitted * 1.25) > .001) throw new Error('Viewer WebKit pinch failed');
         card.querySelector('[data-action=reset]').click();
         if (Math.abs(Number(card.dataset.scale) - fitted) > 0.001) throw new Error('Reset failed');
         card.querySelector('[data-action=mode]').click();
@@ -2031,7 +2115,7 @@ enum AISelfCheck {
         return png;
         """, arguments: [:], in: nil, contentWorld: .page) as! String
         precondition(AIDiagram.pngData(viewerInteraction) != nil)
-        try await savePanelFromImageMenu(viewerWeb, parent: viewerWindow)
+        try await savePanelFromImageMenu(viewerWeb, parent: viewerWindow, canOpen: false)
         if let directory = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             let snapshot: NSImage = try await withCheckedThrowingContinuation { continuation in
@@ -2044,7 +2128,7 @@ enum AISelfCheck {
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("diagram.png"))
             }
         }
-        print("PASS: single image/source switch with current mode on the right, selectable source with corner copy, image menu PNG export, click-to-open, drag, zoom and reset")
+        print("PASS: segmented image/code switch, selectable source with corner copy, image menu open/PNG export, drag, zoom and reset")
         // A selection in the now-hidden diagram source must not pause answer updates.
         _ = try await web.callAsyncJavaScript("window.quoteEnabled=true; return await renderMarkdown(text)", arguments: ["text": "```mermaid\nflowchart LR\nA -->\n```"], in: nil, contentWorld: .page)
         let incomplete = try await web.callAsyncJavaScript("return !!document.querySelector('#content pre code.language-mermaid') && !!document.querySelector('#content pre button')", arguments: [:], in: nil, contentWorld: .page)
@@ -2976,7 +3060,11 @@ enum AISelfCheck {
         table.scrollRowToVisible(chatHeader())
         let originalHistoryIDs = table.conversationIDs
         let chatGroupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as! AIHistoryCell
-        guard chatGroupCell.disclosure?.shape.path != nil else { throw PerchError("History group chevron missing") }
+        let initialArrows = chatGroupCell.disclosure?.layer?.sublayers ?? []
+        let initialArrowOpacity = initialArrows.map(\.opacity)
+        guard initialArrows.count == 2,
+              initialArrows.allSatisfy({ ($0.mask as? CAShapeLayer)?.path != nil }),
+              Set(initialArrowOpacity) == [0, 1] else { throw PerchError("History group chevron missing") }
         table.choose(chatHeader(), modifiers: [])
         guard table.conversationIDs == originalHistoryIDs,
               table.numberOfRows == table.conversationIDs.count else {
@@ -2993,7 +3081,7 @@ enum AISelfCheck {
         guard table.conversationIDs == originalHistoryIDs, table.numberOfRows == originalHistoryIDs.count else {
             throw PerchError("History reversal rows: \(table.conversationIDs), count=\(table.numberOfRows)")
         }
-        guard abs(chatGroupCell.disclosure!.shape.transform.m12 + 1) < 0.01 else {
+        guard chatGroupCell.disclosure?.layer?.sublayers?.map(\.opacity) == initialArrowOpacity else {
             throw PerchError("History reversal chevron rotation")
         }
         let headerLabel = chatGroupCell.subviews.compactMap { $0 as? NSTextField }.first!

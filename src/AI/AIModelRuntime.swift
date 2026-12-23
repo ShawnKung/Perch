@@ -393,9 +393,43 @@ final class AIModelRuntime {
         let canRequestSearch = deferNativeSearch
         var results: [String] = []
         var generatedFiles = assistant.generatedFiles ?? []
-        for call in calls {
+        // Browser page tools are independent per page: run a round's calls together
+        // so parallel open_page/close_page requests truly happen at once.
+        var prefetched: [Int: Result<String, Error>] = [:]
+        if input.pages.canNavigate {
+            let navigation = calls.indices.filter { AIBrowserAccess.navigationTools.contains(calls[$0].name) }
+            for index in navigation where calls[index].name == "close_page" {
+                do { prefetched[index] = .success(try await input.pages.result(calls[index])) }
+                catch { prefetched[index] = .failure(error) }
+            }
+            try Task.checkCancellation()
+            let concurrent = navigation.filter { calls[$0].name != "close_page" }
+            if concurrent.count > 1 {
+                let pages = input.pages
+                let outcomes = await withTaskGroup(of: (Int, Result<String, Error>).self) { group in
+                    for index in concurrent {
+                        let call = calls[index]
+                        group.addTask { @MainActor in
+                            return (index, await self.browserResult(call, pages: pages))
+                        }
+                    }
+                    var values: [Int: Result<String, Error>] = [:]
+                    for await outcome in group { values[outcome.0] = outcome.1 }
+                    return values
+                }
+                for (index, outcome) in outcomes { prefetched[index] = outcome }
+                try Task.checkCancellation()
+            } else if let index = concurrent.first {
+                prefetched[index] = await browserResult(calls[index], pages: input.pages)
+            }
+        }
+        for (index, call) in calls.enumerated() {
             try Task.checkCancellation()
             let result: String
+            if let outcome = prefetched[index] {
+                results.append(try outcome.get())
+                continue
+            }
             if call.name == "delegate_tasks", !research {
                 struct Batch: Decodable { let tasks: [ResearchTask] }
                 if let batch = try? JSONDecoder().decode(Batch.self, from: Data(call.arguments.utf8)),
@@ -570,6 +604,13 @@ final class AIModelRuntime {
         emit(.message(assistant, phase))
 
     }
+    // Keep throwing work out of TaskGroup child closures: under -O Swift 5 mode,
+    // an inline do/catch try-await returning a tuple can collapse the captured index.
+    private func browserResult(_ call: AIPageToolCall, pages: AIBrowserAccess) async -> Result<String, Error> {
+        do { return .success(try await pages.result(call)) }
+        catch { return .failure(error) }
+    }
+
     private func searchResult(_ call: AIPageToolCall, configuration: AISearchConfiguration, key: String) async throws -> (String, [AISearchSource]) {
         let (query, count) = try AISearchResult.arguments(call.arguments)
         guard let endpoint = configuration.endpoint else { throw PerchError("搜索 API 地址无效。") }

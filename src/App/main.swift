@@ -2530,13 +2530,16 @@ struct ToolbarCircleFeedback: ViewModifier {
 struct ToolbarIcon: View {
     enum Kind { case ai, pin, pinned, download, more, compose, history, expand, sidebar, password }
     let kind: Kind
-    @MainActor static let nativeDownloadImage: NSImage = {
-        let renderer = ImageRenderer(content: ToolbarIcon(kind: .download).foregroundStyle(.black).frame(width: 16, height: 16))
+    @MainActor static func nativeImage(_ kind: Kind) -> NSImage {
+        let renderer = ImageRenderer(content: ToolbarIcon(kind: kind).foregroundStyle(.black).frame(width: 16, height: 16))
         renderer.scale = 2
         let image = renderer.nsImage ?? NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil) ?? NSImage()
         image.isTemplate = true
         return image
-    }()
+    }
+    @MainActor static let nativeDownloadImage = nativeImage(.download)
+    @MainActor static let nativePinImage = nativeImage(.pin)
+    @MainActor static let nativePinnedImage = nativeImage(.pinned)
 
     var body: some View {
         Canvas { context, size in
@@ -3638,10 +3641,13 @@ final class Panel: NSPanel {
         transition += 1
         isHiding = false
         ignoresMouseEvents = false
-        if !isVisible { alphaValue = 0 }
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !isVisible || alphaValue <= 0 { alphaValue = reduce ? 1 : 0 }
         focusWindow()
+        guard !reduce else { alphaValue = 1; return }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            context.duration = 0.28
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = 1
         }
     }
@@ -3653,16 +3659,18 @@ final class Panel: NSPanel {
         let token = transition
         isHiding = true
         ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = reduce ? 0 : 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             animator().alphaValue = 0
-        } completionHandler: { [weak self] in
+        }, completionHandler: { [weak self] in
             guard let self, self.transition == token else { return }
             self.orderOut(nil)
             self.alphaValue = 1
             self.ignoresMouseEvents = false
             self.isHiding = false
-        }
+        })
     }
 }
 
@@ -3866,7 +3874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if store.tabs.indices.contains(index) { store.activate(store.tabs[index].id) }
     }
     @objc func toggle() {
-        let clickedScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        let clickedScreen = mouseScreen()
         if NSApp.currentEvent?.type == .rightMouseUp {
             statusItem.menu = makeStatusMenu()
             menuScreen = clickedScreen
@@ -3894,7 +3902,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         add("历史记录", #selector(historyFromStatusMenu), "clock.arrow.circlepath")
         add("设置", #selector(settingsFromStatusMenu), "gearshape")
         menu.addItem(.separator())
-        add(store.pinned ? "取消窗口置顶" : "窗口置顶", #selector(pinFromStatusMenu), store.pinned ? "pin.fill" : "pin")
+        add(store.pinned ? "取消窗口置顶" : "窗口置顶", #selector(pinFromStatusMenu), nil)
+        menu.items.last?.image = store.pinned ? ToolbarIcon.nativePinnedImage : ToolbarIcon.nativePinImage
+        menu.items.last?.showImageIfSupported()
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -3931,9 +3941,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func isPressingStatusItem() -> Bool {
         guard NSEvent.pressedMouseButtons & 1 != 0 ||
                 NSApp.currentEvent?.type == .leftMouseDown ||
-                NSApp.currentEvent?.type == .leftMouseUp,
-              let button = statusItem?.button, let window = button.window else { return false }
-        return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation)
+                NSApp.currentEvent?.type == .leftMouseUp else { return false }
+        return statusItemContains(NSEvent.mouseLocation)
+    }
+
+    func statusItemContains(_ point: NSPoint) -> Bool {
+        guard let window = statusItem?.button?.window else { return false }
+        // The native status item extends past its inset button to the screen's top edge.
+        return NSMouseInRect(point, window.frame, false)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -3945,7 +3960,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func mouseScreen() -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let point = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
     }
 
     private func currentScreen() -> NSScreen? {
