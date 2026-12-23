@@ -220,6 +220,11 @@ struct AddressTextField: NSViewRepresentable {
 }
 
 struct AddressEntry: View {
+    private struct RowItem: Identifiable {
+        let index: Int
+        let item: AddressSuggestion
+        var id: String { item.id }
+    }
     @ObservedObject private var theme = PerchTheme.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: Store
@@ -234,7 +239,13 @@ struct AddressEntry: View {
     @State private var focused = false
     @State private var editing = false
     @State private var selected = -1
+    @State private var hovered = -1
     @State private var items: [AddressSuggestion] = []
+    private let rowHeight: CGFloat = 44
+    private let headerHeight: CGFloat = 24
+    private let listPadding: CGFloat = 6
+    private let maxListHeight: CGFloat = 328
+    private let footerHeight: CGFloat = 30
     private struct Request: Hashable {
         let text: String
         let revision: Int
@@ -251,6 +262,27 @@ struct AddressEntry: View {
     }
     private var request: Request { Request(text: text, revision: suggestionRevision, active: focused && editing) }
     private var showsSuggestions: Bool { focused && editing && !items.isEmpty }
+    private var words: [String] {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+    private var bookmarkRows: [RowItem] {
+        items.enumerated().compactMap { offset, item in
+            item.bookmark ? RowItem(index: offset, item: item) : nil
+        }
+    }
+    private var historyRows: [RowItem] {
+        items.enumerated().compactMap { offset, item in
+            item.bookmark ? nil : RowItem(index: offset, item: item)
+        }
+    }
+    private var groupCount: Int {
+        (bookmarkRows.isEmpty ? 0 : 1) + (historyRows.isEmpty ? 0 : 1)
+    }
+    private var contentHeight: CGFloat {
+        listPadding * 2 + CGFloat(items.count) * rowHeight + CGFloat(groupCount) * headerHeight
+    }
+    private var listHeight: CGFloat { min(contentHeight, maxListHeight) }
     var body: some View {
         AddressTextField(text: $text, focused: $focused, placeholder: "输入网址或搜索", focusShortcut: focusShortcut,
                          visible: visible,
@@ -260,45 +292,25 @@ struct AddressEntry: View {
                          focusedRequest: { store.pendingAddressFocus = nil },
                          changed: {
                              if let homeTab { store.homeAddressDrafts[homeTab, default: [:]][focusShortcut] = text }
-                             editing = true; selected = -1
+                             editing = true; selected = -1; hovered = -1
                              if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items = [] }
                          }, command: handle)
             .frame(height: 22).padding(.horizontal, 8).padding(.vertical, 2)
             .overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if showsSuggestions {
-                        VStack(spacing: 0) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                Button { navigate(item.address) } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: item.bookmark ? "bookmark.fill" : "clock").frame(width: 16)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(item.title.isEmpty ? item.address : item.title).font(.system(size: 12, weight: .medium))
-                                            Text(item.address).font(.system(size: 10)).foregroundStyle(Style.muted)
-                                        }.lineLimit(1)
-                                        Spacer(minLength: 0)
-                                    }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(index == selected ? Style.mint : Style.paper)
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                        }.background(Style.paper).clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
-                            .shadow(color: .black.opacity(0.12), radius: 8, y: 4).offset(y: 30)
-                            .transition(.opacity)
-                    }
+                if showsSuggestions {
+                    suggestionPanel
+                        .offset(y: 30)
+                        .transition(.opacity.combined(with: .scale(scale: 0.992, anchor: .top)))
                 }
-                .allowsHitTesting(showsSuggestions)
-                .accessibilityHidden(!showsSuggestions)
-                .animation(reduceMotion ? nil : showsSuggestions ? .easeOut(duration: 0.16) : .easeIn(duration: 0.14),
-                           value: showsSuggestions)
             }
+            .animation(reduceMotion ? nil : showsSuggestions ? .easeOut(duration: 0.16) : .easeIn(duration: 0.14),
+                       value: showsSuggestions)
             .onAppear { text = homeTab.flatMap { store.homeAddressDrafts[$0]?[focusShortcut] } ?? currentAddress }
             .onChange(of: currentAddress) { value in if !focused { text = value } }
             .onChange(of: focused) { value in if !value { dismissSuggestions() } }
             .task(id: request) {
                 let pending = request
-                selected = -1
+                selected = -1; hovered = -1
                 guard pending.active, !pending.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     items = []
                     return
@@ -307,10 +319,226 @@ struct AddressEntry: View {
                     let result = try await store.suggestions(for: pending.text)
                     try Task.checkCancellation()
                     guard request == pending else { return }
-                    selected = -1; items = result
+                    selected = -1; hovered = -1; items = result
                 } catch { /* A new query or dismissal cancels the previous search. */ }
             }
     }
+
+    private var suggestionPanel: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        if !bookmarkRows.isEmpty {
+                            groupHeader("书签")
+                            ForEach(bookmarkRows) { entry in
+                                row(entry.item, index: entry.index)
+                            }
+                        }
+                        if !historyRows.isEmpty {
+                            groupHeader("历史记录")
+                            ForEach(historyRows) { entry in
+                                row(entry.item, index: entry.index)
+                            }
+                        }
+                    }
+                    .padding(.vertical, listPadding)
+                }
+                .frame(height: listHeight)
+                .mask {
+                    if contentHeight > maxListHeight {
+                        LinearGradient(stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 1 - 20 / maxListHeight),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Color.black
+                    }
+                }
+                .onChange(of: selected) { value in
+                    guard value >= 0, items.indices.contains(value) else { return }
+                    if reduceMotion { proxy.scrollTo(value, anchor: nil) } else {
+                        withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(value, anchor: nil) }
+                    }
+                }
+            }
+            footer
+        }
+        // macOS 26 放在 Capsule 背景的工具栏里时，先铺底色再 clipShape 会把面板误画成胶囊玻璃底；
+        // 直接以圆角矩形作为背景形状，边框与阴影才能保持面板原本的圆角。
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Style.paper))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Style.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.10), radius: 14, y: 8)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func groupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Style.muted.opacity(0.82))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: headerHeight)
+            .padding(.horizontal, listPadding + 8)
+    }
+
+    private func row(_ item: AddressSuggestion, index: Int) -> some View {
+        let isSelected = index == selected
+        let isHovered = index == hovered
+        let background = isSelected ? Style.mint : (isHovered ? Style.hover : Color.clear)
+        let markBackground = isSelected ? Style.accent.opacity(0.16) : Style.mint.opacity(0.7)
+        let parts = splitAddress(item.address)
+        let title = item.title.isEmpty ? item.address : item.title
+        return Button { navigate(item.address) } label: {
+            HStack(spacing: 10) {
+                icon(item, selected: isSelected)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(highlighted(title, size: 12.5, weight: .medium, color: Style.ink,
+                                     markBackground: markBackground))
+                        .lineLimit(1)
+                    Text(urlText(origin: parts.origin, rest: parts.rest, markBackground: markBackground))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                keycap("↵", tint: Style.accent, border: Style.accent.opacity(0.3))
+                    .opacity(isSelected ? 0.85 : 0)
+                    .offset(x: isSelected ? 0 : -2)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: rowHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(background))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, listPadding)
+        .onHover { inside in
+            if inside { hovered = index }
+            else if hovered == index { hovered = -1 }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .id(index)
+    }
+
+    @ViewBuilder private func icon(_ item: AddressSuggestion, selected: Bool) -> some View {
+        ZStack {
+            if let image = store.cachedFavicon(item.address) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else if item.bookmark {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? Style.accent.opacity(0.18) : Style.mint.opacity(0.62))
+                    .overlay {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Style.accent)
+                    }
+            } else {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? Style.accent.opacity(0.10) : Style.hover.opacity(0.8))
+                    .overlay {
+                        Image(systemName: "clock")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(selected ? Style.accent : Style.muted)
+                    }
+            }
+        }
+        .frame(width: 26, height: 26)
+    }
+
+    private func highlighted(_ text: String, size: CGFloat, weight: Font.Weight, color: Color,
+                             markBackground: Color) -> AttributedString {
+        var base = AttributeContainer()
+        base.font = .system(size: size, weight: weight)
+        base.foregroundColor = color
+        var mark = AttributeContainer()
+        mark.font = .system(size: size, weight: .semibold)
+        mark.foregroundColor = Style.accent
+        mark.backgroundColor = markBackground
+        let matchWords = words
+        guard !matchWords.isEmpty,
+              let regex = try? NSRegularExpression(
+                  pattern: matchWords.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|"),
+                  options: [.caseInsensitive]) else {
+            return AttributedString(text, attributes: base)
+        }
+        let source = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else { return AttributedString(text, attributes: base) }
+        var result = AttributedString()
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                result.append(AttributedString(source.substring(with: NSRange(location: cursor,
+                                                                           length: match.range.location - cursor)),
+                                               attributes: base))
+            }
+            result.append(AttributedString(source.substring(with: match.range), attributes: mark))
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < source.length {
+            result.append(AttributedString(source.substring(from: cursor), attributes: base))
+        }
+        return result
+    }
+
+    private func urlText(origin: String, rest: String, markBackground: Color) -> AttributedString {
+        var result = highlighted(origin, size: 10.5, weight: .semibold, color: Style.muted,
+                                 markBackground: markBackground)
+        if !rest.isEmpty {
+            result.append(highlighted(rest, size: 10.5, weight: .regular, color: Style.muted,
+                                      markBackground: markBackground))
+        }
+        return result
+    }
+
+    private func splitAddress(_ address: String) -> (origin: String, rest: String) {
+        guard let scheme = address.range(of: "://") else { return (address, "") }
+        let authority = address[scheme.upperBound...]
+        guard let cut = authority.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) else {
+            return (address, "")
+        }
+        let rest = String(address[cut...])
+        return (String(address[..<cut]), rest.removingPercentEncoding ?? rest)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            hint(keys: ["↑", "↓"], label: "选择")
+            hint(keys: ["↵"], label: "打开")
+            hint(keys: ["esc"], label: "关闭")
+            Spacer(minLength: 0)
+            Text("书签优先 · 历史补足")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Style.muted.opacity(0.85))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: footerHeight)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Style.line.opacity(0.72)).frame(height: 1)
+        }
+    }
+    private func hint(keys: [String], label: String) -> some View {
+        HStack(spacing: 4) {
+            ForEach(keys, id: \.self) { key in keycap(key) }
+            Text(label).font(.system(size: 10.5)).foregroundStyle(Style.muted)
+        }
+    }
+    private func keycap(_ text: String, tint: Color = Style.muted, border: Color = Style.line) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 16, minHeight: 15)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Style.paper))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(border, lineWidth: 1))
+    }
+
     private func handle(_ command: String) -> Bool {
         switch command {
         case "moveDown:":
@@ -324,7 +552,7 @@ struct AddressEntry: View {
         }
     }
     private func dismissSuggestions() {
-        editing = false; selected = -1; items = []
+        editing = false; selected = -1; hovered = -1; items = []
     }
     private func navigate(_ address: String) {
         dismissSuggestions()
