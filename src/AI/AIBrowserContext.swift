@@ -52,10 +52,13 @@ final class AIBrowserAccess {
             }
             let id = args["page_id"].flatMap(UUID.init(uuidString:))
             let url = args["url"].flatMap { URL(string: $0) } ?? id.flatMap { agentPages[$0] }
+            let reference = call.name == "get_page_html" ? Self.referenceEntry(call, available: available) : nil
             let host = url.flatMap { Self.isWebURL($0) ? $0.host : nil }
-                ?? (call.name == "get_page_html" ? Self.referenceHost(call, available: available) : nil)
+                ?? reference.flatMap { $0["url"] as? String }.flatMap { URL(string: $0)?.host }
+            let label = reference?["title"] as? String
+            let target = label?.isEmpty == false ? String(label!.prefix(40)) : host
             var tool = AIAgentTool(id: "perch-browser-\(UUID().uuidString)",
-                                   title: host.map { "\(title)：\($0)" } ?? title, status: "in_progress")
+                                   title: target.map { "\(title)：\($0)" } ?? title, status: "in_progress")
             activity?(tool)
             defer { activity?(tool) }
             do {
@@ -88,12 +91,10 @@ final class AIBrowserAccess {
         return result
     }
 
-    private static func referenceHost(_ call: AIPageToolCall, available: [[String: Any]]) -> String? {
+    private static func referenceEntry(_ call: AIPageToolCall, available: [[String: Any]]) -> [String: Any]? {
         guard let args = (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) as? [String: Any],
-              let id = args["reference_id"] as? Int,
-              let url = available.first(where: { $0["reference_id"] as? Int == id })?["url"] as? String
-        else { return nil }
-        return URL(string: url)?.host
+              let id = args["reference_id"] as? Int else { return nil }
+        return available.first { $0["reference_id"] as? Int == id }
     }
 
     static let navigationTools = ["open_page", "read_page", "scroll_page", "close_page"]
@@ -363,7 +364,9 @@ enum AIBrowserContext {
             }
             var end = min(html.length, start + 64000)
             if end < html.length, (0xD800...0xDBFF).contains(Int(html.character(at: end - 1))) { end -= 1 }
-            let result: [String: Any] = ["reference_id": id, "html": html.substring(with: NSRange(location: start, length: end - start)),
+            let result: [String: Any] = ["reference_id": id, "title": browser.title.isEmpty ? browser.address : browser.title,
+                "url": AIController.pageURL(url)?.absoluteString ?? url.absoluteString,
+                "html": html.substring(with: NSRange(location: start, length: end - start)),
                 "offset": start, "next_offset": end < html.length ? end as Any : NSNull(), "total_characters": html.length,
                 "htmlTruncated": page["htmlTruncated"] ?? false, "urls": start == 0 ? page["urls"] ?? [] : [],
                 "urlsTruncated": page["urlsTruncated"] ?? false,
@@ -372,10 +375,15 @@ enum AIBrowserContext {
         } catch is CancellationError { throw CancellationError() }
         catch {
             try Task.checkCancellation()
+            let available = zip(availableIDs, references).map { id, item in
+                ["reference_id": id, "title": item.0.title.isEmpty ? item.0.address : item.0.title,
+                 "url": AIController.pageURL(item.1)?.absoluteString ?? item.1.absoluteString] as [String: Any]
+            }
             return String(data: try JSONSerialization.data(withJSONObject: [
                 "error": (error as? PerchError)?.message ?? "未能读取引用网页 HTML。",
-                "available_reference_ids": availableIDs
-            ]), encoding: .utf8)!
+                "available_reference_ids": availableIDs,
+                "available_references": available
+            ], options: [.sortedKeys, .withoutEscapingSlashes]), encoding: .utf8)!
         }
     }
 }
