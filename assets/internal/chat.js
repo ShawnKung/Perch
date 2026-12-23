@@ -16,7 +16,7 @@
     for (const card of cards.values()) card.root.classList.toggle('hovered',card.root === target?.closest('.message'));
     for (const element of messages.querySelectorAll('.icon-button,.followup-send,.markdown pre'))
       element.classList.toggle('hovered',!!target && element.contains(target));
-    return !!target?.closest('#toolbar');
+    return !!target?.closest('#toolbar') || (!!target?.closest('#models') && !target.closest('#model-search'));
   };
   const graphemes = new Intl.Segmenter(undefined,{granularity:'grapheme'});
   const characterCount = value => Array.from(graphemes.segment(value)).length;
@@ -43,7 +43,9 @@
     chevron:'m9 5 7 7-7 7', chevronDown:'m6 9 6 6 6-6', check:'m5 12 4 4L19 6',
     bubble:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 11h.01M12 11h.01M17 11h.01',
     quoteBubble:'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h3v4H7v-1m7-3h3v4h-3v-1',
-    removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z'
+    removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+    spark:'M10 3c1 4.5 3.5 7 8 8-4.5 1-7 3.5-8 8-1-4.5-3.5-7-8-8 4.5-1 7-3.5 8-8Zm10 0v5m-2.5-2.5h5',
+    pencil:'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM14 7l3 3'
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -388,7 +390,12 @@
   function makeMessage(value) {
     const root = node('article','message'); root.dataset.id = value.id;
     const isUser = value.role === 'user';
-    const meta = node(isUser ? 'footer' : 'header','message-meta'), author = isUser ? null : node('span','truncate');
+    const meta = node(isUser ? 'footer' : 'header','message-meta');
+    const identity = isUser ? null : node('span','message-agent');
+    const badge = isUser ? null : node('span','agent-badge');
+    const agentIcon = isUser ? null : node('span','perch-agent-icon');
+    const author = isUser ? null : node('span','message-author truncate');
+    if (identity) { badge.append(agentIcon); identity.append(badge,author); }
     const actions = node('div','message-actions');
     const refs = node('div','chips'), quote = node('blockquote'), evidence = node('details'), sources = node('div','sources');
     const searchTitle = node('summary'); evidence.append(searchTitle,sources);
@@ -401,12 +408,12 @@
     anchorDisclosure(researchTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
     const timeline=node('div','message-timeline'), agent=node('div','agent-activity'), permission=node('div','agent-permission');
-    if (author) meta.append(author);
+    if (identity) meta.append(identity);
     meta.append(time,actions);
     if (!isUser) root.append(meta);
-    root.append(refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
-    if (isUser) root.append(meta);
-    const card = {root,author,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,research,researchTitle,researchRows,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
+    if (isUser) root.append(quote,body,refs,files,interactions,meta);
+    else root.append(refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
+    const card = {root,author,identity,badge,agentIcon,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,research,researchTitle,researchRows,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
@@ -601,11 +608,17 @@
     card.root.classList.toggle('editing',state.edit === value.id);
     card.root.classList.toggle('dimmed',editIndex >= 0 && index > editIndex);
     if (card.author) text(card.author,value.role === 'session' ? '会话间消息' : value.providerName || state.provider);
+    if (card.identity) {
+      const brand = value.agentBrand || 'chat';
+      card.identity.dataset.brand = brand;
+      card.badge.dataset.brand = brand;
+      card.agentIcon.dataset.brand = brand;
+    }
     preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text]),() => {
       card.actions.replaceChildren();
       if (value.role === 'user' && !state.archived && !state.child) card.actions.append(
-        iconButton('fork','从这轮 Fork 新对话',() => send('fork',{id:value.id})),
-        iconButton('edit','重新编辑这条消息',() => send('edit',{id:value.id})));
+        iconButton('edit','重新编辑这条消息',() => send('edit',{id:value.id})),
+        iconButton('fork','从这轮 Fork 新对话',() => send('fork',{id:value.id})));
       if (value.text) card.actions.append(iconButton('copy','复制内容',() => send('copy',{id:value.id})));
     });
     preserve('signature',card.refs,signature([value.references,value.source,value.sourceURL,value.attachments]),() => {
@@ -613,21 +626,36 @@
       const refs = value.references?.length ? value.references : value.source ? [{title:value.source,url:value.sourceURL}] : [];
       for (const ref of refs) {
         const a = link('',ref.url);a.className='chip source-chip';a.title=ref.title;
-        a.append(icon(value.references?.length ? 'globe' : 'quoteBubble'),node('span','truncate',ref.title));card.refs.append(a);
+        const marker = ref.icon ? (()=>{const img=node('img','favicon');img.src=ref.icon;img.alt='';return img;})()
+          : icon(value.references?.length ? 'globe' : 'quoteBubble');
+        a.append(marker,node('span','truncate',ref.title));card.refs.append(a);
       }
       for (const file of value.attachments || []) {
         const label=file.image ?
-          button('',()=>send('previewAttachment',{id:file.id,messageID:value.id}),'message-attachment') :
-          node('span','message-attachment');
-        if (file.image) label.setAttribute('aria-label','查看图片：'+file.name);
-        label.append(icon(file.image ? 'photo' : 'document'),node('span','truncate',file.name));card.refs.append(label);
+          button('',()=>send('previewAttachment',{id:file.id,messageID:value.id}),'message-attachment image') :
+          button('',()=>send('openAttachment',{id:file.id,messageID:value.id}),'message-attachment');
+        label.title=file.image ? '查看图片' : '打开附件';
+        label.oncontextmenu=event=>{event.preventDefault();send('attachmentMenu',{id:file.id,messageID:value.id,x:event.clientX,y:event.clientY});};
+        if (file.image) {
+          label.setAttribute('aria-label','查看图片：'+file.name);
+          if (file.thumbnail) { const image=node('img','attachment-thumb');image.src=file.thumbnail;image.alt='';label.append(image); }
+          else label.append(icon('photo'));
+        } else label.append(icon('document'));
+        label.append(node('span','attachment-name truncate',file.name));card.refs.append(label);
       }
     });
     card.quote.hidden = !value.quote; text(card.quote,value.quote?.text || '');
     card.evidence.hidden = !value.searchVisible;
     text(card.searchTitle,(value.searchStatus || '联网搜索')+((value.searchSources || []).length ? ` · ${value.searchSources.length} 个来源` : ''));
     preserve('signature',card.sources,signature(value.searchSources),() => {
-      card.sources.replaceChildren(...(value.searchSources || []).map(source => link(source.title,source.url)));
+      card.sources.replaceChildren(...(value.searchSources || []).map(source => {
+        const a=link('',source.url);a.title=source.title;
+        const marker=source.icon ? (()=>{const img=node('img','source-icon');img.src=source.icon;img.alt='';return img;})() : (()=>{
+          const globe=icon('globe');globe.classList.add('source-icon');return globe;
+        })();
+        a.append(marker,node('span','source-title',source.title));
+        return a;
+      }));
       if (!value.searchSources?.length) card.sources.append(node('span','muted','暂无搜索来源'));
       enhanceCitations(card.sources,value.searchSources || [],payload => send('markdown',{payload,id:value.id}));
     });
@@ -712,24 +740,58 @@
     return card.root;
   }
   function clarification(id,value,enabled,drafts) {
-    const root = node('section','clarification'), fields = [];
-    for (const [index,question] of value.questions.entries()) {
-      const field = node('fieldset'); field.disabled = !enabled && !value.answers;
-      field.append(node('legend','detail',question.label)); root.append(field);
-      if (value.answers) { field.append(node('div','',value.answers[index])); continue; }
-      const input = node('input'); input.type = 'text'; input.placeholder = '选择上方选项，或输入你的回答';
-      input.setAttribute('aria-label',question.label); input.value = drafts[index] || ''; fields.push(input);
-      for (const option of question.options) {
-        const label = node('label','detail'), radio = node('input'); radio.type = 'radio'; radio.name = id+'-'+index;
-        radio.checked = input.value === option; radio.onchange = () => {input.value = option;validate();};
-        label.append(radio,document.createTextNode(option)); field.append(label);
+    const submitted = !!value.answers;
+    const root = node('section','clarification'+(submitted ? ' is-submitted' : ''));
+    const header = node('header','clarification-head');
+    header.append(icon('spark'),node('span','clarification-kicker',submitted ? '补充信息' : '需要你确认'));
+    header.append(node('span', submitted ? 'clarification-submitted' : 'clarification-count'));
+    const badge = header.lastElementChild;
+    if (submitted) { badge.append(icon('check'),node('span','','已提交')); }
+    else text(badge,`${value.questions.length} 个问题`);
+    root.append(header);
+    if (submitted) {
+      const summary = node('dl','clarification-summary');
+      for (const [index,question] of value.questions.entries()) {
+        const row = node('div','clarification-summary-row');
+        const answer = node('dd'); answer.append(icon('check'),node('span','',value.answers[index] || ''));
+        row.append(node('dt','',question.label),answer); summary.append(row);
       }
-      input.oninput = () => {field.querySelectorAll('input[type=radio]').forEach(r => r.checked = r.nextSibling.textContent === input.value);validate();};
-      field.append(input);
+      root.append(summary,node('div','clarification-note','已作为补充信息发送，可在下方继续追问。'));
+      return root;
     }
-    const submit = button('提交并继续',() => send('clarify',{id,answers:fields.map(f => f.value)}));
-    function validate() { submit.disabled = !enabled || fields.some(f => !f.value.trim() || characterCount(f.value.trim()) > 1000); }
-    validate(); root.append(value.answers ? node('span','small muted','已提交') : submit); return root;
+    const fields = [];
+    for (const [index,question] of value.questions.entries()) {
+      const field = node('fieldset','clarification-question'); field.disabled = !enabled;
+      const legend = node('legend','clarification-label');
+      legend.append(node('span','clarification-num',String(index+1)),node('span','',question.label)); field.append(legend);
+      const input = node('input'); input.type = 'text'; input.className = 'clarification-input';
+      input.placeholder = '或输入自己的回答…'; input.setAttribute('aria-label',question.label); input.value = drafts[index] || ''; fields.push(input);
+      if (question.options.length) {
+        const options = node('div','clarification-options');
+        for (const option of question.options) {
+          const label = node('label','clarification-option'), radio = node('input'); radio.type = 'radio'; radio.name = id+'-'+index;
+          radio.checked = input.value === option; radio.onchange = () => {input.value = option;validate();};
+          label.append(radio,node('span','clarification-option-text',option)); options.append(label);
+        }
+        field.append(options);
+      }
+      const custom = node('label','clarification-custom'); custom.append(icon('pencil'),input); field.append(custom);
+      input.oninput = () => {field.querySelectorAll('input[type=radio]').forEach(r => r.checked = r.nextElementSibling.textContent === input.value);validate();};
+      root.append(field);
+    }
+    const progress = node('span','clarification-progress'); root.append(progress);
+    const submit = button('提交并继续',() => send('clarify',{id,answers:fields.map(f => f.value)}),'clarification-submit'); root.append(submit);
+    function validate() {
+      const filled = fields.filter(f => f.value.trim() && characterCount(f.value.trim()) <= 1000).length;
+      text(progress,`已选 ${filled} / ${fields.length}`);
+      for (const field of root.querySelectorAll('.clarification-question')) {
+        const input = field.querySelector('input[type=text]'), custom = field.querySelector('.clarification-custom');
+        const selected = Array.from(field.querySelectorAll('input[type=radio]')).some(r => r.checked);
+        custom.classList.toggle('is-active',!!input.value && !selected);
+      }
+      submit.disabled = !enabled || fields.some(f => !f.value.trim() || characterCount(f.value.trim()) > 1000);
+    }
+    validate(); return root;
   }
   function makeFile(current,versions,message) {
     const root = node('section','file'), header = node('div','row'), label = node('div','grow');
@@ -1123,7 +1185,8 @@
   }
   function referenceChip(ref, closed = false) {
     const row=node('div','chip'+(closed ? ' closed-reference' : ''));
-    row.append(icon('globe'),node('span',closed ? 'grow truncate' : 'truncate',ref.title));
+    const marker=ref.icon ? (()=>{const img=node('img','favicon');img.src=ref.icon;img.alt='';return img;})() : icon('globe');
+    row.append(marker,node('span',closed ? 'grow truncate' : 'truncate',ref.title));
     if (closed && !ref.available) row.append(node('span','muted','原页面不可用'));
     const remove=iconButton('close','移除引用',() => send('removeReference',{id:ref.id}));
     remove.classList.add('reference-close');row.append(remove);return row;
@@ -1142,39 +1205,47 @@
         }
         row.append(icon('quote'),excerpt,iconButton('close','移除引用',() => send('removeQuote')));root.append(row);
       }
-      for (const ref of state.closedReferences) root.append(referenceChip(ref,true));
       const pages=state.pages.filter(p => state.references.includes(p.id)), popup=$('references');
       popup.replaceChildren();
+      const tokens=node('div','draft-tokens');
       if (pages.length) {
-        const refs=node('div','chips');root.append(refs);
-        for (const ref of pages.slice(0,2)) refs.append(referenceChip(ref));
+        for (const ref of pages.slice(0,2)) tokens.append(referenceChip(ref));
         if (pages.length > 2) {
           const more=button('+'+(pages.length-2),() => {
             const open=!popupOpen(popup);
             fadePopup(popup,open);more.setAttribute('aria-expanded',String(open));
-          },'chip');
-          more.id='more-references';more.style.flex='none';
+          },'chip more-token');
+          more.id='more-references';
           more.setAttribute('aria-label','查看全部引用');more.setAttribute('aria-expanded',String(popupOpen(popup)));
-          refs.append(more);
+          tokens.append(more);
           for (const ref of pages) popup.append(referenceChip(ref));
         } else hideReferences(true);
       } else hideReferences(true);
-      const attachments=node('div','attachments');
       for (const file of state.files) {
         if (file.image) {
-          const tile=node('div','image-attachment');
+          const tile=node('div','image-attachment chip');
+          tile.title='查看图片';
+          tile.onclick=event=>{if(!event.target.closest('button'))send('previewAttachment',{id:file.id});};
+          tile.oncontextmenu=event=>{event.preventDefault();send('attachmentMenu',{id:file.id,x:event.clientX,y:event.clientY});};
           const preview=button('',() => send('previewAttachment',{id:file.id}),'image-preview');
           preview.setAttribute('aria-label','查看图片：'+file.name);
           const image=node('img');image.src=file.image;image.alt=file.name;preview.append(image);
-          const remove=iconButton('removeFile','移除图片',() => send('removeFile',{id:file.id}));
-          remove.classList.add('image-remove');tile.append(preview,remove);attachments.append(tile);
+          const remove=iconButton('close','移除图片',() => send('removeFile',{id:file.id}));
+          remove.classList.add('image-remove');
+          tile.append(preview,node('span','grow truncate',file.name),remove);tokens.append(tile);
           continue;
         }
         const row=node('div','chip attachment');
+        row.title='打开附件';
+        row.setAttribute('role','button'); row.tabIndex=0;
+        row.onclick=event=>{if(!event.target.closest('button'))send('openAttachment',{id:file.id});};
+        row.onkeydown=event=>{if(event.target.closest('button'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();send('openAttachment',{id:file.id});}};
+        row.oncontextmenu=event=>{event.preventDefault();send('attachmentMenu',{id:file.id,x:event.clientX,y:event.clientY});};
         row.append(icon('document'),node('span','grow truncate',file.name),
-          iconButton('removeFile','移除附件',() => send('removeFile',{id:file.id})));attachments.append(row);
+          iconButton('close','移除附件',() => send('removeFile',{id:file.id})));tokens.append(row);
       }
-      if (attachments.childElementCount) root.append(attachments);
+      if (tokens.childElementCount) root.append(tokens);
+      for (const ref of state.closedReferences) root.append(referenceChip(ref,true));
     });
   }
   const selectionKey = () => state.child ? `${state.owner}/${state.child}` : state.owner;

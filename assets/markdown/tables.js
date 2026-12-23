@@ -30,9 +30,9 @@ window.preserveTableSizes = root => {
   }));
 };
 window.enhanceTable = table => {
-  const wrap = document.createElement('div'), tools = document.createElement('div');
-  wrap.className = 'table-wrap'; tools.className = 'table-tools';
-  table.replaceWith(wrap); wrap.append(tools, table);
+  const wrap = document.createElement('div'), tools = document.createElement('div'), frame = document.createElement('div');
+  wrap.className = 'table-wrap'; tools.className = 'table-tools'; frame.className = 'table-frame';
+  table.replaceWith(wrap); wrap.append(tools, frame); frame.append(table);
   const action = (label, run) => {
     const button = document.createElement('button'); button.textContent = label; button.onclick = run; tools.append(button);
   };
