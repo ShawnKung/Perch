@@ -167,11 +167,30 @@ struct AICitationHoverAnchor: NSViewRepresentable {
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.preview.close() }
 }
 
+final class AIMarkdownWindowWebView: WKWebView {
+    var extendMenu: ((NSMenu) -> Void)?
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        extendMenu?(menu)
+    }
+}
+
+final class AIMarkdownMenuAction: NSObject {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+    @objc func activate(_ sender: Any?) { run() }
+}
+
 final class AIMarkdownWebView: WKWebView {
     var mermaidLoaded = false
     var diagramRects: [NSRect] = []
+    var extendMenu: ((NSMenu) -> Void)?
     private var eventMonitor: Any?
     private var hoverTracker: AIWebHoverTracker?
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        extendMenu?(menu)
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
@@ -277,7 +296,15 @@ struct AIMarkdownView: View {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(handler, name: "markdown")
-        let web = embedded ? AIMarkdownWebView(frame: .zero, configuration: config) : WKWebView(frame: .zero, configuration: config)
+        let web: WKWebView = embedded ? AIMarkdownWebView(frame: .zero, configuration: config)
+            : AIMarkdownWindowWebView(frame: .zero, configuration: config)
+        if let coordinator = handler as? Coordinator {
+            let extend: (NSMenu) -> Void = { [weak coordinator] menu in
+                _ = coordinator?.extendTableMenu(menu, before: menu.items.count)
+            }
+            if let view = web as? AIMarkdownWebView { view.extendMenu = extend }
+            else if let view = web as? AIMarkdownWindowWebView { view.extendMenu = extend }
+        }
         web.setValue(false, forKey: "drawsBackground")
         PerchTheme.shared.register(web)
         guard let (marked, purify) = scripts else {
@@ -306,10 +333,11 @@ struct AIMarkdownView: View {
         table{border-collapse:collapse;font-size:calc(var(--perch-chat-font-size,14px) * 12 / 13);min-width:100%;margin:0}
         .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,14px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
         th button{border:0;background:none;text-align:left;padding:0;width:100%;font:inherit;font-weight:600}
-        th[aria-sort=ascending]::after{content:' ↑'} th[aria-sort=descending]::after{content:' ↓'}
+        th[aria-sort=ascending] button::after{content:' ↑'} th[aria-sort=descending] button::after{content:' ↓'}
         .source-citation{font-size:calc(var(--perch-chat-font-size,14px) * 11 / 13);padding:3px 0;color:var(--perch-muted);text-decoration:underline dashed;text-underline-offset:3px}
         #quote-selection{position:fixed;z-index:1000;border-radius:7px;background:white;color:var(--perch-accent);padding:5px 10px;font:12px -apple-system;box-shadow:0 2px 8px #0002;cursor:pointer}
-        .table-frame th,.table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line);padding:6px 8px;text-align:left}
+        .table-frame th,.table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line);padding:6px 8px;text-align:left;overflow-wrap:break-word}
+        .table-frame th{white-space:nowrap}
         .table-frame th:last-child,.table-frame td:last-child{border-right:0}
         .table-frame tbody tr:last-child td{border-bottom:0}
         th,td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left} th{background:var(--perch-hover)} hr{border:0;border-top:1px solid var(--perch-line)}
@@ -377,6 +405,15 @@ struct AIMarkdownView: View {
         return web
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        private struct TableMenuContext {
+            let id: String
+            let cell: String
+            let hasSelection: Bool
+            let canExpand: Bool
+            let recordedAt: TimeInterval
+        }
+        private var pendingTableContext: TableMenuContext?
+        private weak var tableMenuWeb: WKWebView?
         var height: Binding<CGFloat>
         var text = ""
         var sources: [AISearchSource] = []
@@ -482,6 +519,15 @@ struct AIMarkdownView: View {
             handle(body, web: message.webView)
         }
         func handle(_ body: [String: Any], web: WKWebView?) {
+            if let context = body["tableContext"] as? [String: Any],
+               let id = context["id"] as? String, !id.isEmpty,
+               let cell = context["cell"] as? String {
+                pendingTableContext = TableMenuContext(id: id, cell: cell,
+                    hasSelection: context["hasSelection"] as? Bool == true,
+                    canExpand: context["canExpand"] as? Bool == true,
+                    recordedAt: ProcessInfo.processInfo.systemUptime)
+                tableMenuWeb = web
+            }
             if let resize = body["tableResize"] as? [String: Any],
                let key = resize["key"] as? String, let widths = resize["widths"] as? [Double] {
                 tableResize?(key, widths)
@@ -550,6 +596,62 @@ struct AIMarkdownView: View {
                 _ = AIDiagram.open(svg: svg, source: source, from: web?.window)
             }
             if let web { AIDiagram.showContextMenu(body, web: web) }
+        }
+        @discardableResult
+        func extendTableMenu(_ menu: NSMenu, before index: Int) -> Int {
+            let recordedAt = ProcessInfo.processInfo.systemUptime
+            guard let context = pendingTableContext, recordedAt - context.recordedAt <= 2 else {
+                pendingTableContext = nil
+                return index
+            }
+            pendingTableContext = nil
+            var at = index
+            if !menu.items.isEmpty {
+                menu.insertItem(.separator(), at: at); at += 1
+            }
+            let header = NSMenuItem(title: "表格", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            header.attributedTitle = NSAttributedString(string: "表格", attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ])
+            menu.insertItem(header, at: at); at += 1
+            var actions: [(String, String, () -> Void)] = []
+            if !context.hasSelection && !context.cell.isEmpty {
+                actions.append(("复制单元格", "doc.on.doc", {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(context.cell, forType: .string)
+                }))
+            }
+            actions.append(("复制表格", "tablecells", { [weak self] in
+                self?.runTableAction("copyTable", id: context.id)
+            }))
+            actions.append(("导出 CSV", "square.and.arrow.up", { [weak self] in
+                self?.runTableAction("csv", id: context.id)
+            }))
+            if context.canExpand {
+                actions.append(("展开", "arrow.up.left.and.arrow.down.right", { [weak self] in
+                    self?.runTableAction("expand", id: context.id)
+                }))
+            }
+            for (title, symbol, run) in actions {
+                menu.insertItem(tableMenuItem(title, symbol, run), at: at); at += 1
+            }
+            return at
+        }
+        private func tableMenuItem(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> NSMenuItem {
+            let action = AIMarkdownMenuAction(run)
+            let item = NSMenuItem(title: title, action: #selector(AIMarkdownMenuAction.activate(_:)), keyEquivalent: "")
+            item.target = action; item.representedObject = action
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.showImageIfSupported()
+            return item
+        }
+        private func runTableAction(_ action: String, id: String) {
+            guard let web = tableMenuWeb else { return }
+            let world: WKContentWorld = web is AIChatWebView ? .defaultClient : .page
+            web.callAsyncJavaScript("window.perchTableAction?.(id, action);",
+                arguments: ["id": id, "action": action], in: nil, in: world, completionHandler: nil)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             PerchTheme.shared.update(webView)

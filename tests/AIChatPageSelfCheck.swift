@@ -176,10 +176,10 @@ enum AIChatPageSelfCheck {
             document.querySelectorAll('table')[1].querySelector('col').style.width==='220px' &&
             document.querySelectorAll('table')[1].querySelectorAll('col')[1].style.width==='320px'
             """, "相同表头的多个表格串用了列宽")
-        if storageOnly {
-            _ = try await web.callAsyncJavaScript("document.querySelector('.markdown .table-tools button:last-child').click()",
-                arguments: [:], in: nil, contentWorld: .defaultClient)
-        } else { try await fixture.click(".markdown .table-tools button:last-child", web: web) }
+        _ = try await web.callAsyncJavaScript("""
+            const table=document.querySelector('.markdown table');
+            window.perchTableAction?.(table?.dataset.perchTable, 'expand');
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AISelfCheck.wait { NSApp.windows.contains(where: { ($0.delegate as? AITable)?.loaded == true }) }
         let viewer = NSApp.windows.compactMap { $0.delegate as? AITable }.first(where: { $0.loaded })!
         defer { viewer.window.close() }
@@ -275,6 +275,74 @@ enum AIChatPageSelfCheck {
         try await AISelfCheck.wait { fixture.panel.isKeyWindow }
         precondition(fixture.store.chatOwner == owner && fixture.store.ai.sessions[owner]!.messages.map(\.id) == messages)
         print("PASS: actual Chat right click replaces Reload with Markdown export, opens the native save sheet and cancels without changing the conversation")
+    }
+    static func tableMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
+        NSApp.activate(ignoringOtherApps: true)
+        fixture.panel.focusWindow()
+        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
+        let tracking = MenuTracking()
+        let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                           object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                tracking.menu = menu
+                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        if let index = menu.items.firstIndex(where: { $0.title == "复制单元格" }) {
+                            menu.performActionForItem(at: index)
+                        }
+                        menu.cancelTrackingWithoutAnimation()
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification,
+                                                         object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { tracking.ended = true }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(begin)
+            NotificationCenter.default.removeObserver(end)
+        }
+        func openMenu(selectText: Bool) async throws -> [String] {
+            tracking.menu = nil; tracking.ended = false
+            _ = try await web.callAsyncJavaScript("""
+                const cell=document.querySelector('.markdown table tbody td');
+                cell.scrollIntoView({block:'center'});
+                getSelection().removeAllRanges();
+                if (select) {
+                  const range=document.createRange(); range.selectNodeContents(cell);
+                  getSelection().addRange(range);
+                }
+                return true;
+                """, arguments: ["select": selectText], in: nil, contentWorld: .defaultClient)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            let point = try await fixture.point(".markdown table tbody td", web: web)
+            let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+            let local = web.convert(point, from: nil)
+            DispatchQueue.main.async { (web.hitTest(local) ?? web).rightMouseDown(with: event) }
+            try await AISelfCheck.wait { tracking.menu != nil && tracking.ended }
+            return tracking.menu?.items.map(\.title) ?? []
+        }
+        let unselected = try await openMenu(selectText: false)
+        guard let copyCell = unselected.firstIndex(of: "复制单元格"),
+              let copyTable = unselected.firstIndex(of: "复制表格"),
+              let csv = unselected.firstIndex(of: "导出 CSV"),
+              let expand = unselected.firstIndex(of: "展开"),
+              let export = unselected.firstIndex(of: "导出为 Markdown"),
+              copyCell < copyTable, copyTable < csv, csv < expand, expand < export else {
+            throw PerchError("Table context menu was not merged with export: \(unselected)")
+        }
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string) == "Beta" }
+        let selected = try await openMenu(selectText: true)
+        guard !selected.contains("复制单元格"), selected.contains("复制表格"), selected.contains("导出 CSV"),
+              selected.contains("展开"), selected.contains("导出为 Markdown") else {
+            throw PerchError("Selected table text must keep native copy instead of cell copy: \(selected)")
+        }
+        print("PASS: table right click merges table actions with native menu and only adds cell copy without selection")
     }
     static func click(_ label: String, within selector: String, fixture: HomePageFixture, web: WKWebView) async throws {
         _ = try await web.callAsyncJavaScript("""
@@ -500,7 +568,7 @@ enum AIChatPageSelfCheck {
         if CommandLine.arguments.contains("--table-resize-only") {
             try await waitFor(web, "document.querySelectorAll('.table-resize').length===2")
             try await click("名称", within: ".markdown table", fixture: fixture, web: web)
-            try await check(web, "document.querySelector('tbody tr td').textContent==='Alpha'", "拖动前表格排序失效")
+            try await check(web, "document.querySelector('tbody tr td').textContent==='Beta'", "拖动前表格排序失效")
             try await resizeTable(web, world: .defaultClient)
             let widths = try await web.callAsyncJavaScript("""
                 return [...document.querySelectorAll('col')].map(col=>col.style.width);
@@ -520,10 +588,11 @@ enum AIChatPageSelfCheck {
             try await check(web, """
                 JSON.stringify([...document.querySelectorAll('col')].map(col=>col.style.width))===JSON.stringify(widths)
                 """, "聊天正文更新丢失列宽", arguments: ["widths": widths])
-            try await click("复制表格", within: ".markdown", fixture: fixture, web: web)
-            guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else {
-                throw PerchError("Column resizing changed table copy data")
-            }
+            _ = try await web.callAsyncJavaScript("""
+                const table=document.querySelector('.markdown table');
+                window.perchTableAction?.(table?.dataset.perchTable, 'copyTable');
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("Beta\t2") == true }
             print("PASS: actual Chat message rerender retains column widths and table copy data")
             try await AISelfCheck.wait {
                 store.ai.sessions[owner]?.messages.first(where: { $0.role == "assistant" })?.tableWidths?.isEmpty == false
@@ -853,6 +922,7 @@ enum AIChatPageSelfCheck {
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
         try await exportMenuChecks(fixture: fixture, web: web)
+        try await tableMenuChecks(fixture: fixture, web: web)
         try await check(web, """
             (() => {
                 const table=document.querySelector('.markdown table'), link=document.querySelector('.source-citation');
@@ -1411,9 +1481,16 @@ enum AIChatPageSelfCheck {
 
     static func richContent(fixture sourceFixture: HomePageFixture, web sourceWeb: AIChatWebView, owner: UUID) async throws {
         try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
-        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格排序失效")
-        try await click("复制表格", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
-        guard NSPasteboard.general.string(forType: .string)?.contains("Alpha\t1") == true else { throw PerchError("Table copy missed bridge") }
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta'", "表格降序失效")
+        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格升序失效")
+        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
+        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta' && document.querySelector('.markdown tbody tr td').closest('table').querySelector('th').getAttribute('aria-sort')==='none'", "表格取消排序未恢复原始顺序")
+        _ = try await sourceWeb.callAsyncJavaScript("""
+            const table=document.querySelector('.markdown table');
+            window.perchTableAction?.(table?.dataset.perchTable, 'copyTable');
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("Beta\t2") == true }
         try await resizeTable(sourceWeb, world: .defaultClient)
         try await click("复制代码", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
         guard NSPasteboard.general.string(forType: .string)?.contains("print(\"fixture\")") == true else { throw PerchError("Code copy missed bridge") }

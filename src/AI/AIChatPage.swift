@@ -433,11 +433,17 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     func extendContextMenu(_ menu: NSMenu) {
         let index = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
         if let index { menu.removeItem(at: index) }
+        var insertion = index ?? menu.items.count
+        let beforeTable = insertion
+        insertion = markdown.extendTableMenu(menu, before: insertion)
+        if insertion != beforeTable, insertion > 0 {
+            menu.insertItem(.separator(), at: insertion); insertion += 1
+        }
         let item = NSMenuItem(title: "导出为 Markdown", action: #selector(exportFromMenu), keyEquivalent: "")
         item.target = self; item.isEnabled = !session.messages.isEmpty
         item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
         item.showImageIfSupported()
-        menu.insertItem(item, at: index ?? menu.items.count)
+        menu.insertItem(item, at: insertion)
     }
     @objc private func exportFromMenu() { exportMarkdown() }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

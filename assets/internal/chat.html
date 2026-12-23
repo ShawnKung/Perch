@@ -138,7 +138,7 @@ details[open]>summary .chev .arrow-down{opacity:1;transform:translate(0,0) scale
 .table-wrap{overflow-x:auto}.markdown table{border-collapse:collapse;font-size:calc(1em * 12 / 13);min-width:100%;margin:8px 0}
 .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px}
 .markdown th,.markdown td{border:1px solid var(--perch-line);padding:6px 8px;text-align:left}.markdown th,.message .markdown blockquote{background:var(--perch-hover)}
-.markdown th button{font:inherit;text-align:left;width:100%;font-weight:600}.markdown th[aria-sort=ascending]::after{content:' ↑'}.markdown th[aria-sort=descending]::after{content:' ↓'}
+.markdown th button{font:inherit;text-align:left;width:100%;font-weight:600}.markdown th[aria-sort=ascending] button::after{content:' ↑'}.markdown th[aria-sort=descending] button::after{content:' ↓'}
 .source-citation{text-decoration:underline dashed;text-underline-offset:3px;padding:3px 0}
 .markdown .source-citation{font-size:calc(1em * 11 / 13);color:var(--muted)}
 #quote-selection{position:fixed;z-index:1000;border-radius:7px;background:white;color:var(--perch-accent);padding:5px 10px;box-shadow:0 2px 8px #0002;cursor:pointer}
@@ -311,7 +311,8 @@ body.sidebar #composer-area{padding:10px 12px 12px}
 .table-wrap.can-scroll-left.can-scroll-right{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
 .table-frame{display:inline-block;min-width:100%;margin:8px 0;border:1px solid var(--perch-line);border-radius:10px;overflow:hidden;background:#fff;vertical-align:top}
 .markdown .table-frame table{margin:0;min-width:100%;border-collapse:collapse}
-.markdown .table-frame th,.markdown .table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line)}
+.markdown .table-frame th,.markdown .table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line);overflow-wrap:break-word}
+.markdown .table-frame th{white-space:nowrap}
 .markdown .table-frame th:last-child,.markdown .table-frame td:last-child{border-right:0}
 .markdown .table-frame tbody tr:last-child td{border-bottom:0}
 .markdown code{background:#f1f5fa;border:1px solid #e5ecf5;border-radius:5px;padding:1px 4px;color:#3c5273}

@@ -2,6 +2,7 @@ const tableRows = table => Array.from(table.rows, row => Array.from(row.cells, c
 const spreadsheetCell = value => /^[\s]*[=+\-@]/.test(value) ? "'" + value : value;
 window.tableCSV = rows => rows.map(row => row.map(value => '"' + spreadsheetCell(value).replace(/"/g, '""') + '"').join(',')).join('\r\n');
 const tableSizes = new WeakMap(), savedTableSizes = new WeakMap(), persistedTableSizes = new WeakMap();
+let tableCounter = 0;
 const validTableWidths = (widths, count) => Array.isArray(widths) && widths.length === count &&
   widths.every(width => Number.isFinite(width) && width > 0 && width <= 100000);
 window.restoreTableWidths = (root, widths) => {
@@ -29,10 +30,30 @@ window.preserveTableSizes = root => {
     return state?.widths ? {headers:state.headers, widths:state.widths.slice(), scroll:state.wrap.scrollLeft} : null;
   }));
 };
+const tableCopyText = table => tableRows(table).map(row =>
+  row.map(value => spreadsheetCell(value).replace(/\t/g,' ').replace(/\r?\n/g,' ')).join('\t')).join('\n');
+window.perchTableAction = (id, action) => {
+  id = String(id);
+  if (!/^\d+$/.test(id)) return;
+  const table = document.querySelector('table[data-perch-table="' + id + '"]');
+  const state = table && tableSizes.get(table);
+  if (!table || !state) return;
+  if (action === 'copyTable') {
+    window.webkit.messageHandlers.markdown.postMessage({copy: tableCopyText(table)});
+  } else if (action === 'csv') {
+    window.webkit.messageHandlers.markdown.postMessage({csv: tableCSV(tableRows(table))});
+  } else if (action === 'expand') {
+    window.webkit.messageHandlers.markdown.postMessage({
+      table: tableRows(table), tableKey: state.key, tableWidths: state.widths,
+      messageID: table.closest('.message')?.dataset.id,
+      parentConversation: document.documentElement.dataset.parentConversation
+    });
+  }
+};
 window.enhanceTable = table => {
-  const wrap = document.createElement('div'), tools = document.createElement('div'), frame = document.createElement('div');
-  wrap.className = 'table-wrap'; tools.className = 'table-tools'; frame.className = 'table-frame';
-  table.replaceWith(wrap); wrap.append(tools, frame); frame.append(table);
+  const wrap = document.createElement('div'), frame = document.createElement('div');
+  wrap.className = 'table-wrap'; frame.className = 'table-frame';
+  table.replaceWith(wrap); wrap.append(frame); frame.append(table);
   const syncEdges = () => {
     const max = wrap.scrollWidth - wrap.clientWidth;
     wrap.classList.toggle('can-scroll-left', max > 1 && wrap.scrollLeft > 1);
@@ -40,24 +61,31 @@ window.enhanceTable = table => {
   };
   wrap.addEventListener('scroll', syncEdges, {passive:true});
   if (window.ResizeObserver) new ResizeObserver(syncEdges).observe(wrap);
-  const action = (label, run) => {
-    const button = document.createElement('button'); button.textContent = label; button.onclick = run; tools.append(button);
-  };
-  action('复制表格', () => window.webkit.messageHandlers.markdown.postMessage({
-    copy:tableRows(table).map(row => row.map(value => spreadsheetCell(value).replace(/\t/g,' ').replace(/\r?\n/g,' ')).join('\t')).join('\n')
-  }));
-  action('导出 CSV', () => window.webkit.messageHandlers.markdown.postMessage({csv:tableCSV(tableRows(table))}));
-  if (!window.tableExpanded) action('展开', () => window.webkit.messageHandlers.markdown.postMessage({
-    table:tableRows(table), tableKey:state.key, tableWidths:state.widths, messageID, parentConversation
-  }));
   const headers = Array.from(table.tHead?.rows[0]?.cells || []);
   const state = {headers:headers.map(cell => cell.textContent), wrap, widths:null};
   tableSizes.set(table, state);
+  state.tableID = ++tableCounter;
+  table.dataset.perchTable = String(state.tableID);
   const root = table.closest('.markdown, #content');
   const ordinal = root ? Array.from(root.querySelectorAll('table')).indexOf(table) : 0;
   state.key = JSON.stringify([ordinal, state.headers]);
   const messageID = table.closest('.message')?.dataset.id;
   const parentConversation = document.documentElement.dataset.parentConversation;
+  table.addEventListener('contextmenu', event => {
+    const cell = event.target.closest?.('td,th');
+    if (!cell) return;
+    const selection = getSelection();
+    let hasSelection = false;
+    if (selection && !selection.isCollapsed && selection.toString()) {
+      try { hasSelection = selection.getRangeAt(0).intersectsNode(table); } catch (_) {}
+    }
+    window.webkit.messageHandlers.markdown.postMessage({tableContext: {
+      id: String(state.tableID),
+      cell: (cell.textContent || '').trim().slice(0, 524288),
+      hasSelection,
+      canExpand: !window.tableExpanded
+    }});
+  });
   const saved = root && savedTableSizes.get(root)?.[ordinal];
   const persisted = root && persistedTableSizes.get(root)?.[state.key];
   const save = () => {
@@ -84,18 +112,22 @@ window.enhanceTable = table => {
     if (!state.widths) state.widths = headers.map(cell => cell.getBoundingClientRect().width);
   };
   state.applyWidths = applyWidths;
-  let sortedColumn = -1, direction = 1;
+  let sortedColumn = -1, direction = 0;
+  const originalRows = new WeakMap();
   headers.forEach((cell, column) => {
     const label = cell.textContent, button = document.createElement('button');
     button.textContent = label; button.title = '按此列排序'; cell.replaceChildren(button);
     button.onclick = () => {
-      direction = sortedColumn === column ? -direction : 1; sortedColumn = column;
+      if (sortedColumn === column) direction = direction === -1 ? 1 : 0;
+      else { sortedColumn = column; direction = -1; }
+      if (!direction) sortedColumn = -1;
       Array.from(table.tHead.rows[0].cells).forEach((header, index) => header.setAttribute('aria-sort',
-        index === column ? direction === 1 ? 'ascending' : 'descending' : 'none'));
+        index === sortedColumn ? direction === -1 ? 'descending' : 'ascending' : 'none'));
       const number = value => /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value.trim()) ? Number(value) : NaN;
       for (const body of table.tBodies) {
-        const rows = Array.from(body.rows);
-        rows.sort((a,b) => {
+        if (!originalRows.has(body)) originalRows.set(body, Array.from(body.rows));
+        const rows = originalRows.get(body).slice();
+        if (direction) rows.sort((a,b) => {
           const left = a.cells[column]?.textContent || '', right = b.cells[column]?.textContent || '';
           const x = number(left), y = number(right);
           return direction * (Number.isFinite(x) && Number.isFinite(y) ? x - y : left.localeCompare(right,undefined,{numeric:true}));
