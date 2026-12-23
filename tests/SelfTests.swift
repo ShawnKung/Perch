@@ -1534,6 +1534,16 @@ final class LayoutSelfCheck {
                     precondition(browser.passwordBridge.popover?.isShown == true, "Field focus must show a native account picker")
                     let firstPopover = browser.passwordBridge.popover!
                     let request = fieldRequest!
+                    if let pickerWindow = firstPopover.contentViewController?.view.window {
+                        let web = browser.webView
+                        let anchor = NSRect(x: request.1.minX * web.bounds.width, y: request.1.minY * web.bounds.height,
+                                            width: request.1.width * web.bounds.width, height: request.1.height * web.bounds.height)
+                        let anchorScreen = panel.convertToScreen(web.convert(anchor, to: nil))
+                        let pickerFrame = pickerWindow.frame
+                        let gap = min(abs(pickerFrame.minY - anchorScreen.maxY), abs(pickerFrame.maxY - anchorScreen.minY))
+                        precondition(abs(pickerFrame.midX - anchorScreen.midX) <= 2 && gap <= 16,
+                                     "Native account picker must stay anchored beside the input")
+                    }
                     originalRequest?(request.0, request.1, request.2)
                     originalRequest?(request.0, request.1, request.2)
                     precondition(browser.passwordBridge.popover === firstPopover,
@@ -4894,7 +4904,53 @@ final class WebSelfCheck: NSObject, WKNavigationDelegate {
                 precondition(request == nil, "Registration field must not offer saved passwords")
                 do { try await PasswordBridge.fill(item, in: view); preconditionFailure("Registration filling must be rejected") }
                 catch {}
-                print("PASS: isolated field-focus picker, targeted multi-form unauthenticated fill, stale/removed target and registration/cross-origin rejection (\(fixtureOrigin))")
+                request = nil
+                _ = try await view.evaluateJavaScript("""
+                    document.body.insertAdjacentHTML('beforeend', `<form id="steps">
+                      <div id="step-one"><input id="step-user"><button type="button">Next</button></div>
+                      <div id="step-two" style="display:none"><input id="step-password" type="password"><button type="button">Login</button></div>
+                    </form>`);
+                    document.querySelector('#step-user').focus()
+                    """)
+                try await Task.sleep(nanoseconds: 100_000_000)
+                guard let accountStep = request else { preconditionFailure("Multi-step account field must request the password picker") }
+                try await PasswordBridge.fill(item, in: view, token: accountStep.2)
+                let accountFilled = try await view.evaluateJavaScript("""
+                    document.querySelector('#step-user').value === 'synthetic-user' &&
+                    document.querySelector('#step-password').value === 'synthetic-secret'
+                    """)
+                precondition(accountFilled as? Bool == true, "Multi-step account fill must populate the form")
+                request = nil
+                _ = try await view.evaluateJavaScript("""
+                    document.querySelector('#step-one').style.display = 'none';
+                    document.querySelector('#step-two').style.display = '';
+                    document.querySelector('#step-user').value = '';
+                    document.querySelector('#step-password').value = '';
+                    document.querySelector('#step-password').focus()
+                    """)
+                try await Task.sleep(nanoseconds: 100_000_000)
+                guard let passwordStep = request, passwordStep.2 != accountStep.2 else {
+                    preconditionFailure("Multi-step password field must request the password picker")
+                }
+                let selectedAccount = SavedPassword(origin: item.origin, username: "second-user", password: "second-secret")
+                try await PasswordBridge.fill(selectedAccount, in: view, token: passwordStep.2)
+                let passwordFilled = try await view.evaluateJavaScript("""
+                    document.querySelector('#step-user').value === 'second-user' &&
+                    document.querySelector('#step-password').value === 'second-secret'
+                    """)
+                precondition(passwordFilled as? Bool == true, "Multi-step password fill must restore the hidden account field")
+                request = nil
+                _ = try await view.evaluateJavaScript("""
+                    document.body.insertAdjacentHTML('beforeend', `<form id="account-only"><input id="account-username" autocomplete="username"></form>`);
+                    document.querySelector('#account-username').focus()
+                    """)
+                try await Task.sleep(nanoseconds: 100_000_000)
+                guard let accountOnly = request else { preconditionFailure("Username-only step must request the password picker") }
+                try await PasswordBridge.fill(item, in: view, token: accountOnly.2)
+                let usernameOnlyFilled = try await view.evaluateJavaScript(
+                    "document.querySelector('#account-username').value === 'synthetic-user'")
+                precondition(usernameOnlyFilled as? Bool == true, "Username-only step must fill the account field")
+                print("PASS: isolated field-focus picker, targeted multi-form unauthenticated fill, stale/removed target, multi-step account/password pairing, username-only fill and registration/cross-origin rejection (\(fixtureOrigin))")
                 passwordChecksPassed = true; finish()
             } catch {
                 fputs("FAIL: synthetic password WebKit check: \(error.localizedDescription)\n", stderr); exit(1)
