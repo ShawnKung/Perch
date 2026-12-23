@@ -44,38 +44,106 @@ private final class AIHistoryHeaderTitle: NSTextField {
 }
 
 final class AIHistoryChevron: NSView {
-    let shape = CAShapeLayer()
+    // Cross-fades the right and down gradient arrows like the chat disclosures.
+    private let rightArrow = CAGradientLayer()
+    private let downArrow = CAGradientLayer()
+    private var expanded = false
+    private var zoom: CGFloat = 1
+    private static let size: CGFloat = 12
+    private static let rightPath: CGPath = {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 4.6, y: 2.5))
+        path.addLine(to: CGPoint(x: 8.1, y: 6))
+        path.addLine(to: CGPoint(x: 4.6, y: 9.5))
+        return path
+    }()
+    private static let downPath: CGPath = {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 2.5, y: 7.4))
+        path.addLine(to: CGPoint(x: 6, y: 3.9))
+        path.addLine(to: CGPoint(x: 9.5, y: 7.4))
+        return path
+    }()
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: 4.25, y: 2.5))
-        path.addLine(to: CGPoint(x: 7.75, y: 6))
-        path.addLine(to: CGPoint(x: 4.25, y: 9.5))
-        shape.path = path; shape.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
-        let color = NSColor(Style.muted)
-        shape.fillColor = nil
-        shape.strokeColor = (color.blended(withFraction: 0.40, of: .secondaryLabelColor) ?? color).cgColor
-        shape.lineWidth = 1.4; shape.lineCap = .round; shape.lineJoin = .round
-        layer?.addSublayer(shape)
+        configure(rightArrow, path: Self.rightPath)
+        configure(downArrow, path: Self.downPath)
+        layer?.addSublayer(rightArrow)
+        layer?.addSublayer(downArrow)
+        applyArrows(animated: false)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private func configure(_ arrow: CAGradientLayer, path: CGPath) {
+        arrow.bounds = CGRect(x: 0, y: 0, width: Self.size, height: Self.size)
+        arrow.colors = [
+            CGColor(srgbRed: 0xA9 / 255, green: 0xBA / 255, blue: 0xD2 / 255, alpha: 1),
+            CGColor(srgbRed: 0x6D / 255, green: 0x8B / 255, blue: 0xB6 / 255, alpha: 1)
+        ]
+        arrow.startPoint = CGPoint(x: 2 / Self.size, y: 10 / Self.size)
+        arrow.endPoint = CGPoint(x: 10 / Self.size, y: 2 / Self.size)
+        let shape = CAShapeLayer()
+        shape.frame = arrow.bounds
+        shape.path = path
+        shape.fillColor = nil
+        shape.strokeColor = NSColor.black.cgColor
+        shape.lineWidth = 1.7
+        shape.lineCap = .round
+        shape.lineJoin = .round
+        arrow.mask = shape
+        arrow.actions = ["opacity": NSNull(), "transform": NSNull(), "position": NSNull(), "bounds": NSNull()]
+    }
+    private func arrowStates(_ expanded: Bool) -> [(opacity: Float, transform: CATransform3D)] {
+        let states: [(opacity: Float, offset: CGPoint, scale: CGFloat)] = expanded
+            ? [(0, CGPoint(x: 1.5, y: 0), 0.94), (1, .zero, 1)]
+            : [(1, .zero, 1), (0, CGPoint(x: -1.5, y: 1), 0.94)]
+        return states.map { state in
+            let scale = state.scale * zoom
+            let transform = CATransform3DScale(
+                CATransform3DMakeTranslation(state.offset.x * zoom, state.offset.y * zoom, 0), scale, scale, 1)
+            return (state.opacity, transform)
+        }
+    }
+    private func applyArrows(animated: Bool) {
+        let target = arrowStates(expanded)
+        let previous = arrowStates(!expanded)
+        let arrows = [rightArrow, downArrow]
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for (index, arrow) in arrows.enumerated() {
+            arrow.position = center
+            arrow.transform = target[index].transform
+            arrow.opacity = target[index].opacity
+        }
+        CATransaction.commit()
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for (index, arrow) in arrows.enumerated() {
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = previous[index].opacity; opacity.toValue = target[index].opacity
+            opacity.duration = 0.2; opacity.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            let transform = CABasicAnimation(keyPath: "transform")
+            transform.fromValue = NSValue(caTransform3D: previous[index].transform)
+            transform.toValue = NSValue(caTransform3D: target[index].transform)
+            transform.duration = 0.24; transform.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.7, 0.2, 1)
+            arrow.add(opacity, forKey: "opacity")
+            arrow.add(transform, forKey: "transform")
+        }
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func layout() {
         super.layout()
-        updateLayer()
+        applyArrows(animated: false)
     }
     func setPointerHover(_ hovered: Bool) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer?.backgroundColor = hovered ? NSColor(Style.mint).cgColor : nil
-        CATransaction.commit()
-    }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
         layer?.cornerRadius = 5
         CATransaction.commit()
+    }
+    func setExpanded(_ expanded: Bool, animated: Bool, zoom: CGFloat) {
+        let changed = self.expanded != expanded
+        self.expanded = expanded; self.zoom = zoom
+        applyArrows(animated: animated && changed)
     }
 }
 
@@ -137,23 +205,10 @@ final class AIHistoryCell: NSTableCellView {
             if abs(headerCenter.constant - offset) > 0.01 { headerCenter.constant = offset }
         }
     }
-    func rotateDisclosure(expanded: Bool, animated: Bool) {
+    func setDisclosure(expanded: Bool, animated: Bool) {
         folder?.image = DirectoryIcon.image(expanded: expanded)
         folder?.setAccessibilityLabel(expanded ? "已展开的目录" : "已收起的目录")
-        guard let layer = disclosure?.shape else { return }
-        let angle = expanded ? -CGFloat.pi / 2 : 0
-        let from = layer.presentation()?.value(forKeyPath: "transform.rotation.z") ?? layer.value(forKeyPath: "transform.rotation.z")
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = CATransform3DScale(CATransform3DMakeRotation(angle, 0, 0, 1), zoom, zoom, 1)
-        CATransaction.commit()
-        layer.removeAnimation(forKey: "disclosure")
-        if animated {
-            let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-            rotation.fromValue = from; rotation.toValue = angle; rotation.duration = 0.22
-            rotation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            layer.add(rotation, forKey: "disclosure")
-        }
+        disclosure?.setExpanded(expanded, animated: animated, zoom: zoom)
     }
     func setHovered(_ hovered: Bool, animated: Bool) {
         let showArchive = hovered && progress == nil && archiveButton != nil
@@ -163,7 +218,7 @@ final class AIHistoryCell: NSTableCellView {
         titleTrailing?.constant = (progress != nil || showArchive ? -38 : -8) * zoom
         if showArchive { archiveButton?.isHidden = false }
         archiveButton?.isEnabled = showArchive
-        disclosure?.alphaValue = hovered ? 1 : 0.56
+        disclosure?.alphaValue = 0.56
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
@@ -799,7 +854,7 @@ struct AIHistoryList: NSViewRepresentable {
                 if let origin = animatedOrigin ?? instantOrigin,
                    let header = oldRows.firstIndex(where: { $0.origin == origin && $0.isHeader }) {
                     let cell = table.view(atColumn: 0, row: header, makeIfNecessary: false) as? AIHistoryCell
-                    cell?.rotateDisclosure(expanded: !collapsed.contains(origin), animated: animatedOrigin != nil)
+                    cell?.setDisclosure(expanded: !collapsed.contains(origin), animated: animatedOrigin != nil)
                 }
                 // Ordinary disclosure keeps the live headers and their hover state.
                 NSAnimationContext.runAnimationGroup { context in
@@ -983,7 +1038,7 @@ struct AIHistoryList: NSViewRepresentable {
                     disclosure.widthAnchor.constraint(equalToConstant: 20 * z),
                     disclosure.heightAnchor.constraint(equalToConstant: 18 * z)
                 ])
-                cell.rotateDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
+                cell.setDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
             }
             if entry.isHeader && !directory || entry.origin == .recent && entry.session != nil {
                 let sourceGroup = entry.session.map { AIHistoryGroup.group(for: $0, archived: true, providers: parent.providers) }

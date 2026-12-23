@@ -3028,7 +3028,11 @@ enum AISelfCheck {
         table.scrollRowToVisible(chatHeader())
         let originalHistoryIDs = table.conversationIDs
         let chatGroupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as! AIHistoryCell
-        guard chatGroupCell.disclosure?.shape.path != nil else { throw PerchError("History group chevron missing") }
+        let initialArrows = chatGroupCell.disclosure?.layer?.sublayers ?? []
+        let initialArrowOpacity = initialArrows.map(\.opacity)
+        guard initialArrows.count == 2,
+              initialArrows.allSatisfy({ ($0.mask as? CAShapeLayer)?.path != nil }),
+              Set(initialArrowOpacity) == [0, 1] else { throw PerchError("History group chevron missing") }
         table.choose(chatHeader(), modifiers: [])
         guard table.conversationIDs == originalHistoryIDs,
               table.numberOfRows == table.conversationIDs.count else {
@@ -3045,7 +3049,7 @@ enum AISelfCheck {
         guard table.conversationIDs == originalHistoryIDs, table.numberOfRows == originalHistoryIDs.count else {
             throw PerchError("History reversal rows: \(table.conversationIDs), count=\(table.numberOfRows)")
         }
-        guard abs(chatGroupCell.disclosure!.shape.transform.m12 + 1) < 0.01 else {
+        guard chatGroupCell.disclosure?.layer?.sublayers?.map(\.opacity) == initialArrowOpacity else {
             throw PerchError("History reversal chevron rotation")
         }
         let headerLabel = chatGroupCell.subviews.compactMap { $0 as? NSTextField }.first!
