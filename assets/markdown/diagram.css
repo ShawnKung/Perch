@@ -1,25 +1,37 @@
 .mermaid-diagram{margin:10px 0;border:1px solid var(--perch-line);border-radius:8px;overflow:hidden;background:#fff}
-.diagram-toolbar{display:flex;flex-wrap:wrap;gap:5px;padding:7px 8px;background:var(--perch-sidebar);border-bottom:1px solid var(--perch-line);text-align:left}
+.diagram-toolbar{--diagram-control-height:26px;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:7px 8px;background:var(--perch-sidebar);border-bottom:1px solid var(--perch-line);text-align:left}
 .diagram-toolbar button,.diagram-source-toolbar button{border-radius:5px;background:white;color:var(--perch-accent);padding:3px 8px;font:11px -apple-system;cursor:pointer}
-.diagram-mode{display:flex;align-items:center;gap:7px;padding:2px 3px}
-.diagram-mode-label{color:var(--perch-accent);font:11px -apple-system}
-.diagram-toolbar .diagram-switch{position:relative;width:28px;height:16px;padding:0;border:0;border-radius:8px;background:var(--perch-line)}
-.diagram-switch::before{content:'';position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:white}
-.diagram-toolbar .diagram-switch[aria-checked=true]{background:var(--perch-accent)}
-.diagram-switch[aria-checked=true]::before{transform:translateX(12px)}
+.diagram-toolbar > button{height:var(--diagram-control-height);display:grid;place-items:center;line-height:1}
+.diagram-toolbar .diagram-scale{min-width:48px;border:1px solid var(--perch-line);border-radius:6px;font-variant-numeric:tabular-nums;cursor:default;touch-action:none;user-select:none}
+.diagram-toolbar .diagram-scale:not(:disabled):hover,.diagram-toolbar .diagram-scale:focus-visible{background:var(--perch-hover)}
+.mermaid-diagram:not(.diagram-viewer) .diagram-scale{margin-left:auto}
+.diagram-toolbar .diagram-open{width:var(--diagram-control-height);padding:0;background:transparent;cursor:default}
+.diagram-toolbar .diagram-open:hover,.diagram-toolbar .diagram-open:focus-visible{background:var(--perch-hover)}
+.diagram-open svg{width:14px;height:14px;pointer-events:none}
+.diagram-toolbar .diagram-mode{position:relative;isolation:isolate;grid-template-columns:repeat(2,1fr);place-items:stretch;padding:2px;border-radius:7px;background:var(--perch-hover);color:var(--perch-muted);cursor:default}
+.diagram-mode::before{content:'';position:absolute;z-index:-1;inset:2px auto 2px 2px;width:calc(50% - 2px);border-radius:5px;background:white;box-shadow:0 1px 3px #16283213;transition:transform 180ms ease-in-out}
+.diagram-mode[aria-checked=true]::before{transform:translateX(100%)}
+.diagram-mode span{display:flex;align-items:center;justify-content:center;gap:4px;padding:0 7px}
+.diagram-mode[aria-checked=false] span:first-child,.diagram-mode[aria-checked=true] span:last-child{color:var(--perch-accent);font-weight:600}
+.diagram-toolbar .diagram-mode:focus-visible{box-shadow:inset 0 0 0 1px var(--perch-accent)}
+.diagram-mode svg{width:12px;height:12px;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.diagram-mode::before{transition:none}}
 .diagram-toolbar button:disabled{opacity:.45;cursor:default}
-.diagram-image{position:relative;overflow:hidden;min-height:20px;padding:0;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.diagram-content{position:relative;overflow:hidden}
+.diagram-content > .diagram-leaving{position:absolute;inset:0;z-index:1;pointer-events:none}
+.diagram-image{position:relative;overflow:hidden;overscroll-behavior:contain;min-height:20px;padding:0;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .diagram-image.dragging{cursor:grabbing}
 .diagram-image svg{position:absolute;left:0;top:0;transform-origin:0 0}
-.diagram-image .diagram-reset{position:absolute;right:8px;top:8px;z-index:1;border-radius:5px;background:white;color:var(--perch-accent);padding:3px 8px;font:11px -apple-system;cursor:pointer}
 .diagram-image svg{max-width:100%;height:auto}
 .diagram-source{display:flex;flex-direction:column;min-height:0;background:var(--perch-mint);text-align:left;user-select:text;-webkit-user-select:text}
 .diagram-source-toolbar{display:flex;justify-content:flex-end;padding:6px 8px}
 .mermaid-diagram .diagram-source pre{margin:0;border-radius:0;padding:12px;overflow:auto;user-select:text;-webkit-user-select:text}
 .mermaid-diagram [hidden]{display:none!important}
+.diagram-content > .diagram-image.diagram-leaving[hidden]{display:block!important}
+.diagram-content > .diagram-source.diagram-leaving[hidden]{display:flex!important}
 .diagram-viewer{height:100%;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
+.diagram-viewer .diagram-content{display:flex;flex-direction:column;flex:1;min-height:0}
 .diagram-viewer .diagram-image{flex:1;min-height:0;position:relative;overflow:hidden;padding:0;text-align:left;cursor:grab;touch-action:none;user-select:none}
 .diagram-viewer .diagram-image.dragging{cursor:grabbing}
-.diagram-viewer svg{position:absolute;left:0;top:0;transform-origin:0 0}
 .diagram-viewer .diagram-source{flex:1;overflow:hidden}
 .diagram-viewer .diagram-source pre{flex:1;min-height:0;white-space:pre;font:13px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace}
