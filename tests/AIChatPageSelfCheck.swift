@@ -419,12 +419,15 @@ enum AIChatPageSelfCheck {
         try await fixture.focus()
         defer { NSCursor.arrow.set() }
         var restorations = 0, restoredArrow = false
+        var lastCursor: NSCursor?
         var focusLosses = 0
         let focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
             object: fixture.panel, queue: .main) { _ in focusLosses += 1 }
         defer { NotificationCenter.default.removeObserver(focusObserver) }
-        let tracker = AIWebHoverTracker(web: web, world: .defaultClient) {
-            NSCursor.arrow.set()
+        let tracker = AIWebHoverTracker(web: web, world: .defaultClient) { cursor in
+            lastCursor = cursor
+            guard cursor == .arrow else { return }
+            cursor.set()
             restoredArrow = NSCursor.current == NSCursor.arrow
             restorations += 1
         }
@@ -478,6 +481,21 @@ enum AIChatPageSelfCheck {
                 }
             }
         }
+        // Reproduce a cursor crossing from a grab surface into blank space and the text editor.
+        _ = try await web.callAsyncJavaScript("""
+            const probe = document.createElement('div');
+            probe.id = 'fixture-cursor-probe';
+            probe.style.cssText = 'position:fixed;top:15%;left:15%;width:80px;height:40px;z-index:9999;display:flex';
+            probe.innerHTML = '<div id="fixture-grab" style="width:40px;cursor:grab"></div><div id="fixture-blank" style="width:40px"></div>';
+            document.body.append(probe);
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        for (selector, cursor) in [("#fixture-grab", NSCursor.openHand), ("#fixture-blank", .arrow), ("#composer", .iBeam)] {
+            lastCursor = nil
+            fixture.mouse(.mouseMoved, at: try await fixture.point(selector, web: web))
+            try await AISelfCheck.wait { lastCursor == cursor }
+        }
+        _ = try await web.callAsyncJavaScript("document.querySelector('#fixture-cursor-probe').remove();",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
         // Hold a toolbar reply until a later native text event has been processed.
         _ = try await web.callAsyncJavaScript("""
             window.fixtureCursorHover=window.updateChatHover;
@@ -498,7 +516,7 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         _ = try await web.callAsyncJavaScript("return true;", arguments: [:], in: nil, contentWorld: .defaultClient)
         guard restorations == restorationsBeforeRelease else { throw PerchError("Toolbar hover restored a cursor after the later text event") }
-        print("PASS: native toolbar mouse events restore arrow from hand/I-beam; later text events invalidate delayed restoration")
+        print("PASS: native cursor follows toolbar, grab surface, blank space and text; stale replies cannot override the new position")
     }
     static func run(baseURL: String? = nil, styleOnly: Bool = false, quoteOnly: Bool = false) async throws {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {

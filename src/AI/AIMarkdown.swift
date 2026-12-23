@@ -95,14 +95,14 @@ final class AICitationPreview: NSObject, NSPopoverDelegate {
 final class AIWebHoverTracker {
     private weak var web: WKWebView?
     private let world: WKContentWorld
-    private let restoreArrow: () -> Void
+    private let applyCursor: (NSCursor) -> Void
     private var inside = false
     private var revision = 0
     private var monitor: Any?
-    init(web: WKWebView, world: WKContentWorld, restoreArrow: @escaping () -> Void = { NSCursor.arrow.set() }) {
-        self.web = web; self.world = world; self.restoreArrow = restoreArrow
+    init(web: WKWebView, world: WKContentWorld, applyCursor: @escaping (NSCursor) -> Void = { $0.set() }) {
+        self.web = web; self.world = world; self.applyCursor = applyCursor
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseExited,
-            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]) { [weak self] event in
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.update(event); return event
         }
     }
@@ -111,7 +111,7 @@ final class AIWebHoverTracker {
         let revision = revision
         guard let web, let window = web.window, let content = window.contentView else { return }
         let point = web.convert(event.locationInWindow, from: nil)
-        let hovering = event.type == .mouseMoved || event.type == .mouseExited
+        let hovering = event.type == .mouseMoved || event.type == .mouseExited || event.type == .leftMouseUp
         let parentPoint = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
         let hit = content.hitTest(parentPoint)
         let next = hovering && event.window === window && !web.isHiddenOrHasHiddenAncestor &&
@@ -119,16 +119,53 @@ final class AIWebHoverTracker {
             (hit === web || hit?.isDescendant(of: web) == true)
         guard next || inside else { return }
         inside = next
-        web.callAsyncJavaScript("window.updateCitationHover?.(x,y); return window.updateChatHover?.(x,y) ?? false;",
+        web.callAsyncJavaScript("""
+            window.updateCitationHover?.(x,y);
+            if (await window.updateChatHover?.(x,y)) return 'default';
+            if (x == null || y == null) return null;
+            const target = document.elementFromPoint(x,y);
+            if (!target) return null;
+            const style = getComputedStyle(target);
+            if (style.cursor !== 'auto') return style.cursor;
+            if (target.closest('textarea,input:not([type]),input:is([type="text"],[type="search"],[type="password"],[type="url"],[type="email"],[type="tel"])') ||
+                target.isContentEditable) return 'text';
+            if (target.closest('a[href],summary')) return 'pointer';
+            if (style.webkitUserSelect === 'none') return 'default';
+            // A caret can resolve to nearby text even when the pointer is in the margin.
+            const range = document.caretRangeFromPoint?.(x,y);
+            const text = range?.startContainer;
+            if (text?.nodeType === Node.TEXT_NODE && target.contains(text)) {
+              range.selectNodeContents(text);
+              if (Array.from(range.getClientRects()).some(r=>x>=r.left && x<r.right && y>=r.top && y<r.bottom))
+                return 'text';
+            }
+            return 'default';
+            """,
             arguments: ["x": next ? (point.x / web.pageZoom) as Any : NSNull(),
                         "y": next ? ((web.isFlipped ? point.y : web.bounds.height-point.y) / web.pageZoom) as Any : NSNull()],
             in: nil, in: world) { [weak self, weak web] result in
-                // WebKit can retain the previous text/link cursor over embedded controls.
+                // A late result must not override the cursor at a newer position or in another view.
                 guard let self, self.revision == revision, self.inside,
                       let web, web.window?.isKeyWindow == true, !web.isHiddenOrHasHiddenAncestor,
-                      case .success(let value) = result, value as? Bool == true else { return }
-                self.restoreArrow()
+                      case .success(let value) = result, let style = value as? String,
+                      let cursor = Self.cursor(for: style) else { return }
+                self.applyCursor(cursor)
             }
+    }
+    private static func cursor(for style: String) -> NSCursor? {
+        switch style {
+        case "default": return .arrow
+        case "text": return .iBeam
+        case "vertical-text": return .iBeamCursorForVerticalLayout
+        case "pointer": return .pointingHand
+        case "grab": return .openHand
+        case "grabbing": return .closedHand
+        case "ns-resize", "row-resize": return .resizeUpDown
+        case "ew-resize", "col-resize": return .resizeLeftRight
+        case "crosshair": return .crosshair
+        case "not-allowed", "no-drop": return .operationNotAllowed
+        default: return nil
+        }
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
@@ -169,6 +206,12 @@ struct AICitationHoverAnchor: NSViewRepresentable {
 
 final class AIMarkdownWindowWebView: WKWebView {
     var extendMenu: ((NSMenu) -> Void)?
+    private var hoverTracker: AIWebHoverTracker?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
+        hoverTracker = window == nil ? nil : AIWebHoverTracker(web: self, world: .page)
+    }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         extendMenu?(menu)

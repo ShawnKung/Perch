@@ -26,7 +26,7 @@ final class AIDiagram: NSObject, WKScriptMessageHandler, WKNavigationDelegate, N
         self.svg = svg; self.source = source
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        web = WKWebView(frame: .zero, configuration: config)
+        web = AIMarkdownWindowWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
