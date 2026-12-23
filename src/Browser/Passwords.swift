@@ -191,7 +191,7 @@ final class PasswordBridge: NSObject, WKScriptMessageHandler, NSPopoverDelegate 
         picker.delegate = self
         picker.animates = false
         picker.behavior = .transient
-        picker.contentViewController = NSHostingController(rootView: PasswordFieldPicker(items: items, select: { [weak self, weak view] item in
+        let content = NSHostingController(rootView: PasswordFieldPicker(items: items, select: { [weak self, weak view] item in
             guard let self, let view else { return }
             self.filling = true
             self.dismiss()
@@ -201,6 +201,10 @@ final class PasswordBridge: NSObject, WKScriptMessageHandler, NSPopoverDelegate 
                 catch { failed(error.localizedDescription) }
             }
         }, manage: { [weak self] in self?.dismiss(); manage() }))
+        // Supply the SwiftUI fitting size before presenting; otherwise AppKit anchors using its placeholder width and the popup drifts sideways.
+        content.view.layoutSubtreeIfNeeded()
+        picker.contentViewController = content
+        picker.contentSize = content.view.fittingSize
         let anchor = NSRect(x: rect.minX * view.bounds.width,
                             y: (view.isFlipped ? rect.minY : 1 - rect.maxY) * view.bounds.height,
                             width: rect.width * view.bounds.width, height: rect.height * view.bounds.height)
@@ -231,19 +235,41 @@ final class PasswordBridge: NSObject, WKScriptMessageHandler, NSPopoverDelegate 
         const hex = [...bytes].map(b => b.toString(16).padStart(2,'0')).join('');
         return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
       };
-      const eligible = p => p instanceof HTMLInputElement && !p.disabled && !p.readOnly &&
-                            p.autocomplete !== 'new-password' && p.getClientRects().length;
+      const usable = p => p instanceof HTMLInputElement && !p.disabled && !p.readOnly &&
+                          p.autocomplete !== 'new-password';
+      const eligible = p => usable(p) && p.getClientRects().length;
+      const namedUser = inputs => inputs.find(p => /username|email/i.test(p.autocomplete)) ||
+                                  inputs.find(p => /email|user|login|account/i.test(p.name + ' ' + p.id));
+      const userIn = (root, includeHidden) => {
+        const inputs = [...root.querySelectorAll('input')].filter(p => usable(p) && p.type !== 'password');
+        const shown = inputs.filter(p => p.getClientRects().length);
+        return namedUser(shown) ||
+               shown.find(p => p.type === 'email' || p.type === 'text') ||
+               (includeHidden ? namedUser(inputs) : undefined);
+      };
       const pair = input => {
         if (!eligible(input)) return null;
         const root = input.form || document;
-        const passwords = [...root.querySelectorAll('input[type=password]')].filter(eligible);
-        const p = input.type === 'password' ? input : passwords.length === 1 ? passwords[0] : null;
-        if (!p) return null;
-        const inputs = [...root.querySelectorAll('input')].filter(p => eligible(p) && p.type !== 'password');
-        const u = inputs.find(p => /username|email/i.test(p.autocomplete)) ||
-                  inputs.find(p => /email|user|login|account/i.test(p.name + ' ' + p.id)) ||
-                  inputs.find(p => p.type === 'email' || p.type === 'text');
-        return input === p || input === u ? {p,u} : null;
+        const passwords = [...root.querySelectorAll('input[type=password]')].filter(usable);
+        if (input.type === 'password') return {p: input, u: userIn(root, true)};
+        const shown = passwords.filter(p => p.getClientRects().length);
+        if (shown.length === 1) {
+          const u = userIn(root, false);
+          return input === u ? {p: shown[0], u} : null;
+        }
+        // Multi-step sign-in keeps the account and password fields in separate hidden steps.
+        if (!shown.length && passwords.length === 1 && input.form) {
+          const u = namedUser([...root.querySelectorAll('input')].filter(eligible)) ||
+                    [...root.querySelectorAll('input')].filter(eligible)
+                      .find(p => p.type === 'email' || p.type === 'text');
+          return input === u ? {p: passwords[0], u} : null;
+        }
+        // Account-only step where the password field has not been rendered yet.
+        if (!passwords.length && !root.querySelector('input[autocomplete="new-password"]')) {
+          const u = namedUser([...root.querySelectorAll('input')].filter(eligible));
+          return input === u ? {p: null, u: input} : null;
+        }
+        return null;
       };
       const dismiss = () => {
         selection = null;
@@ -264,7 +290,8 @@ final class PasswordBridge: NSObject, WKScriptMessageHandler, NSPopoverDelegate 
         });
       };
       globalThis.perchFillTarget = token => selection?.token === token &&
-        selection.input.isConnected && eligible(selection.input) && eligible(selection.p) &&
+        selection.input.isConnected && eligible(selection.input) &&
+        (selection.p === null || (usable(selection.p) && selection.p.isConnected)) &&
         (!selection.u || selection.u.isConnected) ? selection : null;
       globalThis.perchPasswordFocus = p => {
         suppress = true;
@@ -333,24 +360,54 @@ final class PasswordBridge: NSObject, WKScriptMessageHandler, NSPopoverDelegate 
         }
         let result = try await view.callAsyncJavaScript("""
         if (location.origin !== origin) return false;
-        const fields = [...document.querySelectorAll('input[type=password]')]
-          .filter(p => !p.disabled && !p.readOnly && p.autocomplete !== 'new-password' && p.getClientRects().length);
-        const target = token ? globalThis.perchFillTarget?.(token) : null;
-        if (token ? !target : fields.length !== 1) return false;
-        const p = target?.p || fields[0], root = p.form || document;
-        const inputs = [...root.querySelectorAll('input')].filter(p => !p.disabled && !p.readOnly && p.getClientRects().length);
-        const u = target ? target.u : inputs.find(p => /username|email/i.test(p.autocomplete)) ||
-                  inputs.find(p => p.type !== 'password' && /email|user|login|account/i.test(p.name + ' ' + p.id)) ||
-                  inputs.find(p => p.type === 'email' || p.type === 'text');
+        const usable = p => p instanceof HTMLInputElement && p.isConnected && !p.disabled && !p.readOnly &&
+                            p.autocomplete !== 'new-password';
+        const shown = p => p.getClientRects().length > 0;
+        const named = list => list.find(p => /username/i.test(p.autocomplete)) ||
+                              list.find(p => /user|login|account/i.test(p.name + ' ' + p.id)) ||
+                              list.find(p => /email/i.test(p.autocomplete)) ||
+                              list.find(p => /email/i.test(p.name + ' ' + p.id));
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         function fill(field,value) {
           set.call(field,value);
           field.dispatchEvent(new Event('input',{bubbles:true}));
           field.dispatchEvent(new Event('change',{bubbles:true}));
         }
-        if (u) fill(u,username);
-        fill(p,password);
-        globalThis.perchPasswordFocus(p);
+        function focus(field) {
+          if (field && shown(field)) globalThis.perchPasswordFocus(field);
+        }
+        const target = token ? globalThis.perchFillTarget?.(token) : null;
+        if (token && !target) return false;
+        const passwords = [...document.querySelectorAll('input[type=password]')].filter(usable);
+        const visiblePasswords = passwords.filter(shown);
+        let p = target ? target.p : null;
+        if (!token) {
+          if (visiblePasswords.length === 1) p = visiblePasswords[0];
+          else if (!visiblePasswords.length && passwords.length === 1 && passwords[0].form) p = passwords[0];
+          else if (passwords.length) return false;
+        }
+        const root = p ? p.form || document : target?.u?.form || document;
+        const inputs = [...root.querySelectorAll('input')].filter(field => usable(field) && field.type !== 'password');
+        const shownInputs = inputs.filter(shown);
+        if (!p) {
+          if (target) {
+            if (!target.u) return false;
+            fill(target.u, username);
+            focus(target.u);
+            return true;
+          }
+          if (document.querySelector('input[autocomplete="new-password"]')) return false;
+          const candidates = shownInputs.filter(field => named([field]) === field);
+          if (candidates.length !== 1) return false;
+          fill(candidates[0], username);
+          focus(candidates[0]);
+          return true;
+        }
+        const u = target ? target.u : named(shownInputs) ||
+                  shownInputs.find(field => field.type === 'email' || field.type === 'text') || named(inputs);
+        if (u && usable(u)) fill(u, username);
+        fill(p, password);
+        focus(shown(p) ? p : u);
         return true;
         """, arguments: ["origin": item.origin, "username": item.username, "password": item.password, "token": token ?? ""],
         in: nil, contentWorld: .defaultClient)

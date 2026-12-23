@@ -312,7 +312,7 @@ final class AIHistoryTable: NSTableView {
     var activateRow: ((Int) -> Void)?
     var makeMenu: ((Int) -> NSMenu?)?
     var draggableHeaders = IndexSet()
-    private var pressedHeader: (row: Int, point: NSPoint)?
+    private var pressedHeader: Int?
     var beginDirectoryDrag: ((Int) -> Void)?
     var directoryDragRows: ((Int) -> Range<Int>)?
     var endDirectoryDrag: ((NSDragOperation) -> Void)?
@@ -344,31 +344,36 @@ final class AIHistoryTable: NSTableView {
             anchor = identity; activateRow?(row)
         }
     }
+    var isPressingHeader: Bool { pressedHeader != nil }
+    func consumePressedHeader() -> Int? {
+        defer { pressedHeader = nil }
+        return pressedHeader
+    }
+    func beginHeaderDrag(_ row: Int) {
+        pressedHeader = nil
+        dragSelection = Set(selectedRowIndexes.compactMap { rowIdentities.indices.contains($0) ? rowIdentities[$0] : nil })
+    }
+    func finishHeaderDrag() {
+        restoreDragSelection()
+        dragSelection = nil
+        pressedHeader = nil
+    }
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let row = row(at: convert(event.locationInWindow, from: nil))
+        pressedHeader = nil
         if draggableHeaders.contains(row) {
-            pressedHeader = (row, event.locationInWindow)
+            pressedHeader = row
+            // Use NSTableView's native drag tracking; it drives draggingSession delegate callbacks.
+            super.mouseDown(with: event)
         } else { choose(row, modifiers: event.modifierFlags) }
     }
     override func mouseUp(with event: NSEvent) {
-        guard let pressed = pressedHeader else { super.mouseUp(with: event); return }
-        pressedHeader = nil
-        if pressed.row == row(at: convert(event.locationInWindow, from: nil)) { activateRow?(pressed.row) }
-    }
-    override func mouseDragged(with event: NSEvent) {
-        guard let pressed = pressedHeader else { super.mouseDragged(with: event); return }
-        guard hypot(event.locationInWindow.x - pressed.point.x, event.locationInWindow.y - pressed.point.y) >= 4 else { return }
-        pressedHeader = nil
-        let row = pressed.row
-        guard let writer = dataSource?.tableView?(self, pasteboardWriterForRow: row),
-              let preview = directoryDragPreview(row) else { return }
-        dragSelection = Set(selectedRowIndexes.compactMap { rowIdentities.indices.contains($0) ? rowIdentities[$0] : nil })
-        let item = NSDraggingItem(pasteboardWriter: writer)
-        item.setDraggingFrame(preview.frame, contents: preview.image)
-        beginDirectoryDrag?(row)
-        let session = beginDraggingSession(with: [item], event: event, source: self)
-        session.animatesToStartingPositionsOnCancelOrFail = true
+        super.mouseUp(with: event)
+        // NSTableView's action callback consumes the press first; handle the click here if it did not.
+        guard let row = consumePressedHeader(),
+              row == self.row(at: convert(event.locationInWindow, from: nil)) else { return }
+        activateRow?(row)
     }
     func directoryDragPreview(_ row: Int) -> (frame: NSRect, image: NSImage)? {
         layoutSubtreeIfNeeded()
@@ -398,14 +403,6 @@ final class AIHistoryTable: NSTableView {
             return true
         }
         return (frame, card.roundedDragPreview(radius: 8, flipped: true))
-    }
-    override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .move : []
-    }
-    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        endDirectoryDrag?(operation)
-        restoreDragSelection()
-        dragSelection = nil
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) ?? [] }
@@ -555,6 +552,7 @@ struct AIHistoryList: NSViewRepresentable {
         table.floatsGroupRows = true
         table.allowsMultipleSelection = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = context.coordinator; table.delegate = context.coordinator
+        table.target = context.coordinator; table.action = #selector(Coordinator.headerClicked(_:))
         table.registerForDraggedTypes([AIHistoryTable.directoryDragType])
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.activateRow = { [weak coordinator = context.coordinator] in coordinator?.activate($0) }
@@ -896,7 +894,12 @@ struct AIHistoryList: NSViewRepresentable {
         }
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-            rows[row].session != nil || (rows[row].isHeader && rows[row].origin.depth == 1)
+            if let table = tableView as? AIHistoryTable, table.isPressingHeader { return false }
+            return rows[row].session != nil || (rows[row].isHeader && rows[row].origin.depth == 1)
+        }
+        @objc func headerClicked(_ sender: AIHistoryTable) {
+            guard let row = sender.consumePressedHeader(), rows.indices.contains(row), rows[row].isHeader else { return }
+            activate(row)
         }
         func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isHeader && rows[row].origin.depth == 0 }
         private func updateHeights() -> IndexSet {
@@ -1381,6 +1384,25 @@ struct AIHistoryList: NSViewRepresentable {
             let item = NSPasteboardItem()
             item.setString(rows[row].origin.rawValue, forType: AIHistoryTable.directoryDragType)
             return item
+        }
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+            guard let history = tableView as? AIHistoryTable, let row = rowIndexes.first,
+                  rows.indices.contains(row), rows[row].isHeader else { return }
+            history.beginHeaderDrag(row)
+            let preview = history.directoryDragPreview(row)
+            beginDirectoryDrag(row)
+            session.animatesToStartingPositionsOnCancelOrFail = true
+            guard let preview else { return }
+            session.enumerateDraggingItems(options: [], for: history, classes: [NSPasteboardItem.self], searchOptions: [:]) {
+                item, _, _ in
+                item.setDraggingFrame(preview.frame, contents: preview.image)
+            }
+        }
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            endDirectoryDrag(operation)
+            (tableView as? AIHistoryTable)?.finishHeaderDrag()
         }
         func beginDirectoryDrag(_ row: Int) {
             guard rows.indices.contains(row), rows[row].isHeader,
