@@ -233,7 +233,8 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-button .model-name,#model-button .model-effort{display:none}
 }
 /* Light-paper conversation (direction A). Keep compact actions, source chips and bounded source lists compatible. */
-#messages{max-width:720px;padding:18px 16px 12px}
+#scroll{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 34px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 34px),transparent)}
+#messages{max-width:720px;padding:18px 16px 44px}
 #composer-area{max-width:720px;padding:14px 16px 18px}
 body.sidebar #composer-area{padding:10px 12px 12px}
 #composer-box{border-color:#d5e0ee;border-radius:16px;box-shadow:0 2px 8px rgba(36,51,78,.05)}
@@ -274,7 +275,10 @@ body.sidebar #composer-area{padding:10px 12px 12px}
 .message.assistant .markdown>:last-child{margin-bottom:0}
 .markdown h1,.markdown h2,.markdown h3{font-size:calc(1em * 15 / 13);line-height:1.4;letter-spacing:-.012em;margin:14px 0 6px;font-weight:660;color:#202b3e}
 .markdown p{margin:0 0 11px}
-.table-wrap{overflow-x:auto}
+.table-wrap{overflow-x:auto;-webkit-mask-image:linear-gradient(to right,#000 0,#000 100%);mask-image:linear-gradient(to right,#000 0,#000 100%)}
+.table-wrap.can-scroll-left{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%)}
+.table-wrap.can-scroll-right{-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%)}
+.table-wrap.can-scroll-left.can-scroll-right{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
 .table-frame{display:inline-block;min-width:100%;margin:8px 0;border:1px solid var(--perch-line);border-radius:10px;overflow:hidden;background:#fff;vertical-align:top}
 .markdown .table-frame table{margin:0;min-width:100%;border-collapse:collapse}
 .markdown .table-frame th,.markdown .table-frame td{border:0;border-right:1px solid var(--perch-line);border-bottom:1px solid var(--perch-line)}

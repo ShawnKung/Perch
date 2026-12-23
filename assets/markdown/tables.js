@@ -33,6 +33,13 @@ window.enhanceTable = table => {
   const wrap = document.createElement('div'), tools = document.createElement('div'), frame = document.createElement('div');
   wrap.className = 'table-wrap'; tools.className = 'table-tools'; frame.className = 'table-frame';
   table.replaceWith(wrap); wrap.append(tools, frame); frame.append(table);
+  const syncEdges = () => {
+    const max = wrap.scrollWidth - wrap.clientWidth;
+    wrap.classList.toggle('can-scroll-left', max > 1 && wrap.scrollLeft > 1);
+    wrap.classList.toggle('can-scroll-right', max > 1 && wrap.scrollLeft < max - 1);
+  };
+  wrap.addEventListener('scroll', syncEdges, {passive:true});
+  if (window.ResizeObserver) new ResizeObserver(syncEdges).observe(wrap);
   const action = (label, run) => {
     const button = document.createElement('button'); button.textContent = label; button.onclick = run; tools.append(button);
   };
@@ -71,6 +78,7 @@ window.enhanceTable = table => {
       headers[index].querySelector('.table-resize')?.setAttribute('aria-valuenow', Math.round(width));
     });
     table.style.width = (state.widths.reduce((sum, width) => sum + width, 0) + 1) + 'px';
+    syncEdges();
   };
   const freezeWidths = () => {
     if (!state.widths) state.widths = headers.map(cell => cell.getBoundingClientRect().width);
@@ -145,6 +153,8 @@ window.enhanceTable = table => {
   } else if (saved && JSON.stringify(saved.headers) === JSON.stringify(state.headers) && saved.widths.length === headers.length) {
     state.widths = saved.widths; applyWidths(); wrap.scrollLeft = saved.scroll;
   }
+  syncEdges();
+  requestAnimationFrame(syncEdges);
 };
 window.renderTable = (rows, widths) => {
   window.tableExpanded = true;

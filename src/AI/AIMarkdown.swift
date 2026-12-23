@@ -298,7 +298,11 @@ struct AIMarkdownView: View {
         pre[data-language]::before{content:attr(data-language);position:absolute;top:8px;left:12px;max-width:calc(100% - 152px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--perch-muted);font-size:calc(var(--perch-chat-font-size,14px) * 11 / 13);line-height:1.5}
         .code-tools{position:absolute;right:8px;top:6px;display:flex;flex-direction:row-reverse;gap:6px}
         pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal} pre button{border-radius:5px;background:white;color:var(--perch-accent);padding:2px 8px;font:calc(var(--perch-chat-font-size,14px) * 11 / 13) -apple-system;white-space:nowrap;cursor:pointer}
-        .table-wrap{overflow-x:auto} .table-frame{display:inline-block;min-width:100%;margin:8px 0;border:1px solid var(--perch-line);border-radius:10px;overflow:hidden;background:var(--perch-paper,#fff);vertical-align:top}
+        .table-wrap{overflow-x:auto;-webkit-mask-image:linear-gradient(to right,#000 0,#000 100%);mask-image:linear-gradient(to right,#000 0,#000 100%)}
+        .table-wrap.can-scroll-left{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%)}
+        .table-wrap.can-scroll-right{-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%)}
+        .table-wrap.can-scroll-left.can-scroll-right{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
+        .table-frame{display:inline-block;min-width:100%;margin:8px 0;border:1px solid var(--perch-line);border-radius:10px;overflow:hidden;background:var(--perch-paper,#fff);vertical-align:top}
         table{border-collapse:collapse;font-size:calc(var(--perch-chat-font-size,14px) * 12 / 13);min-width:100%;margin:0}
         .table-tools{display:flex;flex-wrap:wrap;gap:6px;padding-top:5px} .table-tools button,th button{font:calc(var(--perch-chat-font-size,14px) * 11 / 13) -apple-system;color:var(--perch-accent);border-radius:5px;background:white;padding:3px 7px;cursor:pointer}
         th button{border:0;background:none;text-align:left;padding:0;width:100%;font:inherit;font-weight:600}
