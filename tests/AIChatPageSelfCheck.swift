@@ -531,6 +531,8 @@ enum AIChatPageSelfCheck {
             try await tablePersistence(store.ai.sessions[owner]!)
             return
         }
+        try await fixture.click(".assistant .task-process-header", web: web)
+        try await waitFor(web, "document.querySelector('.assistant .task-process').classList.contains('open')")
         try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
         try await fixture.click(".research:not([hidden]) > summary", web: web)
@@ -546,6 +548,7 @@ enum AIChatPageSelfCheck {
                 getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
             """)
         try await fixture.click(".research:not([hidden]) > summary", web: web)
+        try await waitFor(web, "!document.querySelector('.research:not([hidden])').open")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应能再次收起")
         if CommandLine.arguments.contains("--chat-research-only") {
             let tabIDs = store.tabs.map(\.id)
@@ -793,6 +796,41 @@ enum AIChatPageSelfCheck {
               if(text.textContent!=='第二段思考\n保留段内换行')throw new Error('Thought after tool displays a leading blank line');
             } finally {window.perchUpdate(saved);}
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await web.callAsyncJavaScript(#"""
+            const saved=window.fixtureState, template=saved.messages.find(m=>m.role==='assistant');
+            const state=JSON.parse(JSON.stringify(saved)), message={...JSON.parse(JSON.stringify(template)),
+                id:'thinking-collapse-fixture',text:'',reasoning:'推理内容',phase:'正在思考…',agentBlocks:null,agentTools:[]};
+            state.busy=true; state.messages=[...state.messages,message];
+            try {
+              window.perchUpdate(state);
+              const reasoning=document.querySelector('[data-id="thinking-collapse-fixture"] .reasoning-text').parentElement;
+              const box=reasoning.closest('.task-process');
+              if(!reasoning.open || !box.classList.contains('open'))throw new Error('Reasoning and running process box should start expanded');
+              message.phase='正在处理工具…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded by default');
+              message.phase='正在思考…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded for thinking before body');
+              message.text='开始回答'; message.phase='正在生成…';
+              window.perchUpdate(state);
+              if(!reasoning.open)throw new Error('Reasoning should stay expanded inside the collapsed task box');
+              if(box.classList.contains('open'))throw new Error('Task process box should collapse when body starts');
+
+              const timeline={...JSON.parse(JSON.stringify(template)),id:'timeline-collapse-fixture',text:'',reasoning:'思考',
+                  phase:'正在思考…',agentTools:[],agentBlocks:[{id:'thought',kind:'thought',start:0,end:2}]};
+              state.messages=[...saved.messages,timeline];
+              window.perchUpdate(state);
+              const thought=document.querySelector('[data-id="timeline-collapse-fixture"] [data-block="thought"]');
+              const timelineBox=thought.closest('.task-process');
+              if(!thought.open || !timelineBox.classList.contains('open'))throw new Error('Active thought block and process box should start expanded');
+              timeline.text='正文'; timeline.phase='正在生成…';
+              timeline.agentBlocks=[...timeline.agentBlocks,{id:'answer',kind:'text',start:0,end:2}];
+              window.perchUpdate(state);
+              if(!thought.open)throw new Error('Thought block should stay expanded inside the collapsed process box');
+              if(timelineBox.classList.contains('open'))throw new Error('Timeline process box should collapse when body starts');
+            } finally {window.perchUpdate(saved);}
+            """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, """
             document.querySelectorAll('.markdown math').length===2 &&
             document.querySelector('.markdown mfrac').children[0].getBoundingClientRect().bottom <
@@ -911,6 +949,7 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, "window.fixtureSearchBottomGap < 2", "搜索展开夹具必须从底部开始")
         try await fixture.click(".assistant details:has(.sources) summary", web: web)
+        try await waitFor(web, "document.querySelector('.assistant .sources').parentElement.open && !document.querySelector('.assistant .sources').parentElement.style.overflow")
         try await check(web, """
             document.querySelector('.assistant .sources').parentElement.open &&
                 document.querySelector('.assistant .sources').clientHeight===220 &&
@@ -939,6 +978,7 @@ enum AIChatPageSelfCheck {
             throw PerchError("Native search scrolling: \(diagnostic ?? "none"); \(error)")
         }
         try await fixture.click(".assistant details:has(.sources) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.assistant .sources').parentElement.open")
         try await check(web, "!document.querySelector('.assistant .sources').parentElement.open", "搜索结果无法收起")
         _ = try await web.evaluateJavaScript("""
             document.querySelector('.assistant').style.removeProperty('margin-top');
@@ -1444,9 +1484,16 @@ enum AIChatPageSelfCheck {
         try await waitFor(web, "window.fixtureSandbox?.parentBlocked===true && window.fixtureSandbox?.bridge===false")
         guard ai.drafts[owner] == "保留草稿" else { throw PerchError("Child frame changed the host draft") }
         try await check(web, "!document.body.dataset.escaped", "文件预览越过沙箱")
-        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "历史思考区应默认折叠")
+        try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
+                        "历史思考区应默认展开且有高度限制")
+        try await fixture.click(".message:first-of-type .task-process-header", web: web)
+        try await waitFor(web, "document.querySelector('.message:first-of-type .task-process').classList.contains('open')")
         _ = try await web.evaluateJavaScript("document.querySelector('.reasoning-text').previousElementSibling.scrollIntoView({block:'center'})")
         try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
+        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "原生点击未折叠思考区")
+        try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "document.querySelector('.reasoning-text').parentElement.open")
         try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
                         "原生点击未展开有界思考区")
         _ = try await web.callAsyncJavaScript("""
@@ -1460,6 +1507,7 @@ enum AIChatPageSelfCheck {
                         "草稿刷新丢失思考展开状态或选区")
         _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
         try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
+        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
         try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "思考区无法再次折叠")
         print("PASS: native reasoning disclosure retains its bounded height, manual state and selected text across draft updates")
         try await click("显示变更", within: ".message:last-of-type .file", fixture: fixture, web: web)

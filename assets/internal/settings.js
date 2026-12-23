@@ -416,6 +416,9 @@
     const historyPageSize=select('aiHistoryPageSize',[['10','10 个'],['20','20 个'],['all','全部']]);
     historyPageSize.setAttribute('aria-label','每次加载的会话数量');
     section('历史对话',overview)('每次加载的会话数量',historyPageSize);
+    const expandTaskProcess=input('aiExpandTaskProcess','checkbox');
+    expandTaskProcess.setAttribute('aria-label','任务过程默认展开');
+    section('聊天过程',overview)('任务过程默认展开',expandTaskProcess,()=>'关闭后任务运行时默认折叠过程大框；正文开始后始终自动收起为耗时行。');
     const exportSubagents=input('aiExportSubagents','checkbox');
     const exportLabel='导出会话时包括子 Agent';
     exportSubagents.setAttribute('aria-label',exportLabel);

@@ -16,10 +16,28 @@
     for (const card of cards.values()) card.root.classList.toggle('hovered',card.root === target?.closest('.message'));
     for (const element of messages.querySelectorAll('.icon-button,.followup-send,.markdown pre'))
       element.classList.toggle('hovered',!!target && element.contains(target));
+    trackTimestamp(target?.closest('.message time[data-full]') || null);
     return !!target?.closest('#toolbar') || (!!target?.closest('#models') && !target.closest('#model-search'));
   };
   const graphemes = new Intl.Segmenter(undefined,{granularity:'grapheme'});
   const characterCount = value => Array.from(graphemes.segment(value)).length;
+  function formatTimestamp(value) {
+    const date = new Date(value), now = new Date();
+    if (!value || Number.isNaN(date.getTime())) return {label:value || '',title:value || ''};
+    const pad = number => String(number).padStart(2, '0');
+    const day = (year, month, dayOfMonth) => new Date(year, month, dayOfMonth).getTime();
+    const days = Math.round((day(now.getFullYear(), now.getMonth(), now.getDate())
+      - day(date.getFullYear(), date.getMonth(), date.getDate())) / 86400000);
+    const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
+    const relative = days === 0 ? '今天' : days === 1 ? '昨天' : days === 2 ? '前天' : '';
+    const prefix = relative || (date.getFullYear() === now.getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`);
+    return {
+      label:`${prefix} ${time}`,
+      title:`${date.getFullYear()}年${monthDay} ${time}:${pad(date.getSeconds())}`,
+      dateTime:date.toISOString()
+    };
+  }
   const send = (action, data = {}) => {
     if (state) window.webkit.messageHandlers.perchInternal.postMessage({action, owner:state.owner, conversation:state.conversation, ...data});
   };
@@ -92,6 +110,95 @@
   for (const [id,name] of [['attach','plus'],['send','send'],['stop','stop'],['search-enabled','globe']]) $(id).append(icon(name));
   $('agent-directory').prepend(icon('folder'));
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
+  const parseTimestamp = value => { const ms = Date.parse(value || ''); return Number.isFinite(ms) ? ms : null; };
+  const formatDuration = seconds => {
+    if (!Number.isFinite(seconds)) return '';
+    const total = Math.max(0, seconds);
+    if (total >= 60) return `${Math.floor(total / 60)}m ${Math.floor(total % 60)}s`;
+    return `${total.toFixed(1)}s`;
+  };
+  function applyTaskProcess(card) {
+    const open = !!card.processOpen;
+    card.process.classList.toggle('open', open);
+    card.processHeader.setAttribute('aria-expanded', String(open));
+    if ('inert' in card.processBody) card.processBody.inert = !open;
+  }
+  function updateTaskProcessLabel(card, value, active, answered) {
+    const now = Date.now();
+    if (active) {
+      if (!card.processStart) card.processStart = card.processUserTime && card.processUserTime <= now ? card.processUserTime : now;
+      card.processLabel.textContent = answered
+        ? `任务耗时 ${formatDuration((now - card.processStart) / 1000)}`
+        : `任务进行中 · ${formatDuration((now - card.processStart) / 1000)}`;
+      card.processState.textContent = answered ? '点击查看过程' : (value.phase || '处理中');
+      card.processDot.hidden = answered;
+      return;
+    }
+    let duration = null;
+    if (value.timestamp && card.processUserTime) {
+      const end = parseTimestamp(value.timestamp);
+      if (end && end > card.processUserTime) duration = (end - card.processUserTime) / 1000;
+    }
+    if (duration === null && card.processLive && card.processStart) {
+      const end = card.processEnd || now;
+      duration = (end - card.processStart) / 1000;
+    }
+    card.processLabel.textContent = duration === null ? '任务过程' : `任务耗时 ${formatDuration(duration)}`;
+    card.processState.textContent = answered ? '点击查看过程' : '';
+    card.processDot.hidden = true;
+  }
+  function updateTaskProcess(card, value, active, answered, visible) {
+    card.process.hidden = !visible;
+    if (!visible) { card.processAnswered = false; return; }
+    const now = Date.now();
+    if (active) {
+      card.processLive = true;
+      if (!card.processStart) card.processStart = card.processUserTime && card.processUserTime <= now ? card.processUserTime : now;
+    }
+    const wasAnswered = card.processAnswered;
+    card.processAnswered = !!answered;
+    if (card.processOpen === null) {
+      card.processOpen = active && !answered ? !!state.expandTaskProcess : false;
+    } else if (!card.processUserToggled && active && !answered) {
+      card.processOpen = !!state.expandTaskProcess;
+    }
+    if (answered && !wasAnswered) card.processOpen = false;
+    if (!active && card.processLive && !card.processEnd) card.processEnd = now;
+    applyTaskProcess(card);
+    updateTaskProcessLabel(card, value, active, !!answered);
+  }
+  setInterval(() => {
+    if (!state || document.hidden) return;
+    for (const card of cards.values()) {
+      if (card.processActive && !card.process.hidden) updateTaskProcessLabel(card, card.lastValue || {}, true, card.processAnswered);
+    }
+  }, 250);
+  const timestampTip = node('div','timestamp-tip');
+  let timestampTimer = 0, timestampTarget = null;
+  document.body.append(timestampTip);
+  const placeTimestampTip = target => {
+    const rect = target.getBoundingClientRect();
+    timestampTip.textContent = target.dataset.full;
+    timestampTip.classList.add('visible');
+    const width = timestampTip.offsetWidth, height = timestampTip.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, innerWidth - width - 8));
+    const top = rect.top - height - 8 < 8 ? rect.bottom + 8 : rect.top - height - 8;
+    timestampTip.style.left = `${Math.round(left)}px`;
+    timestampTip.style.top = `${Math.round(top)}px`;
+  };
+  function trackTimestamp(target) {
+    if (target === timestampTarget) return;
+    clearTimeout(timestampTimer);
+    timestampTarget = target;
+    if (!target) { timestampTip.classList.remove('visible'); return; }
+    if (timestampTip.classList.contains('visible')) placeTimestampTip(target);
+    else timestampTimer = setTimeout(() => { if (timestampTarget === target) placeTimestampTip(target); }, 1000);
+  }
+  scroll.addEventListener('scroll', () => {
+    clearTimeout(timestampTimer);
+    timestampTarget = null;
+    timestampTip.classList.remove('visible');
+  }, {passive:true});
   // NSDictionary bridge keys have no stable order; DOM identity must depend on values.
   const signature = value => JSON.stringify(value,(_,item) => item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key,item[key]])) : item);
@@ -147,6 +254,7 @@
   function restore() {
     if (!state || scroll.clientHeight === 0) return;
     restoredLayout = layoutSize();
+    if (activeDisclosures > 0) return;
     applying = true;
     if (followsBottom) scroll.scrollTop = scroll.scrollHeight;
     else if (anchor) {
@@ -155,17 +263,65 @@
     }
     applying = false;
   }
+  let activeDisclosures = 0;
+  const disclosureStates = new WeakMap(), manualDisclosures = new WeakSet();
   function anchorDisclosure(summary) {
     summary.addEventListener('click', event => {
       if (event.defaultPrevented) return;
       event.preventDefault();
-      const top = summary.getBoundingClientRect().top;
-      const details = summary.parentElement;
-      details.open = !details.open;
-      scroll.scrollTop += summary.getBoundingClientRect().top - top;
-      restoredLayout = layoutSize();
-      capture(false);
+      manualDisclosures.add(summary.parentElement);
+      animateDisclosure(summary.parentElement, summary);
     });
+  }
+  function animateDisclosure(details, summary) {
+    const top = summary.getBoundingClientRect().top;
+    const pin = () => {
+      const delta = summary.getBoundingClientRect().top - top;
+      if (Math.abs(delta) > 0.5) scroll.scrollTop += delta;
+    };
+    const running = disclosureStates.get(details);
+    if (running) running.finish();
+    const opening = !details.open;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches || typeof details.animate !== 'function';
+    if (reduce) {
+      details.open = opening;
+      pin(); restoredLayout = layoutSize(); capture(false);
+      return;
+    }
+    const start = details.getBoundingClientRect().height;
+    if (opening) details.open = true;
+    const end = opening ? details.getBoundingClientRect().height : summary.getBoundingClientRect().height;
+    if (!(end > 0) || Math.abs(end - start) < 0.5) {
+      details.open = opening;
+      pin(); restoredLayout = layoutSize(); capture(false);
+      return;
+    }
+    const state = {opening, frame: 0, animation: null, done: false};
+    state.finish = () => {
+      if (state.done) return;
+      state.done = true;
+      if (disclosureStates.get(details) === state) disclosureStates.delete(details);
+      cancelAnimationFrame(state.frame);
+      state.animation?.cancel();
+      details.style.height = ''; details.style.overflow = '';
+      details.open = state.opening;
+      activeDisclosures = Math.max(0, activeDisclosures - 1);
+      pin(); restoredLayout = layoutSize(); capture(false);
+    };
+    details.style.overflow = 'hidden';
+    const animation = details.animate(
+      [{height: `${start}px`}, {height: `${end}px`}],
+      {duration: 240, easing: 'cubic-bezier(.2,.7,.2,1)'});
+    state.animation = animation;
+    activeDisclosures += 1;
+    disclosureStates.set(details, state);
+    const tick = () => {
+      if (state.done) return;
+      pin();
+      state.frame = requestAnimationFrame(tick);
+    };
+    state.frame = requestAnimationFrame(tick);
+    animation.onfinish = () => state.finish();
   }
   let scrolling = false;
   scroll.addEventListener('scroll',() => {
@@ -424,6 +580,7 @@
     const searchTitle = summaryNode(); evidence.append(searchTitle,sources);
     const reasoning = node('details'), reasoningTitle = summaryNode(), reasoningText = node('div','reasoning-text');
     reasoning.append(reasoningTitle,reasoningText);
+    reasoning.open = true;
     const research = node('details','research'), researchTitle = summaryNode(), researchRows = node('div','research-rows');
     research.append(researchTitle,researchRows);
     anchorDisclosure(searchTitle);
@@ -431,12 +588,33 @@
     anchorDisclosure(researchTitle);
     const body = node('div',value.role === 'assistant' ? 'markdown' : 'plain-text'), files = node('div'), interactions = node('div'), time = node('time');
     const timeline=node('div','message-timeline'), agent=node('div','agent-activity'), permission=node('div','agent-permission');
+    const process=node('section','task-process'), answerSlot=node('div','task-answer');
+    process.hidden = true;
+    const processHeader=node('button','task-process-header'); processHeader.type='button';
+    processHeader.setAttribute('aria-expanded','false');
+    const processDot=node('span','process-running-dot'); processDot.hidden=true;
+    const processLabel=node('span','process-label'), processState=node('span','process-state');
+    processHeader.append(chevron(),processDot,processLabel,processState);
+    const processBody=node('div','task-process-body'), processInner=node('div','task-process-inner'), processPanel=node('div','task-process-panel');
+    processInner.append(processPanel); processBody.append(processInner); process.append(processHeader,processBody);
+    processPanel.append(evidence,timeline,reasoning,research,agent);
     if (identity) meta.append(identity);
     meta.append(time,actions);
     if (!isUser) root.append(meta);
     if (isUser) root.append(quote,body,refs,files,interactions,meta);
-    else root.append(refs,quote,evidence,timeline,reasoning,research,agent,body,permission,files,interactions);
-    const card = {root,author,identity,badge,agentIcon,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,research,researchTitle,researchRows,body,timeline,parts:new Map(),agent,permission,files,interactions,time,revision:0};
+    else root.append(refs,quote,process,answerSlot,body,permission,files,interactions);
+    const card = {
+      root,author,identity,badge,agentIcon,actions,refs,quote,evidence,searchTitle,sources,reasoning,reasoningTitle,reasoningText,
+      research,researchTitle,researchRows,body,timeline,parts:new Map(),toolGroups:new Map(),agent,permission,files,interactions,time,revision:0,
+      process,processHeader,processDot,processLabel,processState,processBody,processPanel,answerSlot,
+      processOpen:null,processAnswered:false,processActive:false,processStart:0,processEnd:0,processUserTime:null,
+      processUserToggled:false,processLive:false,lastValue:null
+    };
+    processHeader.addEventListener('click', () => {
+      card.processOpen = !card.processOpen;
+      card.processUserToggled = true;
+      applyTaskProcess(card);
+    });
     cards.set(value.id,card); return card;
   }
   const toolLabels={pending:'等待',in_progress:'执行中',completed:'已完成',failed:'失败',cancelled:'已取消'};
@@ -588,9 +766,68 @@
       for(const id of new Set(tool.childLinks||[])) files.append(button('打开子会话',()=>navigatePath(id)));
     });
   }
+  const toolParts = tool => {
+    const parts=String(tool.title||'').split(/[：:]/), action=parts.shift();
+    return {action:action||'',target:parts.join('：')};
+  };
+  const toolGroupKey = tool => { const {action,target}=toolParts(tool); return action+'|'+target; };
+  const toolStatusCategories = [
+    ['completed','completed','已完成'],['failed','failed','失败'],
+    ['pending','running','执行中'],['in_progress','running','执行中'],['cancelled','cancelled','已取消']
+  ];
+  function toolGroupCounts(tools) {
+    const counts=new Map();
+    for(const tool of tools) {
+      const category=toolStatusCategories.find(([status])=>status===(tool.status||'pending'));
+      if(!category) continue;
+      const [,kind,label]=category, entry=counts.get(kind)||{kind,label,count:0};
+      entry.count++; counts.set(kind,entry);
+    }
+    return ['completed','failed','running','cancelled'].map(kind=>counts.get(kind)).filter(Boolean);
+  }
+  function buildToolGroup(key,tool,open) {
+    const root=node('details','agent-tool-group');
+    root.dataset.group='group:'+key;
+    root.open=open;
+    const summary=node('summary'), statuses=node('span','tool-group-status');
+    const sep=node('span','tool-sep','·'), actionEl=node('span','tool-action');
+    const targetSep=node('span','tool-sep','·'), targetEl=node('span','tool-target truncate');
+    const count=node('span','tool-group-count');
+    summary.append(chevron(),statuses,sep,actionEl,targetSep,targetEl,count);
+    const body=node('div','agent-tool-group-body');
+    root.append(summary,body);
+    anchorDisclosure(summary);
+    return {root,summary,statuses,sep,actionEl,targetSep,targetEl,count,body,statusKey:''};
+  }
+  function updateToolGroup(group,tools) {
+    const first=tools[0], {action,target}=toolParts(first);
+    const counts=toolGroupCounts(tools);
+    const statusKey=counts.map(entry=>`${entry.kind}:${entry.count}`).join(',');
+    if(group.statusKey!==statusKey) {
+      group.statusKey=statusKey;
+      group.statuses.replaceChildren(...counts.map(entry=>
+        node('span',`tool-group-status-item ${entry.kind}`,counts.length>1?`${entry.count} ${entry.label}`:entry.label)));
+    }
+    text(group.actionEl,action); text(group.targetEl,target);
+    group.sep.hidden=!action; group.targetSep.hidden=!target; group.targetEl.hidden=!target;
+    text(group.count,`× ${tools.length}`);
+    group.summary.setAttribute('aria-label',`${counts.map(entry=>`${entry.count} ${entry.label}`).join('，')} · ${first.title||''}，共 ${tools.length} 次`);
+  }
+  function appendToolRow(parent,tool,messageID,open) {
+    const details=node('details');
+    details.dataset.tool=tool.id; details.open=open;
+    updateTool(details,tool,messageID);
+    parent.append(details);
+  }
   function updateTimeline(card,value,active) {
     const retained=new Set();
-    for(const [index,block] of (value.agentBlocks||[]).entries()) {
+    const tools=new Map((value.agentTools||[]).map(tool=>[tool.id,tool]));
+    const entries=[];
+    const blocks=value.agentBlocks||[];
+    const lastBlock=blocks[blocks.length-1];
+    const answerID=lastBlock && lastBlock.kind==='text' && (!active || value.phase==='正在生成…') ? lastBlock.id : null;
+    let answerPart=null;
+    for(const [index,block] of blocks.entries()) {
       retained.add(block.id);
       let part=card.parts.get(block.id);
       if(!part) {
@@ -602,25 +839,25 @@
         if(block.kind==='thought') {
           const title=summaryNode('','思考过程'), content=node('div','reasoning-text');
           root.dataset.answerExclude='true';root.append(title,content);anchorDisclosure(title);
+          root.open=true;
           Object.assign(part,{reasoning:root,reasoningText:content});
-          root.open=active && index===value.agentBlocks.length-1 && !value.text;
         }
         if(block.kind==='tool'||block.kind==='plan')root.dataset.answerExclude='true';
         if(block.kind==='session') {root.classList.add('plain-text');root.dataset.answerExclude='true';}
         card.parts.set(block.id,part);
       }
-      if(card.timeline.children[index]!==part.root)card.timeline.insertBefore(part.root,card.timeline.children[index]||null);
-      const running=active && index===value.agentBlocks.length-1;
+      const running=active && index===blocks.length-1;
       if(block.kind==='text') {
         const start=Math.max(0,block.start), end=Math.min(value.text.length,block.end);
         markdown(part,{...value,text:value.text.slice(start,end)},running||part.active);
       } else if(block.kind==='thought') {
         if(state.child) { const label=part.root.querySelector('.summary-label'); if(label) text(label,running&&value.phase==='正在思考…'?'正在思考…':'思考过程'); }
         reasoning(part,(value.reasoning||'').slice(Math.max(0,block.start),block.end),running);
+        if(!manualDisclosures.has(part.root)) part.root.open=true;
       } else if(block.kind==='session') {
         renderSessionMessage(part.root,block.sessionMessage);
       } else if(block.kind==='tool') {
-        const tool=(value.agentTools||[]).find(tool=>tool.id===block.toolID);
+        const tool=tools.get(block.toolID);
         if(tool)updateTool(part.root,tool,value.id);
       } else if(block.kind==='plan') {
         preserve('signature',part.root,signature(value.agentPlan),()=>{
@@ -629,10 +866,47 @@
         });
       }
       part.active=running;
+      if(block.id===answerID) { answerPart=part; continue; }
+      const tool=block.kind==='tool'?tools.get(block.toolID):null;
+      const key=tool?toolGroupKey(tool):'';
+      const previous=entries[entries.length-1];
+      if(key && previous?.kind==='group' && previous.key===key) {
+        previous.parts.push(part); previous.tools.push(tool);
+      } else if(key) {
+        entries.push({kind:'group',key,id:block.id,parts:[part],tools:[tool]});
+      } else {
+        entries.push({kind:'part',part});
+      }
     }
     for(const [id,part] of card.parts)if(!retained.has(id)) {
       finishReveal(part.body||part.reasoningText||part.root);part.root.remove();card.parts.delete(id);
     }
+    const used=new Set(), order=[];
+    for(const entry of entries) {
+      if(entry.kind==='group' && entry.parts.length>1) {
+        let group=card.toolGroups.get(entry.id);
+        if(!group) { group=buildToolGroup(entry.id,entry.tools[0],false); card.toolGroups.set(entry.id,group); }
+        updateToolGroup(group,entry.tools);
+        for(const part of entry.parts) if(part.root.parentElement!==group.body) group.body.append(part.root);
+        used.add(entry.id); order.push(group.root);
+      } else {
+        for(const part of entry.parts || [entry.part]) order.push(part.root);
+      }
+    }
+    for(const [id,group] of card.toolGroups) if(!used.has(id)) { group.root.remove(); card.toolGroups.delete(id); }
+    if(answerPart) {
+      card.answerSlot.hidden=false;
+      if(card.answerSlot.firstElementChild!==answerPart.root || card.answerSlot.childElementCount!==1) card.answerSlot.replaceChildren(answerPart.root);
+    } else {
+      card.answerSlot.hidden=true;
+      card.answerSlot.replaceChildren();
+    }
+    card.timeline.hidden=!order.length;
+    order.forEach((element,index)=>{
+      if(card.timeline.children[index]!==element) card.timeline.insertBefore(element,card.timeline.children[index]||null);
+    });
+    while(card.timeline.children.length>order.length) card.timeline.lastElementChild.remove();
+    return {process:order.length>0,answer:!!answerPart};
   }
   function renderSessionMessage(root,entry) {
     preserve('sessionMessage',root,signature(entry),()=>{
@@ -699,16 +973,22 @@
       if (!value.searchSources?.length) card.sources.append(node('span','muted','暂无搜索来源'));
       enhanceCitations(card.sources,value.searchSources || [],payload => send('markdown',{payload,id:value.id}));
     });
+    if(value.role === 'assistant') {
+      let userTime = null;
+      for (let i = index - 1; i >= 0; i--) {
+        const previous = state.messages[i];
+        if (previous.role === 'user') { userTime = parseTimestamp(previous.timestamp); break; }
+      }
+      if (userTime !== null) card.processUserTime = userTime;
+      card.lastValue = value;
+      card.processActive = active;
+    }
     const timeline=Array.isArray(value.agentBlocks);
     card.timeline.hidden=!timeline;
-    if(timeline)updateTimeline(card,value,active);
+    const timelineInfo = timeline ? updateTimeline(card,value,active) : null;
     const tasks=value.researchTasks||[];
     const delegating=value.phase==='正在处理工具…'&&tasks.some(task=>task.status==='running');
     card.reasoning.hidden = timeline || value.role !== 'assistant' || (!value.reasoning && (!active || delegating));
-    if (!!value.text !== !!card.hasBody ||
-        (!value.text && value.phase === '正在思考…' && (card.phase !== value.phase || !card.hasReasoning))) {
-      card.reasoning.open = !value.text && value.phase === '正在思考…' && !!value.reasoning;
-    }
     card.hasBody = !!value.text; card.phase = value.phase; card.hasReasoning = !!value.reasoning;
     preserve('signature',card.reasoningTitle,signature([value.phase,active,delegating]),() => {
       card.reasoningTitle.replaceChildren(chevron(),node('span','summary-label',(!delegating && value.phase) || '思考过程'));
@@ -722,19 +1002,34 @@
     else text(card.body,value.text || (value.role === 'assistant' && !active && !value.reasoning && !value.generatedFiles?.length && !value.clarification ? '已停止' : ''));
     card.active = active;
     preserve('signature',card.agent,signature([timeline,value.agentTools,value.agentPlan,value.agentNotice,value.agentStopReason]),()=>{
-      const opened=new Set([...card.agent.querySelectorAll('details[open]')].map(d=>d.dataset.tool));
+      const opened=new Set([...card.agent.querySelectorAll('details[open]')].map(d=>d.dataset.tool||d.dataset.group));
       card.agent.replaceChildren();
       if(value.agentNotice)card.agent.append(node('p','small muted',value.agentNotice));
       for(const item of timeline?[]:value.agentPlan||[])card.agent.append(node('div','small',`${toolLabels[item.status]||item.status} · ${item.content}`));
-      for(const tool of timeline?[]:value.agentTools||[]){
-        const details=node('details');
-        details.dataset.tool=tool.id;details.open=opened.has(tool.id);
-        updateTool(details,tool,value.id);
-        card.agent.append(details);
+      const list=timeline?[]:value.agentTools||[];
+      for(let index=0;index<list.length;) {
+        const key=toolGroupKey(list[index]);
+        let end=index+1;
+        while(key && end<list.length && toolGroupKey(list[end])===key) end++;
+        const run=list.slice(index,end);
+        if(key && run.length>1) {
+          const group=buildToolGroup(list[index].id,list[index],opened.has('group:'+list[index].id));
+          updateToolGroup(group,run);
+          for(const tool of run) appendToolRow(group.body,tool,value.id,opened.has(tool.id));
+          card.agent.append(group.root);
+        } else {
+          for(const tool of run) appendToolRow(card.agent,tool,value.id,opened.has(tool.id));
+        }
+        index=end;
       }
       if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));
     });
     renderPermission(card.permission,active&&!state.acpChild?state.permission:null);
+    const hasAnswer = timeline ? timelineInfo.answer : (value.role === 'assistant' && (!!value.text || !!value.acpDirected));
+    const processVisible = value.role === 'assistant' && (timeline
+      ? (timelineInfo.process || !card.evidence.hidden || !card.research.hidden)
+      : (!card.evidence.hidden || !card.reasoning.hidden || !card.research.hidden || card.agent.childElementCount > 0));
+    if (value.role === 'assistant') updateTaskProcess(card,value,active,hasAnswer,processVisible);
     return updateMessageExtras(card,value,last);
   }
   function renderPermission(root,permission) {
@@ -742,7 +1037,9 @@
       root.replaceChildren();root.hidden=!permission;
       if(!permission)return;
       const detail=node('details'), title=node('strong','','Agent 请求授权');
-      detail.append(summaryNode('','查看完整操作'),node('pre','plain-text',permission.detail));
+      const summary=summaryNode('','查看完整操作');
+      anchorDisclosure(summary);
+      detail.append(summary,node('pre','plain-text',permission.detail));
       root.append(title,node('p','',permission.title),detail);
       for(const option of permission.options){
         const choice=button(option.name,()=>{
@@ -775,8 +1072,16 @@
         card.interactions.append(row);
       }
     });
-    text(card.time,value.timestamp || '');
-    card.time.title = value.timestamp || '';
+    const timestamp = formatTimestamp(value.timestamp);
+    text(card.time,timestamp.label);
+    if (timestamp.title) {
+      card.time.dataset.full = timestamp.title;
+      card.time.setAttribute('aria-label', timestamp.title);
+    } else {
+      delete card.time.dataset.full;
+      card.time.removeAttribute('aria-label');
+    }
+    if (timestamp.dateTime) card.time.dateTime = timestamp.dateTime; else card.time.removeAttribute('datetime');
     return card.root;
   }
   function clarification(id,value,enabled,drafts) {

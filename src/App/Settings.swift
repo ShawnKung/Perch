@@ -163,7 +163,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 "chatFontSize": settings.chatFontSize, "aiSendWithCommand": settings.aiSendWithCommand,
                 "aiRevealDuration": settings.aiRevealDuration, "aiRevealWidth": settings.aiRevealWidth,
                 "aiHistoryPageSize": settings.aiHistoryPageSize.rawValue,
-                "aiExportSubagents": settings.aiExportSubagents
+                "aiExportSubagents": settings.aiExportSubagents,
+                "aiExpandTaskProcess": settings.aiExpandTaskProcess
             ] as [String: Any],
             "themes": ThemeColor.allCases.map { ["id": $0.rawValue, "name": $0.name, "color": $0.webColors["accent"]!] },
             "loginNote": login == .requiresApproval ? "等待系统批准，请在登录项设置中允许 Perch。" : "",
@@ -240,6 +241,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 case (.appearance, "chatFontSize", let v as Double): next.chatFontSize = v
                 case (.ai, "aiSendWithCommand", let v as Bool): next.aiSendWithCommand = v
                 case (.ai, "aiExportSubagents", let v as Bool): next.aiExportSubagents = v
+                case (.ai, "aiExpandTaskProcess", let v as Bool): next.aiExpandTaskProcess = v
                 case (.ai, "aiRevealDuration", let v as Int): next.aiRevealDuration = v
                 case (.ai, "aiRevealWidth", let v as Int): next.aiRevealWidth = v
                 case (.ai, "aiHistoryPageSize", let v as String):
@@ -531,6 +533,7 @@ struct BrowserSettings: Codable, Equatable {
     var linkPreviewDelay = 1.0
     var aiSendWithCommand = false
     var aiExportSubagents = false
+    var aiExpandTaskProcess = true
     var aiHistoryPageSize: AIHistoryPageSize = .ten
     static let aiRevealDurationRange = 0...1000
     static let aiRevealWidthRange = 0...1000
@@ -547,7 +550,7 @@ struct BrowserSettings: Codable, Equatable {
         case uaMode, customUA, openKey, closeKey, toggleKey, searchEngine, customSearchURL, savePasswords
         case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch
         case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
-        case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents
+        case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents, aiExpandTaskProcess
     }
     init(from decoder: Decoder) throws {
         self.init()
@@ -572,6 +575,7 @@ struct BrowserSettings: Codable, Equatable {
         linkPreviewDelay = try c.decodeIfPresent(Double.self, forKey: .linkPreviewDelay) ?? 1
         aiSendWithCommand = try c.decodeIfPresent(Bool.self, forKey: .aiSendWithCommand) ?? false
         aiExportSubagents = try c.decodeIfPresent(Bool.self, forKey: .aiExportSubagents) ?? false
+        aiExpandTaskProcess = try c.decodeIfPresent(Bool.self, forKey: .aiExpandTaskProcess) ?? true
         aiRevealDuration = try c.decodeIfPresent(Int.self, forKey: .aiRevealDuration) ?? aiRevealDuration
         aiHistoryPageSize = try c.decodeIfPresent(AIHistoryPageSize.self, forKey: .aiHistoryPageSize) ?? .ten
         aiRevealWidth = try c.decodeIfPresent(Int.self, forKey: .aiRevealWidth) ?? aiRevealWidth
