@@ -49,6 +49,7 @@ final class AIHistoryChevron: NSView {
     private let downArrow = CAGradientLayer()
     private var expanded = false
     private var zoom: CGFloat = 1
+    static let glyphColor = NSColor(srgbRed: 0x97 / 255, green: 0xAC / 255, blue: 0xCB / 255, alpha: 1)
     private static let size: CGFloat = 12
     private static let rightPath: CGPath = {
         let path = CGMutablePath()
@@ -218,7 +219,7 @@ final class AIHistoryCell: NSTableCellView {
         titleTrailing?.constant = (progress != nil || showArchive ? -38 : -8) * zoom
         if showArchive { archiveButton?.isHidden = false }
         archiveButton?.isEnabled = showArchive
-        disclosure?.alphaValue = 0.56
+        disclosure?.alphaValue = 0.9
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
@@ -1097,6 +1098,7 @@ struct AIHistoryList: NSViewRepresentable {
             if canCreate {
                 let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新建对话")!, target: cell, action: #selector(AIHistoryCell.archiveConversation))
                 button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
+                button.contentTintColor = AIHistoryChevron.glyphColor
                 button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
                 button.toolTip = "新建对话"; button.setAccessibilityLabel("在 \(title(for: entry.origin)) 分组新建对话")
                 cell.archive = { [weak self] in self?.parent.newChatInGroup(entry.origin) }
@@ -1115,6 +1117,7 @@ struct AIHistoryList: NSViewRepresentable {
                 let button = AIHistoryArchiveButton(image: NSImage(systemSymbolName: parent.archived ? "arrow.uturn.backward" : "archivebox", accessibilityDescription: actionTitle)!,
                                       target: cell, action: #selector(AIHistoryCell.archiveConversation))
                 button.isBordered = false; button.focusRingType = .none; button.imagePosition = .imageOnly
+                button.contentTintColor = AIHistoryChevron.glyphColor
                 button.alphaValue = 0; button.isEnabled = false; button.isHidden = true
                 button.toolTip = actionTitle; button.setAccessibilityLabel(actionTitle)
                 button.translatesAutoresizingMaskIntoConstraints = false
