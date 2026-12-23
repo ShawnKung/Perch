@@ -59,6 +59,21 @@ enum AISelfCheck {
               page.webView.window == nil,
               store.previewMovingGroup(TabGroup.agentID, to: store.tabs.count) == nil
         else { throw PerchError("Agent tabs escaped their pinned group or changed the selected tab") }
+        let parallelPages = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        var parallelAnswer = AIMessage(role: "assistant", text: "")
+        let parallelInput = AITurnInput(configuration: configuration, model: "fixture", reasoningEffort: nil,
+            key: "synthetic-key", search: nil, searchKey: nil, route: .native, history: [],
+            content: "Parallel browser fixture", attachments: [], pages: parallelPages, assistant: parallelAnswer)
+        try await AIModelRuntime().run(parallelInput) {
+            if case .message(let message, _) = $0 { parallelAnswer = message }
+        }
+        guard parallelAnswer.text == "Parallel tools verified",
+              parallelAnswer.agentTools?.map(\.status) == Array(repeating: "completed", count: 4),
+              parallelAnswer.toolRounds?.map({ $0.calls.count }) == [2, 2],
+              store.tabs(inGroup: TabGroup.agentID).count == 1 else {
+            throw PerchError("Parallel browser tool calls were duplicated or misrouted")
+        }
+        parallelPages.invalidate()
         let mcp = ACPBrowserServer()
         let endpoint = try await mcp.start()
         defer { mcp.close() }
@@ -147,6 +162,43 @@ enum AISelfCheck {
         guard resumed.contains("\"status\":\"ready\""), page.pageContainer?.blocksPageInput == true else {
             throw PerchError("Returning control did not restore Agent access: \(resumed.prefix(180))")
         }
+        let limited = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
+        defer { limited.invalidate() }
+        var limitedIDs: [UUID] = []
+        for _ in 0..<AIBrowserAccess.openPageLimit {
+            let response = try await limited.result(AIPageToolCall(id: UUID().uuidString, name: "open_page",
+                arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+            guard let payload = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+                  let raw = payload["page_id"] as? String, let opened = UUID(uuidString: raw) else {
+                throw PerchError("Concurrent page fixture failed to open: \(response.prefix(180))")
+            }
+            limitedIDs.append(opened)
+        }
+        let overflow = try await limited.result(AIPageToolCall(id: "overflow", name: "open_page",
+            arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+        let overflowPayload = try JSONSerialization.jsonObject(with: Data(overflow.utf8)) as? [String: Any]
+        let listed = overflowPayload?["open_pages"] as? [[String: Any]]
+        guard let overflowError = overflowPayload?["error"] as? String, overflowError.contains("close_page"),
+              listed?.count == AIBrowserAccess.openPageLimit,
+              Set(listed?.compactMap { ($0["page_id"] as? String).flatMap(UUID.init(uuidString:)) } ?? []) == Set(limitedIDs),
+              store.tabs(inGroup: TabGroup.agentID).count == AIBrowserAccess.openPageLimit + 1 else {
+            throw PerchError("Concurrent page limit did not report closable open pages: \(overflow.prefix(240))")
+        }
+        let freed = try await limited.result(AIPageToolCall(id: "free-slot", name: "close_page",
+            arguments: "{\"page_id\":\"\(limitedIDs[0].uuidString)\"}"))
+        let reopened = try await limited.result(AIPageToolCall(id: "reopen", name: "open_page",
+            arguments: "{\"url\":\"\(originalURL.absoluteString)\"}"))
+        let reopenedID = ((try JSONSerialization.jsonObject(with: Data(reopened.utf8)) as? [String: Any])?["page_id"] as? String)
+            .flatMap(UUID.init(uuidString:))
+        guard freed.contains("\"status\":\"closed\""), let reopenedID, !limitedIDs.contains(reopenedID) else {
+            throw PerchError("Closing an agent page did not release the concurrent slot: \(reopened.prefix(180))")
+        }
+        for id in limitedIDs.dropFirst() + [reopenedID] {
+            let closed = try await limited.result(AIPageToolCall(id: UUID().uuidString, name: "close_page",
+                arguments: "{\"page_id\":\"\(id.uuidString)\"}"))
+            guard closed.contains("\"status\":\"closed\"") else { throw PerchError("Closing a limited page failed: \(closed.prefix(120))") }
+        }
+        limited.invalidate()
         let other = AIBrowserAccess(references: [], referenceIDs: [], available: [], store: store)
         defer { other.invalidate() }
         let otherID = store.openAgentPage(originalURL, turn: other.turnID)
@@ -161,7 +213,7 @@ enum AISelfCheck {
             _ = try await pages.result(call)
             throw PerchError("Invalidated access still allowed browser tools")
         } catch is CancellationError { }
-        print("PASS: grouped browsing, shared HttpOnly login, soft timeout, foreground capture and scroll, explicit takeover/return, turn cleanup")
+        print("PASS: grouped browsing, shared HttpOnly login, soft timeout, foreground capture and scroll, explicit takeover/return, concurrent page limit, turn cleanup")
     }
 
     static func wait(timeout: TimeInterval = 8, file: StaticString = #fileID, line: UInt = #line, _ condition: () -> Bool) async throws {

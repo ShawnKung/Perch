@@ -159,10 +159,10 @@ struct AIPageToolStream {
     static func navigationDefinitions(protocol apiProtocol: AIProtocol) -> [[String: Any]] {
         let pageID = ["type": "string", "description": "本轮 open_page 返回的 page_id。"]
         let tools: [(String, String, [String: Any])] = [
-            ("open_page", "在 Perch 后台打开另一个 HTTP(S) 网页，返回渲染视口的正文、链接和 page_id。不得重新打开引用页；引用页用 get_page_html。超时返回已有部分内容。", ["url": ["type": "string"]]),
+            ("open_page", "在 Perch 后台打开另一个 HTTP(S) 网页，返回渲染视口的正文、链接和 page_id。不得重新打开引用页；引用页用 get_page_html。超时返回已有部分内容。本轮同时打开的 Agent 网页最多 \(AIBrowserAccess.openPageLimit) 个且会持续占用名额直到 close_page 关闭，不是每批 \(AIBrowserAccess.openPageLimit) 个。需要访问多个网页时先按剩余名额（\(AIBrowserAccess.openPageLimit) 减去仍打开的页面数）分批：同一轮并行调用多次 open_page 批量打开本批，读取处理完后先并行调用 close_page 关闭本批释放名额，再打开下一批；未关闭本批前不要继续发起下一批 open_page。", ["url": ["type": "string"]]),
             ("read_page", "读取本轮已打开 Agent 网页的当前渲染视口和链接。", ["page_id": pageID]),
             ("scroll_page", "向上或向下滚动本轮已打开的 Agent 网页约一个视口，返回滚动后的渲染内容。", ["page_id": pageID, "direction": ["type": "string", "enum": ["up", "down"]]]),
-            ("close_page", "关闭本轮由你打开且仍由你控制的标签页。", ["page_id": pageID])
+            ("close_page", "关闭本轮由你打开且仍由你控制的标签页，释放同时打开网页的名额；可同一轮并行调用多次关闭本批页面，先关闭释放名额才能继续发起下一批 open_page。", ["page_id": pageID])
         ]
         return tools.map { name, description, properties in
             definition(name, description: description, schema: ["type": "object", "properties": properties,
