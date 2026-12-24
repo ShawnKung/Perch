@@ -841,6 +841,12 @@ final class Store: ObservableObject {
     @Published private(set) var updatePhase: UpdatePhase = .idle
     @Published private(set) var updateDownloadProgress: Double?
     @Published private(set) var confirmingUpdate = false
+    @Published private(set) var recentReleases: [UpdateCheck.Release] = []
+    @Published private(set) var recentReleasesHasMore = false
+    @Published private(set) var loadingMoreReleases = false
+    @Published private(set) var releaseHistoryError: String?
+    private var recentReleasesPage = 0
+    private var loadMoreReleasesTask: Task<Void, Never>?
     private var preparedUpdate: PreparedUpdate?
     private var updateTask: Task<Void, Never>?
     private var updateDownloadTask: Task<Void, Never>?
@@ -940,15 +946,24 @@ final class Store: ObservableObject {
         updateTimer?.invalidate()
         updateTimer = nil
         updateTask = Task { @MainActor [weak self] in
-            let result: Result<UpdateCheck.Release?, Error>
-            do { result = .success(try await UpdateCheck.latestRelease(current: current, session: session)) }
+            let result: Result<UpdateCheck.CheckResult, Error>
+            do { result = .success(try await UpdateCheck.checkForUpdate(current: current, session: session)) }
             catch { result = .failure(error) }
             guard !Task.isCancelled, let self else { return }
             UpdateSchedule.recordCheck(at: Date(), in: self.defaults)
             switch result {
-            case .success(let latest):
+            case .success(let check):
+                let latest = check.latest
                 if latest?.tag != self.availableUpdate?.tag { self.resetPendingUpdate() }
                 self.availableUpdate = latest
+                self.loadMoreReleasesTask?.cancel()
+                self.loadMoreReleasesTask = nil
+                self.loadingMoreReleases = false
+                self.recentReleases = check.page.releases
+                self.recentReleasesHasMore = check.page.hasMore
+                self.recentReleasesPage = check.page.releases.isEmpty ? 0 : 1
+                self.releaseHistoryError = nil
+                self.saveReleaseHistory()
                 if manual && latest == nil { self.updateCheckMessage = "当前已是最新版本" }
                 if latest != nil, self.updatePhase == .idle { self.downloadUpdate() }
             case .failure(let error):
@@ -957,6 +972,42 @@ final class Store: ObservableObject {
             self.checkingUpdate = false
             self.updateTask = nil
             self.scheduleNextUpdateCheck()
+        }
+    }
+
+    private func saveReleaseHistory() {
+        let history = UpdateCheck.ReleaseHistory(releases: recentReleases, hasMore: recentReleasesHasMore,
+                                                 pages: recentReleasesPage, fetchedAt: Date())
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: UpdateCheck.historyCacheKey)
+        }
+    }
+
+    func loadMoreReleases(current: String = UpdateCheck.currentVersion, session: URLSession? = nil) {
+        guard !loadingMoreReleases, recentReleasesHasMore, recentReleasesPage > 0 else { return }
+        let nextPage = recentReleasesPage + 1
+        let requestSession = session ?? updateSession
+        loadingMoreReleases = true
+        releaseHistoryError = nil
+        loadMoreReleasesTask?.cancel()
+        loadMoreReleasesTask = Task { @MainActor [weak self] in
+            let result: Result<UpdateCheck.ReleasePage, Error>
+            do { result = .success(try await UpdateCheck.releases(page: nextPage, current: current, session: requestSession)) }
+            catch { result = .failure(error) }
+            guard let self, !Task.isCancelled, self.recentReleasesPage == nextPage - 1 else { return }
+            switch result {
+            case .success(let page):
+                let existing = Set(self.recentReleases.map(\.tag))
+                self.recentReleases += page.releases.filter { !existing.contains($0.tag) }
+                self.recentReleasesHasMore = page.hasMore
+                self.recentReleasesPage = nextPage
+                self.releaseHistoryError = nil
+                self.saveReleaseHistory()
+            case .failure(let error):
+                self.releaseHistoryError = "加载更多版本失败：\(error.localizedDescription)"
+            }
+            self.loadingMoreReleases = false
+            self.loadMoreReleasesTask = nil
         }
     }
     func cancelUpdateCheck() {
@@ -1151,6 +1202,13 @@ final class Store: ObservableObject {
         ai.classifyWebConversations(owners: Set(savedPages.filter { !$0.isHome && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
         for tab in tabs { icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         history = restore([Visit].self, key: "history") ?? []
+        if let data = defaults.data(forKey: UpdateCheck.historyCacheKey),
+           let cached = try? JSONDecoder().decode(UpdateCheck.ReleaseHistory.self, from: data),
+           !cached.releases.isEmpty {
+            recentReleases = cached.releases
+            recentReleasesHasMore = cached.hasMore
+            recentReleasesPage = cached.pages
+        }
         importedBookmarks = restore([String: [BookmarkNode]].self, key: "importedBookmarks") ?? [:]
         bookmarkFolders = restore([BookmarkFolder].self, key: "bookmarkFolders") ?? []
         if let raw = defaults.string(forKey: "selectedTab"), let id = UUID(uuidString: raw), tabs.contains(where: { $0.id == id }) {

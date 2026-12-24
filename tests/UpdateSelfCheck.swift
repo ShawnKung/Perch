@@ -4,11 +4,15 @@ import SwiftUI
 private final class UpdateFixtureProtocol: URLProtocol {
     static var status = 200
     static var remaining: String?
-    static var body = Data(#"{"tag_name":"v0.2.10","draft":false,"prerelease":false}"#.utf8)
+    static var link: String?
+    static var body = Data(#"[{"tag_name":"v0.2.10","draft":false,"prerelease":false}]"#.utf8)
+    static var pageBodies: [Int: Data] = [:]
     static var fallbackStatus = 200
     static var responseURL = UpdateCheck.repositoryURL.appendingPathComponent("releases/tag/v0.2.10")
     static var feedStatus = 200
     static var feedBody = Data()
+    static var webStatus = 200
+    static var webBodies: [Int: Data] = [:]
     static var assetStatus = 200
     static var assetURL: URL?
     static var assetBody = Data()
@@ -21,13 +25,23 @@ private final class UpdateFixtureProtocol: URLProtocol {
     override func startLoading() {
         Self.requests += 1
         Self.urls.append(request.url!)
-        let api = request.url == UpdateCheck.apiURL
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        let query = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let api = request.url?.host == UpdateCheck.apiBaseURL.host && request.url?.path == UpdateCheck.apiBaseURL.path
+        let apiPage = Int(query["page"] ?? "1") ?? 1
         let feed = request.url == UpdateCheck.feedURL
+        let web = request.url?.host == UpdateCheck.repositoryURL.host
+            && request.url?.path == UpdateCheck.repositoryURL.appendingPathComponent("releases").path
+            && query["page"] != nil
         let asset = request.url == Self.assetURL
-        precondition(api || feed || asset || request.url == UpdateCheck.releaseURL)
-        precondition(request.httpMethod == (api || feed || asset ? "GET" : "HEAD"))
+        precondition(api || feed || web || asset || request.url == UpdateCheck.releaseURL)
+        precondition(request.httpMethod == (api || feed || web || asset ? "GET" : "HEAD"))
         if api {
             precondition(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github.html+json")
+            precondition(query["per_page"] == "\(UpdateCheck.pageSize)" && apiPage >= 1)
+        }
+        if web {
+            precondition(request.value(forHTTPHeaderField: "Accept") == "text/html")
         }
         precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
         if let failure = Self.failure {
@@ -36,18 +50,22 @@ private final class UpdateFixtureProtocol: URLProtocol {
         }
         let headers: [String: String]?
         if api {
-            headers = Self.remaining.map { ["X-RateLimit-Remaining": $0] }
+            var fields: [String: String] = [:]
+            if let remaining = Self.remaining { fields["X-RateLimit-Remaining"] = remaining }
+            if let link = apiPage == 1 ? Self.link : nil { fields["Link"] = link }
+            headers = fields
         } else if asset {
             headers = ["Content-Length": "\(Self.assetBody.count)"]
         } else {
             headers = nil
         }
-        let response = HTTPURLResponse(url: api || feed || asset ? request.url! : Self.responseURL,
-                                       statusCode: api ? Self.status : feed ? Self.feedStatus : asset ? Self.assetStatus : Self.fallbackStatus,
+        let response = HTTPURLResponse(url: api || feed || web || asset ? request.url! : Self.responseURL,
+                                       statusCode: api ? Self.status : feed ? Self.feedStatus : web ? Self.webStatus : asset ? Self.assetStatus : Self.fallbackStatus,
                                        httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if api { client?.urlProtocol(self, didLoad: Self.body) }
+        if api { client?.urlProtocol(self, didLoad: Self.pageBodies[apiPage] ?? Self.body) }
         if feed { client?.urlProtocol(self, didLoad: Self.feedBody) }
+        if web { client?.urlProtocol(self, didLoad: Self.webBodies[apiPage] ?? Data()) }
         if asset { client?.urlProtocol(self, didLoad: Self.assetBody) }
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -104,6 +122,27 @@ enum UpdateSelfCheck {
         try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": prerelease, "body_html": notes])
     }
 
+    private static func apiRelease(_ tag: String, draft: Bool = false, prerelease: Bool = false,
+                                   notes: String = "", published: String = "2026-12-23T00:00:00Z") -> [String: Any] {
+        ["tag_name": tag, "draft": draft, "prerelease": prerelease, "body_html": notes, "published_at": published]
+    }
+
+    private static func releaseListData(_ entries: [[String: Any]]) -> Data {
+        try! JSONSerialization.data(withJSONObject: entries)
+    }
+
+    private static func releaseListData(_ tag: String, draft: Bool = false, prerelease: Bool = false,
+                                        notes: String = "", published: String = "2026-12-23T00:00:00Z") -> Data {
+        releaseListData([apiRelease(tag, draft: draft, prerelease: prerelease, notes: notes, published: published)])
+    }
+
+    private static func bumpVersion(_ version: String, by delta: Int) -> String {
+        var parts = version.split(separator: ".").compactMap { Int($0) }
+        while parts.count < 3 { parts.append(0) }
+        parts[2] = max(0, parts[2] + delta)
+        return parts.prefix(3).map(String.init).joined(separator: ".")
+    }
+
     private static func release(_ tag: String) -> URL {
         UpdateCheck.repositoryURL.appendingPathComponent("releases/tag").appendingPathComponent(tag)
     }
@@ -143,12 +182,36 @@ enum UpdateSelfCheck {
         configuration.protocolClasses = [UpdateFixtureProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        UpdateFixtureProtocol.body = releaseData("v0.2.10", notes: "<p>API notes</p>")
+        UpdateFixtureProtocol.status = 200
+        UpdateFixtureProtocol.remaining = nil
+        UpdateFixtureProtocol.link = nil
+        UpdateFixtureProtocol.pageBodies = [:]
+        UpdateFixtureProtocol.body = releaseListData([
+            apiRelease("v0.2.10", notes: "<p>API notes</p>", published: "2026-12-23T10:00:00Z"),
+            apiRelease("v0.2.9", notes: "<p>Older notes</p>", published: "2026-12-20T10:00:00Z"),
+            apiRelease("v0.9.0", draft: true),
+            apiRelease("v0.8.0", prerelease: true),
+            apiRelease("vbad")
+        ])
+        UpdateFixtureProtocol.link = "<\(UpdateCheck.releasesURL(page: 1))&page=2>; rel=\"next\""
         let beforeAPI = UpdateFixtureProtocol.requests
-        let latest = try await UpdateCheck.latestRelease(current: "0.2.9", session: session)
-        precondition(latest?.url == release("v0.2.10") && latest?.notesHTML == "<p>API notes</p>" &&
-                     UpdateFixtureProtocol.requests == beforeAPI + 1 &&
-                     UpdateFixtureProtocol.urls.last == UpdateCheck.apiURL)
+        let check = try await UpdateCheck.checkForUpdate(current: "0.2.9", session: session)
+        precondition(check.latest?.url == release("v0.2.10") && check.latest?.notesHTML == "<p>API notes</p>" &&
+                     check.latest?.publishedAt != nil &&
+                     check.page.releases.map(\.version) == ["0.2.10", "0.2.9"] &&
+                     check.page.hasMore && UpdateFixtureProtocol.requests == beforeAPI + 1 &&
+                     UpdateFixtureProtocol.urls.last == UpdateCheck.releasesURL(page: 1))
+        let currentCheck = try await UpdateCheck.checkForUpdate(current: "0.2.10", session: session)
+        precondition(currentCheck.latest == nil && currentCheck.page.releases.map(\.version) == ["0.2.10", "0.2.9"],
+                     "An up-to-date check must still return release history")
+        UpdateFixtureProtocol.link = nil
+        let terminalPage = try await UpdateCheck.releases(page: 1, current: "0.2.9", session: session)
+        precondition(!terminalPage.hasMore)
+        UpdateFixtureProtocol.pageBodies[2] = releaseListData("v0.2.8", notes: "<p>Page two</p>")
+        let secondPage = try await UpdateCheck.releases(page: 2, current: "0.2.9", session: session)
+        precondition(secondPage.releases.map(\.version) == ["0.2.8"] && !secondPage.hasMore &&
+                     UpdateFixtureProtocol.urls.last == UpdateCheck.releasesURL(page: 2))
+        UpdateFixtureProtocol.pageBodies = [:]
         for status in [404, 403, 429, 500] {
             UpdateFixtureProtocol.status = status
             let before = UpdateFixtureProtocol.requests
@@ -166,7 +229,7 @@ enum UpdateSelfCheck {
             preconditionFailure("Invalid API data must fail")
         } catch is DecodingError {}
         precondition(UpdateFixtureProtocol.requests == beforeInvalid + 1)
-        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.10")
         UpdateFixtureProtocol.status = 403
         UpdateFixtureProtocol.remaining = "1"
         let beforeForbidden = UpdateFixtureProtocol.requests
@@ -178,23 +241,42 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.remaining = "0"
         UpdateFixtureProtocol.feedBody = Data("""
             <feed xmlns="http://www.w3.org/2005/Atom">
-              <entry><link rel="alternate" href="\(release("v0.2.11"))"/><content type="html">Wrong version</content></entry>
-              <entry><content type="html">&lt;p&gt;Atom notes &amp;amp; details&lt;/p&gt;</content>
-                <link rel="alternate" href="\(release("v0.2.10"))"/></entry>
+              <entry>
+                <link rel="alternate" href="\(release("v0.2.11"))"/>
+                <updated>2026-12-23T10:00:00Z</updated>
+                <content type="html">&lt;p&gt;Newer notes&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <content type="html">&lt;p&gt;Atom notes &amp;amp; details&lt;/p&gt;</content>
+                <link rel="alternate" href="\(release("v0.2.10"))"/>
+                <updated>2026-12-20T10:00:00Z</updated>
+              </entry>
+              <entry>
+                <link rel="alternate" href="https://example.com/ShawnKung/Perch/releases/tag/v0.2.8"/>
+                <content type="html">Ignored</content>
+              </entry>
+              <entry>
+                <link rel="alternate" href="\(release("v9.9.9-pre"))"/>
+                <content type="html">Ignored</content>
+              </entry>
             </feed>
             """.utf8)
         let beforeFallback = UpdateFixtureProtocol.requests
-        let fallback = try await UpdateCheck.latestRelease(current: "0.2.9", session: session)
-        precondition(fallback?.url == release("v0.2.10") && fallback?.notesHTML == "<p>Atom notes &amp; details</p>" &&
-                     UpdateFixtureProtocol.requests == beforeFallback + 3 &&
-                     Array(UpdateFixtureProtocol.urls.suffix(3)) == [UpdateCheck.apiURL, UpdateCheck.releaseURL, UpdateCheck.feedURL])
+        let fallback = try await UpdateCheck.checkForUpdate(current: "0.2.9", session: session)
+        precondition(fallback.latest?.url == release("v0.2.11") &&
+                     fallback.latest?.notesHTML == "<p>Newer notes</p>" &&
+                     fallback.page.releases.map(\.version) == ["0.2.11", "0.2.10"] &&
+                     !fallback.page.hasMore &&
+                     UpdateFixtureProtocol.requests == beforeFallback + 2 &&
+                     Array(UpdateFixtureProtocol.urls.suffix(2)) == [UpdateCheck.releasesURL(page: 1), UpdateCheck.feedURL])
         let beforeCurrent = UpdateFixtureProtocol.requests
-        let current = try await UpdateCheck.latestRelease(current: "0.2.10", session: session)
+        let current = try await UpdateCheck.latestRelease(current: "0.2.11", session: session)
         precondition(current == nil && UpdateFixtureProtocol.requests == beforeCurrent + 2)
         UpdateFixtureProtocol.feedStatus = 503
+        let beforeHeadFallback = UpdateFixtureProtocol.requests
         let withoutNotes = try await UpdateCheck.latestRelease(current: "0.2.9", session: session)
-        precondition(withoutNotes?.url == release("v0.2.10") && withoutNotes?.notesHTML == nil)
-        UpdateFixtureProtocol.feedStatus = 200
+        precondition(withoutNotes?.url == release("v0.2.10") && withoutNotes?.notesHTML == nil &&
+                     UpdateFixtureProtocol.requests == beforeHeadFallback + 3)
         for status in [403, 500] {
             UpdateFixtureProtocol.fallbackStatus = status
             do {
@@ -209,12 +291,15 @@ enum UpdateSelfCheck {
             preconditionFailure("A missing version redirect must fail")
         } catch is PerchError {}
         UpdateFixtureProtocol.responseURL = release("v0.2.10")
+        UpdateFixtureProtocol.feedStatus = 200
         UpdateFixtureProtocol.status = 200
         UpdateFixtureProtocol.remaining = nil
+        let beforeInvalidCurrent = UpdateFixtureProtocol.requests
         do {
             _ = try await UpdateCheck.latestRelease(current: "invalid", session: session)
             preconditionFailure("An invalid installed version must fail")
         } catch is PerchError {}
+        precondition(UpdateFixtureProtocol.requests == beforeInvalidCurrent, "Invalid installed versions must fail before requesting")
         UpdateFixtureProtocol.failure = URLError(.notConnectedToInternet)
         let beforeOffline = UpdateFixtureProtocol.requests
         do {
@@ -243,7 +328,7 @@ enum UpdateSelfCheck {
         store.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：测试未配置") }
         print("PASS: API notes, exhausted-403 HEAD and version-matched Atom, stable releases, trusted redirects and failure boundaries")
         UpdateFixtureProtocol.failure = nil
-        UpdateFixtureProtocol.body = releaseData("v0.2.9")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.9")
         let before = UpdateFixtureProtocol.requests
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         precondition(store.checkingUpdate && store.updateCheckMessage == nil)
@@ -260,7 +345,7 @@ enum UpdateSelfCheck {
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.updateCheckMessage == nil, "Automatic check failures must stay silent")
         UpdateFixtureProtocol.status = 200
-        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.10")
         store.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.availableUpdate?.version == "0.2.10" && store.updateCheckMessage == nil)
@@ -278,6 +363,114 @@ enum UpdateSelfCheck {
         try await AISelfCheck.wait { !store.checkingUpdate }
         precondition(store.availableUpdate?.version == "0.2.10" && store.updateCheckMessage == nil)
 
+        // Rate-limited Atom fallback advertises full pages and older history falls back to the public releases page.
+        UpdateFixtureProtocol.failure = nil
+        UpdateFixtureProtocol.status = 403
+        UpdateFixtureProtocol.remaining = "0"
+        UpdateFixtureProtocol.feedStatus = 200
+        UpdateFixtureProtocol.webStatus = 200
+        UpdateFixtureProtocol.webBodies = [:]
+        let atomEntries = (0..<UpdateCheck.pageSize).map { index in
+            """
+            <entry>
+              <link rel="alternate" href="\(release("v0.2.\(40 - index)"))"/>
+              <updated>2026-12-23T10:00:00Z</updated>
+              <content type="html">&lt;p&gt;Notes&lt;/p&gt;</content>
+            </entry>
+            """
+        }.joined()
+        UpdateFixtureProtocol.feedBody = Data("<feed xmlns=\"http://www.w3.org/2005/Atom\">\(atomEntries)</feed>".utf8)
+        let fullFallback = try await UpdateCheck.releases(page: 1, current: "0.2.9", session: session)
+        precondition(fullFallback.releases.count == UpdateCheck.pageSize && fullFallback.hasMore,
+                     "A full Atom page must not claim the history is exhausted")
+        let repoPath = UpdateCheck.repositoryURL.path
+        UpdateFixtureProtocol.webBodies[2] = Data("""
+            <html><body>
+            <section id="release-v0.2.31" data-release-anchor="release-v0.2.31">
+              <a href="\(repoPath)/releases/tag/v0.2.31">v0.2.31</a>
+              <relative-time datetime="2026-12-10T08:00:00Z"></relative-time>
+              <div data-pjax="true" data-test-selector="body-content" data-view-component="true" class="markdown-body">
+                <p>Older notes</p><div class="nested">nested</div><ul><li>item</li></ul>
+              </div>
+            </section>
+            <section id="release-v0.2.30" data-release-anchor="release-v0.2.30">
+              <a href="\(repoPath)/releases/tag/v0.2.30">v0.2.30</a>
+              <div data-test-selector="body-content" class="markdown-body"><p>No date</p></div>
+            </section>
+            <a href="\(repoPath)/releases?page=3">Next</a>
+            </body></html>
+            """.utf8)
+        let webPage = try await UpdateCheck.releases(page: 2, current: "0.2.9", session: session)
+        precondition(webPage.releases.map(\.version) == ["0.2.31", "0.2.30"] &&
+                     webPage.hasMore &&
+                     webPage.releases[0].notesHTML?.contains("<p>Older notes</p><div class=\"nested\">nested</div><ul><li>item</li></ul>") == true &&
+                     webPage.releases[0].publishedAt != nil &&
+                     webPage.releases[1].publishedAt == nil,
+                     "Rate-limited older pages must parse the public releases page without claiming exhaustion")
+        UpdateFixtureProtocol.webBodies[3] = Data("<html><body></body></html>".utf8)
+        let lastWebPage = try await UpdateCheck.releases(page: 3, current: "0.2.9", session: session)
+        precondition(lastWebPage.releases.isEmpty && !lastWebPage.hasMore)
+        UpdateFixtureProtocol.webStatus = 503
+        do {
+            _ = try await UpdateCheck.releases(page: 4, current: "0.2.9", session: session)
+            preconditionFailure("A failed web fallback must report an error")
+        } catch is PerchError {}
+        UpdateFixtureProtocol.status = 200
+        UpdateFixtureProtocol.remaining = nil
+        UpdateFixtureProtocol.webStatus = 200
+        UpdateFixtureProtocol.webBodies = [:]
+        UpdateFixtureProtocol.feedStatus = 200
+        UpdateFixtureProtocol.failure = nil
+
+        // Recent release history shares the update request, caches across launches and paginates on demand.
+        UpdateFixtureProtocol.failure = nil
+        UpdateFixtureProtocol.status = 200
+        UpdateFixtureProtocol.remaining = nil
+        UpdateFixtureProtocol.link = "<page=2>; rel=\"next\""
+        UpdateFixtureProtocol.body = releaseListData([
+            apiRelease("v0.2.10", notes: "<h2>0.2.10 更新</h2><ul><li>最新说明</li></ul>", published: "2026-12-23T10:00:00Z"),
+            apiRelease("v0.2.9", notes: "<p>Only English release notes</p>", published: "2026-12-20T10:00:00Z")
+        ])
+        UpdateFixtureProtocol.pageBodies[2] = releaseListData([
+            apiRelease("v0.2.8", notes: "", published: "2026-12-18T10:00:00Z"),
+            apiRelease("v0.2.9", notes: "duplicate", published: "2026-12-20T10:00:00Z")
+        ])
+        let historySuite = "dev.perch.update-history-tests.\(UUID().uuidString)"
+        let historyDefaults = UserDefaults(suiteName: historySuite)!
+        defer { historyDefaults.removePersistentDomain(forName: historySuite) }
+        let historyStore = Store(defaults: historyDefaults)
+        historyStore.updateDownloader = { _, _, _ in throw PerchError("下载更新失败：测试未配置") }
+        let beforeHistory = UpdateFixtureProtocol.requests
+        historyStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !historyStore.checkingUpdate }
+        precondition(UpdateFixtureProtocol.requests == beforeHistory + 1 &&
+                     historyStore.recentReleases.map(\.version) == ["0.2.10", "0.2.9"] &&
+                     historyStore.recentReleasesHasMore &&
+                     historyStore.availableUpdate?.version == "0.2.10" &&
+                     historyStore.recentReleases.first?.notesHTML?.contains("最新说明") == true)
+        try await AISelfCheck.wait { historyStore.updatePhase.errorMessage != nil }
+        let reloadedHistory = Store(defaults: historyDefaults)
+        precondition(reloadedHistory.recentReleases.map(\.version) == ["0.2.10", "0.2.9"] &&
+                     reloadedHistory.recentReleasesHasMore && reloadedHistory.availableUpdate == nil,
+                     "Cached release history must survive a relaunch without another request")
+        let beforeMore = UpdateFixtureProtocol.requests
+        historyStore.loadMoreReleases(current: "0.2.9", session: session)
+        try await AISelfCheck.wait { !historyStore.loadingMoreReleases }
+        precondition(UpdateFixtureProtocol.requests == beforeMore + 1 &&
+                     UpdateFixtureProtocol.urls.last == UpdateCheck.releasesURL(page: 2) &&
+                     historyStore.recentReleases.map(\.version) == ["0.2.10", "0.2.9", "0.2.8"] &&
+                     !historyStore.recentReleasesHasMore && historyStore.releaseHistoryError == nil,
+                     "Load more must append one page, deduplicate tags and update hasMore")
+        historyStore.loadMoreReleases(current: "0.2.9", session: session)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        precondition(UpdateFixtureProtocol.requests == beforeMore + 1, "An exhausted history must not request again")
+        let cachedMore = Store(defaults: historyDefaults)
+        precondition(cachedMore.recentReleases.map(\.version) == ["0.2.10", "0.2.9", "0.2.8"] &&
+                     !cachedMore.recentReleasesHasMore)
+        UpdateFixtureProtocol.link = nil
+        UpdateFixtureProtocol.pageBodies = [:]
+        print("PASS: release history shares the update request, caches across launches and paginates once per page")
+
         func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate {
             { _, release, target in
                 let staging = root.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
@@ -294,7 +487,7 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.status = 200
         UpdateFixtureProtocol.remaining = nil
         UpdateFixtureProtocol.responseURL = release("v0.2.10")
-        UpdateFixtureProtocol.body = releaseData("v0.2.9")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.9")
         let scheduleSuite = "dev.perch.update-schedule-tests.\(UUID().uuidString)"
         let scheduleDefaults = UserDefaults(suiteName: scheduleSuite)!
         defer { scheduleDefaults.removePersistentDomain(forName: scheduleSuite) }
@@ -400,7 +593,7 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.failure = nil
         UpdateFixtureProtocol.status = 200
         UpdateFixtureProtocol.remaining = nil
-        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.10")
         autoStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { autoStore.updatePhase == .downloading && autoStore.updateDownloadProgress == 0.35 }
         precondition(autoStore.updateDownloadProgress == 0.35,
@@ -425,7 +618,7 @@ enum UpdateSelfCheck {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir.appendingPathComponent("Perch.zip")
         }
-        UpdateFixtureProtocol.body = releaseData("v0.2.10")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.10")
         autoFailStore.checkForUpdates(manual: true, current: "0.2.9", session: session)
         try await AISelfCheck.wait { !autoFailStore.checkingUpdate }
         try await AISelfCheck.wait { autoFailStore.updatePhase.errorMessage != nil }
@@ -437,7 +630,7 @@ enum UpdateSelfCheck {
         try await Task.sleep(nanoseconds: 30_000_000)
         precondition(failedAttempts == ["v0.2.10"] && autoFailStore.updatePhase.errorMessage != nil,
                      "The same failed tag must not retry automatically")
-        UpdateFixtureProtocol.body = releaseData("v0.2.11")
+        UpdateFixtureProtocol.body = releaseListData("v0.2.11")
         UpdateSchedule.recordCheck(at: Date().addingTimeInterval(-UpdateSchedule.interval - 1), in: autoFailDefaults)
         autoFailStore.checkForUpdates(current: "0.2.9", session: session)
         try await AISelfCheck.wait { !autoFailStore.checkingUpdate }
@@ -929,11 +1122,24 @@ enum UpdateSelfCheck {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [UpdateFixtureProtocol.self]
         let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        defer {
+            session.invalidateAndCancel()
+            UpdateFixtureProtocol.link = nil
+            UpdateFixtureProtocol.pageBodies = [:]
+        }
+        store.updateSession = session
+        let installed = UpdateCheck.currentVersion
+        let newer = bumpVersion(installed, by: 1)
+        let newest = bumpVersion(installed, by: 2)
+        let older = bumpVersion(installed, by: -1)
         UpdateFixtureProtocol.status = 200
         UpdateFixtureProtocol.remaining = nil
         UpdateFixtureProtocol.failure = nil
-        UpdateFixtureProtocol.body = releaseData("v0.2.9")
+        UpdateFixtureProtocol.link = nil
+        UpdateFixtureProtocol.pageBodies = [:]
+        UpdateFixtureProtocol.webBodies = [:]
+        UpdateFixtureProtocol.webStatus = 200
+        UpdateFixtureProtocol.body = releaseListData("v\(installed)")
         let panel = Panel(contentRect: NSRect(x: 150, y: 150, width: 990, height: 650),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -947,7 +1153,14 @@ enum UpdateSelfCheck {
         do {
             try await AISelfCheck.wait { web.url == SettingsRoute.about.url && !web.isLoading }
             try await AIChatPageSelfCheck.waitFor(web, "document.body.innerText.includes('开源仓库')")
-            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                (() => {
+                    const section = [...document.querySelectorAll('main section')].find(node => node.querySelector('.release-list'));
+                    return section?.hidden === true && !document.querySelector('.release-item') &&
+                        !document.body.innerText.includes('近期更新');
+                })()
+                """)
+            store.checkForUpdates(manual: true, current: installed, session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
                 (() => {
                     const [version, status] = document.querySelectorAll('.about-value');
@@ -959,8 +1172,15 @@ enum UpdateSelfCheck {
                         Math.abs(v.right - b.right) <= 1 && s.right < b.left && s.top < b.bottom && s.bottom > b.top;
                 })()
                 """)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('.release-item[data-version="\(installed)"] .release-badge.current')?.textContent === '当前版本' &&
+                document.querySelector('.release-item.is-new') === null &&
+                document.querySelector('.release-notes-empty')?.textContent === '该版本未提供更新说明。' &&
+                document.querySelector('.release-foot-end')?.textContent === '没有更多' &&
+                document.querySelector('.release-foot')?.textContent.includes('已显示 1 个版本')
+                """)
             UpdateFixtureProtocol.status = 403
-            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
+            store.checkForUpdates(manual: true, current: installed, session: session)
             try await AIChatPageSelfCheck.waitFor(web, "document.body.innerText.includes('403')")
             UpdateFixtureProtocol.status = 200
             let fixture = HomePageFixture(store: store, panel: panel)
@@ -990,12 +1210,19 @@ enum UpdateSelfCheck {
             }
             store.updateLauncher = { _ in launched = true }
             store.quitForUpdate = { quit = true }
-            UpdateFixtureProtocol.body = releaseData("v0.2.10", notes: """
+            UpdateFixtureProtocol.link = "<page=2>; rel=\"next\""
+            UpdateFixtureProtocol.pageBodies[2] = releaseListData([
+                apiRelease("v\(older)", notes: "<p>Only English release notes</p>", published: "2026-12-18T10:00:00Z")
+            ])
+            UpdateFixtureProtocol.body = releaseListData([
+                apiRelease("v\(newer)", notes: """
                 <p class="remote">Fixture release notes</p><ul><li><strong>Native updates</strong></li></ul>
                 <img src="https://example.invalid/pixel" onerror="alert(1)">
                 <script>alert(1)</script><a href="https://example.invalid/">External link text</a>
-                """)
-            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
+                """, published: "2026-12-23T10:00:00Z"),
+                apiRelease("v\(installed)", notes: "<p>历史版本说明</p>", published: "2026-12-20T10:00:00Z")
+            ])
+            store.checkForUpdates(manual: true, current: installed, session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
                 (() => {
                     const pct = document.querySelector('.update-percent');
@@ -1009,27 +1236,54 @@ enum UpdateSelfCheck {
                         track?.getAttribute('aria-valuenow') === '42' &&
                         row?.classList.contains('is-downloading') && line && !line.hidden &&
                         release?.textContent === '下载中…' && release?.disabled &&
-                        status?.textContent === '正在下载 0.2.10…';
+                        status?.textContent === '正在下载 \(newer)…';
                 })()
                 """)
             aboutGate.open()
             try await AIChatPageSelfCheck.waitFor(web, """
                 document.querySelector('#check-update')?.hidden &&
                     document.querySelector('#view-release:not([hidden])')?.textContent==='立即更新并重启' &&
-                    document.body.innerText.includes('已下载 0.2.10') &&
+                    document.body.innerText.includes('已下载 \(newer)') &&
                     document.querySelector('.update-progress-line')?.hidden &&
                     !document.querySelector('.update-row')?.classList.contains('is-downloading') &&
                     document.querySelector('.release-notes li strong')?.textContent==='Native updates' &&
                     document.querySelector('.release-notes')?.textContent.includes('External link text') &&
                     !document.querySelector('.release-notes :is(a,img,script,[class])')
                 """)
-            UpdateFixtureProtocol.body = releaseData("v0.2.11")
-            store.checkForUpdates(manual: true, current: "0.2.9", session: session)
             try await AIChatPageSelfCheck.waitFor(web, """
-                !document.querySelector('.release-notes') &&
+                (() => {
+                    const filled = document.querySelector('.release-item.is-new[data-version="\(newer)"]');
+                    const currentItem = document.querySelector('.release-item[data-version="\(installed)"]');
+                    return filled?.classList.contains('open') &&
+                        filled.querySelector('.release-badge.new')?.textContent === '可更新' &&
+                        currentItem?.querySelector('.release-badge.current')?.textContent === '当前版本' &&
+                        document.querySelector('#load-more-releases')?.textContent === '加载更多' &&
+                        document.querySelector('.release-foot')?.textContent.includes('已显示 2 个版本');
+                })()
+                """)
+            try await fixture.click("#load-more-releases", web: web)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('.release-item[data-version="\(older)"]') &&
+                    document.querySelector('.release-foot-end')?.textContent === '没有更多' &&
+                    document.querySelector('.release-foot')?.textContent.includes('已显示 3 个版本') &&
+                    !document.querySelector('#load-more-releases')
+                """)
+            try await fixture.click(".release-item[data-version=\"\(older)\"] .release-head", web: web)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('.release-item[data-version="\(older)"]')?.classList.contains('open') &&
+                    document.querySelector('.release-item[data-version="\(older)"] .release-notes')?.textContent.includes('Only English release notes') &&
+                    !document.querySelector('.release-item[data-version="\(newer)"]')?.classList.contains('open')
+                """)
+            UpdateFixtureProtocol.link = nil
+            UpdateFixtureProtocol.pageBodies = [:]
+            UpdateFixtureProtocol.body = releaseListData("v\(newest)")
+            store.checkForUpdates(manual: true, current: installed, session: session)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                document.querySelector('.release-item[data-version="\(newest)"] .release-badge.new')?.textContent === '可更新' &&
+                    document.querySelector('.release-item[data-version="\(newest)"] .release-notes-empty')?.textContent === '该版本未提供更新说明。' &&
                     document.querySelector('#view-release:not([hidden])')?.textContent === '立即更新并重启' &&
-                    document.body.innerText.includes('0.2.11') &&
-                    document.body.innerText.includes('已下载 0.2.11')
+                    document.body.innerText.includes('\(newest)') &&
+                    document.body.innerText.includes('已下载 \(newest)')
                 """)
             try await fixture.click("#view-release", web: web)
             try await AISelfCheck.wait { launched && quit && store.updatePhase == .installing }

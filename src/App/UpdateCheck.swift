@@ -478,15 +478,34 @@ enum UpdateCheck {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
     }
     static let repositoryURL = URL(string: "https://github.com/ShawnKung/Perch")!
-    static let apiURL = URL(string: "https://api.github.com/repos/ShawnKung/Perch/releases/latest")!
+    static let apiBaseURL = URL(string: "https://api.github.com/repos/ShawnKung/Perch/releases")!
     static let releaseURL = URL(string: "https://github.com/ShawnKung/Perch/releases/latest")!
     static let feedURL = URL(string: "https://github.com/ShawnKung/Perch/releases.atom")!
     static let assetName = "Perch-macOS-arm64.zip"
+    static let pageSize = 10
+    static let historyCacheKey = "updateReleaseHistoryCache"
 
-    struct Release: Sendable, Equatable {
+    static func releasesURL(page: Int) -> URL {
+        var components = URLComponents(url: apiBaseURL, resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "per_page", value: "\(pageSize)"),
+            URLQueryItem(name: "page", value: "\(page)")
+        ]
+        return components.url!
+    }
+
+    static func releasesPageURL(page: Int) -> URL {
+        var components = URLComponents(url: repositoryURL.appendingPathComponent("releases"),
+                                       resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "page", value: "\(page)")]
+        return components.url!
+    }
+
+    struct Release: Sendable, Equatable, Codable {
         let tag: String
         let version: String
         var notesHTML: String? = nil
+        var publishedAt: Date? = nil
         var url: URL { UpdateCheck.repositoryURL.appendingPathComponent("releases/tag").appendingPathComponent(tag) }
         var downloadURL: URL {
             UpdateCheck.repositoryURL
@@ -496,11 +515,40 @@ enum UpdateCheck {
         }
     }
 
+    struct ReleasePage: Sendable, Equatable {
+        var releases: [Release]
+        var hasMore: Bool
+    }
+
+    struct CheckResult: Sendable, Equatable {
+        var page: ReleasePage
+        var latest: Release?
+    }
+
+    struct ReleaseHistory: Sendable, Equatable, Codable {
+        var releases: [Release]
+        var hasMore: Bool
+        var pages: Int
+        var fetchedAt: Date
+    }
+
     private struct APIRelease: Decodable {
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
         let body_html: String?
+        let published_at: String?
+    }
+
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static func parseDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return isoFormatter.date(from: value)
     }
 
     private static func version(_ text: String) -> [Int]? {
@@ -523,11 +571,35 @@ enum UpdateCheck {
         return String(tag.drop(while: { $0 == "v" }))
     }
 
+    private static func version(_ left: [Int], isNewerThan right: [Int]) -> Bool {
+        for index in 0..<3 {
+            if left[index] != right[index] { return left[index] > right[index] }
+        }
+        return false
+    }
+
+    private static func normalized(_ releases: [Release]) -> [Release] {
+        var seen = Set<String>()
+        let unique = releases.filter { seen.insert($0.tag).inserted }
+        return unique.sorted { left, right in
+            guard let lhs = version(left.tag), let rhs = version(right.tag) else { return left.tag > right.tag }
+            return version(lhs, isNewerThan: rhs)
+        }
+    }
+
+    private static func makeRelease(from api: APIRelease) -> Release? {
+        guard !api.draft, !api.prerelease, version(api.tag_name) != nil else { return nil }
+        return Release(tag: api.tag_name,
+                       version: String(api.tag_name.drop(while: { $0 == "v" })),
+                       notesHTML: api.body_html,
+                       publishedAt: parseDate(api.published_at))
+    }
+
     static func newerRelease(in data: Data, than current: String) throws -> Release? {
         let release = try JSONDecoder().decode(APIRelease.self, from: data)
-        guard !release.draft, !release.prerelease else { return nil }
-        guard let version = try newerVersion(release.tag_name, than: current) else { return nil }
-        return Release(tag: release.tag_name, version: version, notesHTML: release.body_html)
+        guard let release = makeRelease(from: release) else { return nil }
+        guard try newerVersion(release.tag, than: current) != nil else { return nil }
+        return release
     }
 
     static func newerRelease(at url: URL, than current: String) throws -> Release? {
@@ -543,20 +615,47 @@ enum UpdateCheck {
         return Release(tag: tag, version: version)
     }
 
-    static func latestRelease(current: String, session: URLSession = .shared) async throws -> Release? {
-        var request = URLRequest(url: apiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    private static func hasNextPage(_ link: String?) -> Bool {
+        guard let link else { return false }
+        return link.contains("rel=\"next\"")
+    }
+
+    static func releases(page: Int = 1, current: String = UpdateCheck.currentVersion,
+                         session: URLSession = .shared) async throws -> ReleasePage {
+        guard page >= 1 else { throw PerchError("更新页面未返回有效版本") }
+        var request = URLRequest(url: releasesURL(page: page), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github.html+json", forHTTPHeaderField: "Accept")
         request.setValue("Perch/\(current)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        // Only an exhausted API quota warrants falling back to the public release redirect.
+        // Exhausted unauthenticated quota: the public Atom feed carries both version links and notes in one request.
         if response.statusCode == 403, response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" {
-            guard var release = try await latestReleaseRedirect(current: current, session: session) else { return nil }
-            release.notesHTML = try? await releaseNotes(for: release, current: current, session: session)
-            return release
+            if page == 1 {
+                return try await rateLimitedPage(current: current, session: session)
+            }
+            if let page = try? await webReleasesPage(page: page, current: current, session: session) {
+                return page
+            }
+            throw PerchError("GitHub 暂时限制了更新记录请求，请稍后重试")
         }
         guard response.statusCode == 200 else { throw PerchError("检查更新失败（HTTP \(response.statusCode)）") }
-        return try newerRelease(in: data, than: current)
+        let items = try JSONDecoder().decode([APIRelease].self, from: data)
+        return ReleasePage(releases: normalized(items.compactMap(makeRelease(from:))),
+                           hasMore: hasNextPage(response.value(forHTTPHeaderField: "Link")))
+    }
+
+    static func checkForUpdate(current: String, session: URLSession = .shared) async throws -> CheckResult {
+        guard version(current) != nil else { throw PerchError("更新页面未返回有效版本") }
+        let page = try await releases(page: 1, current: current, session: session)
+        let latest: Release?
+        if let newest = page.releases.first, try newerVersion(newest.tag, than: current) != nil {
+            latest = newest
+        } else { latest = nil }
+        return CheckResult(page: page, latest: latest)
+    }
+
+    static func latestRelease(current: String, session: URLSession = .shared) async throws -> Release? {
+        try await checkForUpdate(current: current, session: session).latest
     }
 
     private static func latestReleaseRedirect(current: String, session: URLSession) async throws -> Release? {
@@ -571,46 +670,160 @@ enum UpdateCheck {
         return try newerRelease(at: url, than: current)
     }
 
-    private static func releaseNotes(for release: Release, current: String, session: URLSession) async throws -> String? {
+    private static func rateLimitedPage(current: String, session: URLSession) async throws -> ReleasePage {
+        if let page = try? await atomReleases(current: current, session: session) { return page }
+        if let release = try await latestReleaseRedirect(current: current, session: session) {
+            return ReleasePage(releases: [release], hasMore: false)
+        }
+        return ReleasePage(releases: [], hasMore: false)
+    }
+
+    private static func atomReleases(current: String, session: URLSession) async throws -> ReleasePage {
         var request = URLRequest(url: feedURL, timeoutInterval: 5)
         request.setValue("Perch/\(current)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200, response.url == feedURL else { return nil }
-        let feed = ReleaseFeed(releaseURL: release.url)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200, response.url == feedURL else {
+            throw URLError(.badServerResponse)
+        }
+        let feed = ReleaseFeed()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = feed
-        return parser.parse() ? feed.notes : nil
+        guard parser.parse() else { throw PerchError("更新页面未返回有效版本") }
+        let releases: [Release] = feed.entries.compactMap { entry in
+            guard let url = entry.url, url.scheme == "https", url.host == repositoryURL.host,
+                  url.pathComponents.dropLast().elementsEqual(repositoryURL.appendingPathComponent("releases/tag").pathComponents),
+                  let tag = url.pathComponents.last, version(tag) != nil,
+                  repositoryURL.appendingPathComponent("releases/tag").appendingPathComponent(tag) == url else { return nil }
+            return Release(tag: tag,
+                           version: String(tag.drop(while: { $0 == "v" })),
+                           notesHTML: entry.content,
+                           publishedAt: parseDate(entry.updated))
+        }
+        guard !releases.isEmpty else { throw PerchError("更新页面未返回有效版本") }
+        // The public Atom feed is capped at one page; a full page means older releases are not shown yet.
+        return ReleasePage(releases: normalized(releases), hasMore: feed.entries.count >= pageSize)
+    }
+
+    private static func webReleasesPage(page: Int, current: String,
+                                        session: URLSession) async throws -> ReleasePage {
+        var request = URLRequest(url: releasesPageURL(page: page), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 15)
+        request.setValue("text/html", forHTTPHeaderField: "Accept")
+        request.setValue("Perch/\(current)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else {
+            throw PerchError("GitHub 暂时限制了更新记录请求，请稍后重试")
+        }
+        return parseWebReleases(html, page: page)
+    }
+
+    private static func parseWebReleases(_ html: String, page: Int) -> ReleasePage {
+        let ns = html as NSString
+        let range = NSRange(html.startIndex..., in: html)
+        let sectionPattern = "<section[^>]*\\bid=\"release-[^\"]*\"[^>]*>([\\s\\S]*?)</section>"
+        let matches = (try? NSRegularExpression(pattern: sectionPattern))?
+            .matches(in: html, range: range) ?? []
+        let releases = matches.compactMap { match in
+            parseWebRelease(ns.substring(with: match.range(at: 1)))
+        }
+        let nextPattern = "href=\"" + NSRegularExpression.escapedPattern(for: repositoryURL.path)
+            + "/releases\\?page=\(page + 1)(?:&(?:amp;)?[^\"]*)?\""
+        let hasMore = (try? NSRegularExpression(pattern: nextPattern))
+            .map { $0.firstMatch(in: html, range: range) != nil } ?? false
+        return ReleasePage(releases: normalized(releases), hasMore: hasMore)
+    }
+
+    private static func parseWebRelease(_ html: String) -> Release? {
+        let ns = html as NSString
+        let range = NSRange(html.startIndex..., in: html)
+        let tagPattern = "href=\"" + NSRegularExpression.escapedPattern(for: repositoryURL.path)
+            + "/releases/tag/([^\"]+)\""
+        guard let tagMatch = (try? NSRegularExpression(pattern: tagPattern))?.firstMatch(in: html, range: range) else {
+            return nil
+        }
+        let tag = ns.substring(with: tagMatch.range(at: 1))
+        guard version(tag) != nil else { return nil }
+        var publishedAt: Date?
+        if let dateMatch = (try? NSRegularExpression(pattern: "datetime=\"([^\"]+)\""))?.firstMatch(in: html, range: range) {
+            publishedAt = parseDate(ns.substring(with: dateMatch.range(at: 1)))
+        }
+        return Release(tag: tag,
+                       version: String(tag.drop(while: { $0 == "v" })),
+                       notesHTML: bodyContent(in: html),
+                       publishedAt: publishedAt)
+    }
+
+    private static func bodyContent(in html: String) -> String? {
+        guard let marker = html.range(of: "data-test-selector=\"body-content\""),
+              let open = html[..<marker.lowerBound].range(of: "<div", options: .backwards),
+              let openEnd = html[open.lowerBound...].range(of: ">") else { return nil }
+        var depth = 1
+        var index = openEnd.upperBound
+        while index < html.endIndex, let next = html[index...].range(of: "<") {
+            guard let close = html[next.lowerBound...].range(of: ">") else { return nil }
+            let tag = html[next.lowerBound...close.upperBound].lowercased()
+            let name = tag.dropFirst().prefix(while: { $0.isLetter || $0 == "/" })
+            if name == "div" {
+                if !tag.hasSuffix("/>") { depth += 1 }
+            } else if name == "/div" {
+                depth -= 1
+                if depth == 0 { return String(html[openEnd.upperBound..<next.lowerBound]) }
+            }
+            index = close.upperBound
+        }
+        return nil
+    }
+
+    private struct AtomEntry {
+        var url: URL?
+        var content: String?
+        var updated: String?
     }
 
     private final class ReleaseFeed: NSObject, XMLParserDelegate {
-        let releaseURL: URL
-        var notes: String?
+        var entries: [AtomEntry] = []
+        private var current: AtomEntry?
         private var path: [String] = []
-        private var matches = false
-        private var content: String?
-
-        init(releaseURL: URL) { self.releaseURL = releaseURL }
+        private var buffer: String?
 
         func parser(_ parser: XMLParser, didStartElement element: String, namespaceURI: String?,
                     qualifiedName: String?, attributes: [String: String]) {
             path.append(element)
             switch path {
-            case ["feed", "entry"]: matches = false; content = nil
+            case ["feed", "entry"]:
+                current = AtomEntry()
+                buffer = nil
             case ["feed", "entry", "link"]:
-                if attributes["rel"] == "alternate", attributes["href"] == releaseURL.absoluteString { matches = true }
-            case ["feed", "entry", "content"] where attributes["type"] == "html": content = ""
+                if attributes["rel"] == "alternate", let href = attributes["href"], let url = URL(string: href) {
+                    current?.url = url
+                }
+            case ["feed", "entry", "content"] where attributes["type"] == "html":
+                buffer = ""
+            case ["feed", "entry", "updated"], ["feed", "entry", "published"]:
+                if current?.updated == nil { buffer = "" }
             default: break
             }
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            if path == ["feed", "entry", "content"] { content?.append(string) }
+            if buffer != nil { buffer?.append(string) }
         }
 
         func parser(_ parser: XMLParser, didEndElement element: String, namespaceURI: String?, qualifiedName: String?) {
-            if path == ["feed", "entry"], matches, notes == nil { notes = content }
-            path.removeLast()
+            if path == ["feed", "entry", "content"] {
+                current?.content = buffer
+                buffer = nil
+            } else if path == ["feed", "entry", "updated"] || path == ["feed", "entry", "published"] {
+                if let value = buffer, !value.isEmpty, current?.updated == nil { current?.updated = value }
+                buffer = nil
+            } else if path == ["feed", "entry"] {
+                if let current { entries.append(current) }
+                current = nil
+                buffer = nil
+            }
+            if !path.isEmpty { path.removeLast() }
         }
     }
 }
