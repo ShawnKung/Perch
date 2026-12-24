@@ -644,8 +644,9 @@ final class AIController: ObservableObject {
         let draft = AIChatDraft(text: drafts[previous] ?? "", files: draftFiles[previous] ?? [],
             references: draftReferences[previous] ?? [], closedReferences: draftClosedReferences[previous] ?? [],
             quote: draftQuotes[previous])
-        let hasDraft = !draft.text.isEmpty || !draft.files.isEmpty || !draft.references.isEmpty ||
-            !draft.closedReferences.isEmpty || draft.quote != nil
+        let hasDraft = sessions[previous]?.isArchived != true && (
+            !draft.text.isEmpty || !draft.files.isEmpty || !draft.references.isEmpty ||
+            !draft.closedReferences.isEmpty || draft.quote != nil)
         func hasInput(_ owner: UUID) -> Bool {
             drafts[owner]?.isEmpty == false || draftFiles[owner]?.isEmpty == false ||
                 draftReferences[owner]?.isEmpty == false || draftClosedReferences[owner]?.isEmpty == false || draftQuotes[owner] != nil

@@ -1459,6 +1459,11 @@ final class Store: ObservableObject {
         ai.draftQuotes[chatOwner] = quote
         ai.composerFocusRequests[chatOwner] = UUID()
     }
+    func archiveChatConversations(_ ids: Set<UUID>) {
+        let archivesCurrent = ai.sessions[chatOwner].map { ids.contains($0.id) && $0.isArchived != true } ?? false
+        ai.archiveConversations(ids)
+        if archivesCurrent { newChat() }
+    }
     func newChat(group: AIHistoryGroup? = nil) {
         let previous = chatOwner
         let context = isChatPage || browser == nil ? AIController.homeID : selected ?? AIController.homeID

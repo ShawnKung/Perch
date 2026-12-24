@@ -781,7 +781,7 @@ extension AISelfCheck {
 
     static func historyDisclosureUI() async throws {
         let checks: [@MainActor () async throws -> Void] = [
-            historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
+            archiveCurrentHistorySelection, historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
             historySectionDragUI, historyFloatingHeadersUI, historyDirectoryPaginationUI
         ]
         var failures: [String] = []
@@ -793,6 +793,35 @@ extension AISelfCheck {
             }
         }
         if !failures.isEmpty { throw PerchError(failures.joined(separator: "; ")) }
+    }
+
+    @MainActor
+    private static func archiveCurrentHistorySelection() async throws {
+        let suite = "dev.perch.archive-selection.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults), ai = store.ai
+        let active = AIController.homeID
+        ai.seedPreview(answer: "归档测试")
+        guard let first = ai.sessions[active], let secondID = ai.forkConversation(first.id) else {
+            throw PerchError("无法建立归档测试夹具")
+        }
+        ai.drafts[active] = "归档前的草稿"
+        store.openChat(owner: active)
+
+        store.archiveChatConversations([secondID])
+        guard store.isChatPage, store.chatOwner == active,
+              ai.archivedConversations.contains(where: { $0.id == secondID }) else {
+            throw PerchError("归档其他会话不应切换当前会话")
+        }
+        store.archiveChatConversations([first.id])
+        let fresh = store.chatOwner
+        guard store.isChatPage, fresh != active, ai.sessions[fresh]?.messages.isEmpty == true,
+              ai.drafts[fresh]?.isEmpty != false, ai.drafts[active] == "归档前的草稿",
+              ai.archivedConversations.contains(where: { $0.id == first.id }) else {
+            throw PerchError("归档当前会话应打开新会话，并保留归档会话和原草稿")
+        }
+        print("PASS: archiving the current chat opens a new composer without moving its draft")
     }
 
     static func historyCoreDisclosureUI() async throws {

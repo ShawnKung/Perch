@@ -551,7 +551,7 @@ struct AIChatSidebar: View {
         let visible = showArchived == archived
         return AIHistoryList(conversations: records, active: ai.sessions[tab]?.id,
                           open: { store.openChat(conversation: $0) },
-                          delete: { if archived { ai.deleteConversations($0) } else { ai.archiveConversations($0) } },
+                          delete: { if archived { ai.deleteConversations($0) } else { store.archiveChatConversations($0) } },
                           fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id) } },
                           archived: archived, restore: { ai.restoreConversations($0) },
                           newChat: newChat,
