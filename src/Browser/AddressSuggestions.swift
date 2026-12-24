@@ -115,6 +115,7 @@ struct AddressTextField: NSViewRepresentable {
     var visible = true
     var ownerTab: UUID?
     var focusRequest: UUID?
+    var selectRequest: UUID?
     var canFocus: (UUID) -> Bool = { _ in true }
     var focusedRequest: () -> Void = {}
     let changed: () -> Void
@@ -124,6 +125,7 @@ struct AddressTextField: NSViewRepresentable {
         var ownerTab: UUID?
         var attached: (() -> Void)?
         var selectsAddressOnClick = false
+        var savedSelection: NSRange?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
             selectsAddressOnClick || super.acceptsFirstMouse(for: event)
         }
@@ -133,6 +135,23 @@ struct AddressTextField: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let panel = self.window as? Panel else { return }
                 panel.restoreCurrentTabFocus()
+            }
+        }
+        func clearStoredSelectionStyling(_ editor: NSTextView) {
+            guard let storage = editor.textStorage, storage.length > 0 else { return }
+            storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
+        }
+        /// 聚焦时优先复用上次的非空选区，否则全选。
+        func applyPreferredSelection() {
+            guard let editor = currentEditor() as? NSTextView else { return }
+            let length = (editor.string as NSString).length
+            if let saved = savedSelection, saved.length > 0, saved.location >= 0,
+               saved.location + saved.length <= length {
+                editor.setSelectedRange(saved)
+            } else {
+                let all = NSRange(location: 0, length: length)
+                editor.setSelectedRange(all)
+                savedSelection = all
             }
         }
     }
@@ -160,6 +179,9 @@ struct AddressTextField: NSViewRepresentable {
                 guard let field, !field.isHidden else { return }
                 field.window?.makeFirstResponder(field)
                 field.selectText(nil)
+                if let editor = field.currentEditor() as? NSTextView {
+                    field.savedSelection = NSRange(location: 0, length: (editor.string as NSString).length)
+                }
             }
         }
         return field
@@ -173,12 +195,27 @@ struct AddressTextField: NSViewRepresentable {
         context.coordinator.requestFocus(field)
         // State redraws must not replace the input method's uncommitted text.
         guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-        if field.stringValue != text { field.stringValue = text }
+        if field.stringValue != text {
+            field.stringValue = text
+            if field.currentEditor() == nil { (field as? Field)?.savedSelection = nil }
+        }
+        if let request = selectRequest, context.coordinator.lastSelectRequest != request,
+           field.currentEditor() != nil {
+            context.coordinator.lastSelectRequest = request
+            field.selectText(nil)
+            if let editor = field.currentEditor() as? NSTextView {
+                (field as? Field)?.savedSelection = NSRange(location: 0, length: (editor.string as NSString).length)
+            }
+        }
+        context.coordinator.syncDisplay(field)
         (field.window as? Panel)?.restorePendingSelection(for: field)
     }
     class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: AddressTextField
         var observer: NSObjectProtocol?
+        var selectionObserver: NSObjectProtocol?
+        var lastSelectRequest: UUID?
+        var lastDisplay: (text: String, selection: NSRange?)?
         init(_ parent: AddressTextField) { self.parent = parent }
         func requestFocus(_ field: NSTextField) {
             guard let request = parent.focusRequest else { return }
@@ -186,13 +223,73 @@ struct AddressTextField: NSViewRepresentable {
                 guard let self, let field, !field.isHidden, self.parent.focusRequest == request,
                       self.parent.canFocus(request), let window = field.window,
                       window.makeFirstResponder(field) else { return }
-                field.selectText(nil)
+                if let address = field as? Field {
+                    address.applyPreferredSelection()
+                } else {
+                    field.selectText(nil)
+                }
                 self.parent.focusedRequest()
             }
         }
-        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
-        func controlTextDidBeginEditing(_ notification: Notification) { parent.focused = true }
-        func controlTextDidEndEditing(_ notification: Notification) { parent.focused = false }
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+        }
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            parent.focused = true
+            guard let field = notification.object as? Field,
+                  let editor = field.currentEditor() as? NSTextView else { return }
+            field.clearStoredSelectionStyling(editor)
+            if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+            selectionObserver = NotificationCenter.default.addObserver(
+                forName: NSTextView.didChangeSelectionNotification, object: editor, queue: .main
+            ) { [weak field] _ in
+                guard let field, let editor = field.currentEditor() as? NSTextView,
+                      !editor.hasMarkedText() else { return }
+                field.savedSelection = editor.selectedRange()
+            }
+            field.applyPreferredSelection()
+        }
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.focused = false
+            if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+            selectionObserver = nil
+            if let field = notification.object as? Field {
+                if let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+                    field.savedSelection = editor.selectedRange()
+                }
+                syncDisplay(field, force: true)
+            }
+        }
+        /// 失焦时用浅灰背景保留上次选区；编辑中由系统 field editor 绘制选区。
+        func syncDisplay(_ field: NSTextField, force: Bool = false) {
+            guard let field = field as? Field, field.currentEditor() == nil else { return }
+            let text = field.stringValue
+            var selection: NSRange?
+            if let saved = field.savedSelection, saved.length > 0 {
+                let ns = text as NSString
+                let start = max(0, min(saved.location, ns.length))
+                let length = max(0, min(saved.length, ns.length - start))
+                if length > 0 { selection = NSRange(location: start, length: length) }
+            }
+            if !force, let last = lastDisplay, last.text == text, last.selection == selection { return }
+            lastDisplay = (text, selection)
+            guard !text.isEmpty else {
+                field.stringValue = ""
+                return
+            }
+            let style = PerchTheme.shared.selection
+            let attr = NSMutableAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: style.ink
+            ])
+            if let selection {
+                attr.addAttribute(.backgroundColor,
+                                  value: style.paper.blended(withFraction: 0.24, of: style.accent) ?? style.accent,
+                                  range: selection)
+            }
+            field.attributedStringValue = attr
+        }
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
             guard (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
@@ -235,9 +332,11 @@ struct AddressEntry: View {
     private let ownerTab: UUID?
     private let focusRequest: UUID?
     private let suggestionRevision: Int
+    private let onFocusChange: (Bool) -> Void
     @State private var text = ""
     @State private var focused = false
     @State private var editing = false
+    @State private var selectionRequest: UUID?
     @State private var selected = -1
     @State private var hovered = -1
     @State private var items: [AddressSuggestion] = []
@@ -252,13 +351,14 @@ struct AddressEntry: View {
         let active: Bool
     }
     init(store: Store, currentAddress: String = "", focusShortcut: Bool = true, homeTab: UUID? = nil,
-         ownerTab: UUID? = nil, visible: Bool = true) {
+         ownerTab: UUID? = nil, visible: Bool = true, onFocusChange: @escaping (Bool) -> Void = { _ in }) {
         self.store = store; self.currentAddress = currentAddress
         self.focusShortcut = focusShortcut; self.homeTab = homeTab
         self.visible = visible
         self.ownerTab = ownerTab ?? homeTab ?? store.selected
         focusRequest = visible && focusShortcut && self.ownerTab == store.selected ? store.pendingAddressFocus : nil
         suggestionRevision = store.suggestionRevision
+        self.onFocusChange = onFocusChange
     }
     private var request: Request { Request(text: text, revision: suggestionRevision, active: focused && editing) }
     private var showsSuggestions: Bool { focused && editing && !items.isEmpty }
@@ -288,6 +388,7 @@ struct AddressEntry: View {
                          visible: visible,
                          ownerTab: ownerTab,
                          focusRequest: focusRequest,
+                         selectRequest: selectionRequest,
                          canFocus: { id in store.pendingAddressFocus == id && store.selected == id && !store.isChatPage },
                          focusedRequest: { store.pendingAddressFocus = nil },
                          changed: {
@@ -295,7 +396,7 @@ struct AddressEntry: View {
                              editing = true; selected = -1; hovered = -1
                              if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items = [] }
                          }, command: handle)
-            .frame(height: 22).padding(.horizontal, 8).padding(.vertical, 2)
+            .frame(height: 22).padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 2)
             .overlay(alignment: .topLeading) {
                 if showsSuggestions {
                     suggestionPanel
@@ -306,8 +407,16 @@ struct AddressEntry: View {
             .animation(reduceMotion ? nil : showsSuggestions ? .easeOut(duration: 0.16) : .easeIn(duration: 0.14),
                        value: showsSuggestions)
             .onAppear { text = homeTab.flatMap { store.homeAddressDrafts[$0]?[focusShortcut] } ?? currentAddress }
-            .onChange(of: currentAddress) { value in if !focused { text = value } }
-            .onChange(of: focused) { value in if !value { dismissSuggestions() } }
+            .onChange(of: currentAddress) { value in
+                // 已提交的地址与未输入草稿时，页面最终地址始终回显（与浏览器一致）。
+                guard !focused || !editing else { return }
+                text = value
+                editing = false; selected = -1; hovered = -1
+            }
+            .onChange(of: focused) { value in
+                onFocusChange(value)
+                if !value { dismissSuggestions() }
+            }
             .task(id: request) {
                 let pending = request
                 selected = -1; hovered = -1
@@ -545,7 +654,17 @@ struct AddressEntry: View {
             guard !items.isEmpty else { return false }; selected = min(selected + 1, items.count - 1); return true
         case "moveUp:":
             guard !items.isEmpty else { return false }; selected = max(selected - 1, -1); return true
-        case "cancelOperation:": dismissSuggestions(); return true
+        case "cancelOperation:":
+            if showsSuggestions {
+                dismissSuggestions()
+            } else if text == currentAddress, !editing {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            } else {
+                text = currentAddress
+                editing = false; selected = -1; hovered = -1; items = []
+                selectionRequest = UUID()
+            }
+            return true
         case "insertNewline:":
             navigate(items.indices.contains(selected) ? items[selected].address : text); return true
         default: return false

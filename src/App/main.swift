@@ -2710,10 +2710,12 @@ final class WebPageContainer: NSView {
 
 struct BrowserAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
     let fit: WindowToolbarFit
+    @State private var addressFocused = false
 
     private func closeBookmarkEditor() {
         if store.bookmarkEditRequest?.ownerID == tabID { store.bookmarkEditRequest = nil }
@@ -2736,7 +2738,8 @@ struct BrowserAddressBar: View {
                     }
                 }
                 HStack(spacing: 0) {
-                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address)
+                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address,
+                                 onFocusChange: { addressFocused = $0 })
                         .resetToolbarHintOnHover()
                     if fit.address { ZoomAddressButton(zoom: store.pageZoom, key: store.zoomKey(for: tabID)) }
                     if fit.password {
@@ -2754,7 +2757,12 @@ struct BrowserAddressBar: View {
                         .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
                         .padding(.trailing, 3)
                     }
-                }.background(Style.hover, in: Capsule())
+                }.background(addressFocused ? Style.paper : Style.hover, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Style.accent.opacity(0.35), lineWidth: 1)
+                            .opacity(addressFocused ? 1 : 0).allowsHitTesting(false)
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: addressFocused)
                     .overlay(alignment: .bottomLeading) {
                         if browser.loading {
                             let progress = min(max(browser.progress.isFinite ? browser.progress : 0, 0), 1)
@@ -2774,23 +2782,28 @@ struct BrowserAddressBar: View {
 
 struct HomeAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
-    private let entry: AddressEntry
-    private let visible: Bool
-    private let zoom: PageZoom
-    private let zoomKey: String
-    init(store: Store, tabID: UUID, address: String = "", visible: Bool) {
-        self.visible = visible
-        zoom = store.pageZoom
-        zoomKey = PageZoom.key(for: address) ?? PageZoom.home
-        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID,
-                             visible: visible)
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let store: Store
+    let tabID: UUID
+    var address = ""
+    let visible: Bool
+    @State private var addressFocused = false
     var body: some View {
+        let homeTab: UUID? = address.isEmpty ? tabID : nil
+        let zoom = store.pageZoom
+        let zoomKey = PageZoom.key(for: address) ?? PageZoom.home
         HStack(spacing: 0) {
-            entry.id(entry.homeTab).resetToolbarHintOnHover()
+            AddressEntry(store: store, currentAddress: address, homeTab: homeTab, ownerTab: tabID,
+                         visible: visible, onFocusChange: { addressFocused = $0 })
+                .id(homeTab).resetToolbarHintOnHover()
             if visible { ZoomAddressButton(zoom: zoom, key: zoomKey) }
         }
-            .background(Style.hover, in: Capsule())
+            .background(addressFocused ? Style.paper : Style.hover, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Style.accent.opacity(0.35), lineWidth: 1)
+                    .opacity(addressFocused ? 1 : 0).allowsHitTesting(false)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: addressFocused)
             .toolbarAddressVisibility(visible)
     }
 }
@@ -3398,8 +3411,8 @@ final class Panel: NSPanel {
                 // Handle the first click before it starts tracking a caret position.
                 cancelPendingFieldSelection()
                 field.selectText(nil)
-                if let editor = field.currentEditor() as? NSTextView {
-                    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+                if field.currentEditor() is NSTextView {
+                    field.applyPreferredSelection()
                     consumedAddressClick = true
                     return
                 }
