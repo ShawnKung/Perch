@@ -140,7 +140,8 @@ Makefile        常用开发命令
 | --- | --- |
 | `make build` | 构建当前机器架构的 `build/Perch.app` |
 | `make test` | 编译、签名校验与隔离数据自检 |
-| `make check` | 完整回归 |
+| `make check` | 发布回归：数据、升级、WebKit、AI 和 ACP 协议 |
+| `make check-desktop` | 桌面交互回归，需要已解锁的 macOS 桌面 |
 | `make test-ai` | AI 合成接口、页面提取与流式聊天回归 |
 | `make test-web` | WebKit 合成页面、标签与滚动回归 |
 | `make test-ui` | 原生 UI 回归 |

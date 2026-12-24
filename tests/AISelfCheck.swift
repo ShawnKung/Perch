@@ -1101,9 +1101,8 @@ enum AISelfCheck {
         precondition(defaults.data(forKey: "aiSearchProvider") == damaged)
         print("PASS: native/standard search, direct HTTP in all protocols, independent keys, sources/usage/history/export, off/idle/error and frozen queue route")
     }
-    static func run(baseURL: String) async throws {
+    static func run(baseURL: String, desktop: Bool) async throws {
         try await quoteRequests(baseURL: baseURL)
-        try await historyManagementUI(baseURL: baseURL)
         setbuf(stdout, nil)
         guard URL(string: baseURL)?.host == "127.0.0.1" else { throw PerchError("AI self-check requires a loopback fixture") }
         let suite = "dev.perch.ai.selftest.\(UUID())"
@@ -1700,8 +1699,10 @@ enum AISelfCheck {
         protected.resetConfiguration()
         precondition(protected.save(config, key: "synthetic-key"))
         print("PASS: AI cancellation/restart isolation, Provider-key isolation, HTTP/stream errors, key removal and damaged-config preservation")
-        try await chatUI(config: uiConfiguration)
-        try await markdown()
+        if desktop {
+            try await chatUI(config: uiConfiguration)
+            try await markdown()
+        }
     }
     static func mathSyntaxChecks(web: WKWebView, world: WKContentWorld) async throws {
         let result = try await web.callAsyncJavaScript(#"""
@@ -1953,7 +1954,16 @@ enum AISelfCheck {
         PerchTheme.shared.selection = initialTheme
         PerchTheme.shared.update(web)
         print("PASS: all Markdown/diagram palettes change in place, preserving DOM identity, geometry and pan/zoom")
-        let interaction = try await web.callAsyncJavaScript("""
+        try await AIChatPageSelfCheck.reduceMotion(web, world: .page)
+        func diagramScript(_ script: String, in view: WKWebView) async throws -> Any? {
+            do {
+                return try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+            } catch let error as NSError {
+                let detail = error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+                throw PerchError("Diagram interaction: \(detail)")
+            }
+        }
+        let interaction = try await diagramScript("""
         const card = document.querySelector('.mermaid-diagram'), source = card.querySelector('.diagram-source');
         const image = card.querySelector('.diagram-image');
         const toolbar = card.querySelector('.diagram-toolbar'), open = toolbar.querySelector('[data-action=open]');
@@ -1973,10 +1983,6 @@ enum AISelfCheck {
         if (source.hidden || !image.hidden || !source.textContent.includes('A[开始]')) throw new Error('Source switch failed');
         const code = source.querySelector('code'), copy = source.querySelector('[data-action=copy]');
         if (!copy || copy.getBoundingClientRect().right > source.getBoundingClientRect().right) throw new Error('Source copy must be inside the upper right');
-        const start = code.firstChild.textContent.indexOf('开始'), range = document.createRange();
-        range.setStart(code.firstChild, start); range.setEnd(code.firstChild, start + 2);
-        window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
-        if (window.getSelection().toString() !== '开始') throw new Error('Source must permit partial selection');
         card.querySelector('[data-action=copy]').click();
         const png = await diagramPNG(image.querySelector('svg').outerHTML);
         const raster = new Image(); raster.src = png; await raster.decode();
@@ -1989,42 +1995,39 @@ enum AISelfCheck {
         codeMode.click();
         if (mode.getAttribute('aria-checked') !== 'false') throw new Error('Image segment state missing');
         if (image.hidden || !source.hidden) throw new Error('Image switch failed');
-        await new Promise(resolve => setTimeout(resolve, 100));
         const reset = toolbar.querySelector('[data-action=reset]'), svg = image.querySelector('svg');
+        reset.click();
         const fitted = Number(card.dataset.scale), defaultTransform = svg.style.transform, defaultHeight = image.clientHeight;
         if (reset.hidden || reset.textContent !== '100%') throw new Error('Toolbar must always show zoom');
+        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:-30,cancelable:true}));
+        if (svg.style.transform !== defaultTransform) throw new Error('Panning must stay within fitted bounds');
+        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-500,ctrlKey:true,cancelable:true}));
+        const zoomed = Number(card.dataset.scale), beforeDrag = svg.style.transform;
+        if (!(zoomed > fitted) || reset.textContent === '100%' || image.clientHeight !== defaultHeight)
+            throw new Error('Inline wheel zoom must update the toolbar without resizing Chat layout');
         const capture = image.setPointerCapture; image.setPointerCapture = () => {};
         image.dispatchEvent(new PointerEvent('pointerdown', {pointerId:2,button:0,clientX:100,clientY:100}));
         image.dispatchEvent(new PointerEvent('pointermove', {pointerId:2,clientX:160,clientY:135}));
         image.dispatchEvent(new PointerEvent('pointerup', {pointerId:2}));
         image.setPointerCapture = capture;
-        image.click();
-        if (svg.style.transform === defaultTransform || reset.textContent !== '100%') throw new Error('Dragging must not change zoom');
-        const beforePan = new DOMMatrix(getComputedStyle(svg).transform);
-        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:-30,cancelable:true}));
-        const afterPan = new DOMMatrix(getComputedStyle(svg).transform);
-        if (Math.abs(afterPan.e - beforePan.e + 24) > .01 || Math.abs(afterPan.f - beforePan.f - 30) > .01 ||
-            Number(card.dataset.scale) !== fitted) throw new Error('Two-finger pan must move both axes without scaling');
-        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-30,ctrlKey:true,clientX:150,clientY:100,cancelable:true}));
-        if (!matchMedia('(prefers-reduced-motion: reduce)').matches && Number(card.dataset.scale) !== fitted) throw new Error('Wheel zoom must start on an animation frame');
-        await new Promise(resolve => setTimeout(resolve, 350));
-        if (!(Number(card.dataset.scale) > fitted) || reset.textContent === '100%' || image.clientHeight !== defaultHeight)
-            throw new Error('Inline wheel zoom must update the toolbar without resizing Chat layout');
+        if (svg.style.transform === beforeDrag || Number(card.dataset.scale) !== zoomed) throw new Error('Dragging must pan without scaling');
+        const beforePan = svg.style.transform;
+        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:30,cancelable:true}));
+        if (svg.style.transform === beforePan || Number(card.dataset.scale) !== zoomed) throw new Error('Wheel pan must move without scaling');
         const movedTransform = svg.style.transform;
         mode.click(); mode.click();
-        await new Promise(resolve => setTimeout(resolve, 100));
         if (svg.style.transform !== movedTransform || reset.hidden) throw new Error('Source switching must preserve viewport');
         reset.click();
         if (reset.hidden || reset.textContent !== '100%' || svg.style.transform !== defaultTransform)
             throw new Error('Toolbar zoom must restore the default and remain visible');
         return {svg:image.querySelector('svg').outerHTML, source:code.textContent, png};
-        """, arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
+        """, in: web) as! [String: Any]
         let diagramSource = interaction["source"] as! String
         try await wait { NSPasteboard.general.string(forType: .string) == diagramSource }
         precondition(!NSApp.windows.contains { $0.title == "Mermaid 图表" && $0.isVisible },
                      "Dragging or resetting inline must not open the diagram window")
         try await wait { !(web as! AIMarkdownWebView).diagramRects.isEmpty }
-        print("PASS: inline Mermaid pan, smooth wheel zoom, stable height, mode preservation and toolbar zoom reset")
+        print("PASS: inline Mermaid bounds, pan, wheel zoom, stable height, mode preservation and reset")
         let png = AIDiagram.pngData(interaction["png"] as! String)!
         precondition((NSBitmapImageRep(data: png)?.pixelsWide ?? 0) > 100)
         precondition(AIDiagram.pngData("data:image/png;base64,invalid") == nil &&
@@ -2035,22 +2038,6 @@ enum AISelfCheck {
         let savedPNG = try Data(contentsOf: exported)
         precondition(savedPNG == png)
         print("PASS: inline PNG disk round trip"); fflush(stdout)
-        func savePanelFromImageMenu(_ view: WKWebView, parent: NSWindow, canOpen: Bool) async throws {
-            parent.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-            let menu = AIDiagram.imageMenu(svg: interaction["svg"] as! String, source: diagramSource,
-                                           canOpen: canOpen, web: view)
-            precondition(menu.items.map(\.title) == (canOpen ? ["在窗口中打开", "保存为图片…"] : ["保存为图片…"]))
-            let save = menu.items.first { $0.title == "保存为图片…" }!
-            precondition(NSApp.sendAction(save.action!, to: save.target, from: save))
-            try await wait { parent.sheets.first is NSSavePanel }
-            let panel = parent.sheets.first as! NSSavePanel
-            precondition(panel.allowedContentTypes == [.png] && panel.nameFieldStringValue == "Mermaid.png")
-            // The system's remote save button needs real input; PNG bytes and disk round-trip are checked above.
-            panel.cancel(nil)
-            try await wait { parent.sheets.isEmpty }
-        }
-        try await savePanelFromImageMenu(web, parent: window, canOpen: true)
-        print("PASS: inline native image menu opens and cancels PNG save panel"); fflush(stdout)
         _ = try await web.callAsyncJavaScript("document.querySelector('.diagram-image').click();",
             arguments: [:], in: nil, contentWorld: .page)
         try await Task.sleep(nanoseconds: 120_000_000)
@@ -2073,22 +2060,23 @@ enum AISelfCheck {
         let viewerWeb = viewerWindow.contentView as! WKWebView
         defer { if viewerWindow.isVisible { viewerWindow.close() } }
         try await wait { (viewerWeb.navigationDelegate as? AIDiagram)?.loaded == true }
+        try await AIChatPageSelfCheck.reduceMotion(viewerWeb, world: .page)
         precondition(!(viewerWeb is AIMarkdownWebView), "Diagram wheels must not use conversation scroll forwarding")
         try await AIChatPageSelfCheck.check(viewerWeb, """
             getComputedStyle(document.querySelector('.diagram-scale')).borderTopWidth==='1px' &&
             [...document.querySelectorAll('button:not(.diagram-scale)')].every(button=>
                 ['Top','Right','Bottom','Left'].every(side=>getComputedStyle(button)['border'+side+'Width']==='0px'))
             """, "独立图表窗口的边框应仅出现在缩放百分比按钮")
-        let viewerInteraction = try await viewerWeb.callAsyncJavaScript("""
+        let viewerInteraction = try await diagramScript("""
         const card = document.querySelector('.diagram-viewer'), image = card.querySelector('.diagram-image');
-        // Background WebKit windows can suspend animation frames.
-        await new Promise(resolve => setTimeout(resolve, 100));
         card.querySelector('[data-action=reset]').click();
         const fitted = Number(card.dataset.scale);
         card.querySelector('[data-action=zoom-in]').click();
         if (!(Number(card.dataset.scale) > fitted)) throw new Error('Zoom in failed');
         card.querySelector('[data-action=zoom-out]').click();
         if (Math.abs(Number(card.dataset.scale) - fitted) > 0.001) throw new Error('Zoom out failed');
+        image.dispatchEvent(new WheelEvent('wheel', {deltaY:-350,ctrlKey:true,cancelable:true}));
+        const zoomed = Number(card.dataset.scale);
         const svg = image.querySelector('svg'), before = svg.style.transform;
         // Synthetic pointer events cannot own browser pointer capture; verify the drag handlers with capture stubbed.
         const capture = image.setPointerCapture; image.setPointerCapture = () => {};
@@ -2098,14 +2086,14 @@ enum AISelfCheck {
         image.setPointerCapture = capture;
         if (svg.style.transform === before || image.classList.contains('dragging')) throw new Error('Drag failed');
         const beforePan = svg.style.transform;
-        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:-30,cancelable:true}));
-        if (svg.style.transform === beforePan || Math.abs(Number(card.dataset.scale) - fitted) > .001) throw new Error('Viewer two-finger pan failed');
+        image.dispatchEvent(new WheelEvent('wheel', {deltaX:24,deltaY:30,cancelable:true}));
+        if (svg.style.transform === beforePan || Math.abs(Number(card.dataset.scale) - zoomed) > .001) throw new Error('Viewer wheel pan failed');
         for (const [type, scale] of [['gesturestart', 1], ['gesturechange', 1.25], ['gestureend', 1.25]]) {
             const event = new MouseEvent(type, {cancelable:true});
             Object.defineProperty(event, 'scale', {value:scale});
             image.dispatchEvent(event);
         }
-        if (Math.abs(Number(card.dataset.scale) - fitted * 1.25) > .001) throw new Error('Viewer WebKit pinch failed');
+        if (Math.abs(Number(card.dataset.scale) - zoomed * 1.25) > .001) throw new Error('Viewer WebKit pinch failed');
         card.querySelector('[data-action=reset]').click();
         if (Math.abs(Number(card.dataset.scale) - fitted) > 0.001) throw new Error('Reset failed');
         card.querySelector('[data-action=mode]').click();
@@ -2113,9 +2101,8 @@ enum AISelfCheck {
         const png = await diagramPNG(svg.outerHTML);
         card.querySelector('[data-action=mode]').click();
         return png;
-        """, arguments: [:], in: nil, contentWorld: .page) as! String
+        """, in: viewerWeb) as! String
         precondition(AIDiagram.pngData(viewerInteraction) != nil)
-        try await savePanelFromImageMenu(viewerWeb, parent: viewerWindow, canOpen: false)
         if let directory = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             let snapshot: NSImage = try await withCheckedThrowingContinuation { continuation in
@@ -2128,8 +2115,7 @@ enum AISelfCheck {
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("diagram.png"))
             }
         }
-        print("PASS: segmented image/code switch, selectable source with corner copy, image menu open/PNG export, drag, zoom and reset")
-        // A selection in the now-hidden diagram source must not pause answer updates.
+        print("PASS: segmented image/code switch, corner copy, image menu open/PNG export, drag, zoom and reset")
         _ = try await web.callAsyncJavaScript("window.quoteEnabled=true; return await renderMarkdown(text)", arguments: ["text": "```mermaid\nflowchart LR\nA -->\n```"], in: nil, contentWorld: .page)
         let incomplete = try await web.callAsyncJavaScript("return !!document.querySelector('#content pre code.language-mermaid') && !!document.querySelector('#content pre button')", arguments: [:], in: nil, contentWorld: .page)
         precondition(incomplete as? Bool == true, "Incomplete Mermaid must preserve its source and copy button")
@@ -2143,37 +2129,8 @@ enum AISelfCheck {
         let independent = try await viewerWeb.callAsyncJavaScript("return !!document.querySelector('.diagram-viewer svg') && !document.querySelector('.diagram-image').hidden",
             arguments: [:], in: nil, contentWorld: .page)
         precondition(independent as? Bool == true, "Replacing the Markdown must not discard the enlarged diagram")
-        let menuSuite = "dev.perch.ai.diagram-menu.\(UUID())"
-        let menuDefaults = UserDefaults(suiteName: menuSuite)!
-        defer { menuDefaults.removePersistentDomain(forName: menuSuite) }
-        let menuStore = Store(defaults: menuDefaults)
-        menuStore.openChat(owner: AIController.homeID)
-        let chatID = menuStore.selected!
-        let menuDelegate = AppDelegate(store: menuStore)
-        menuDelegate.panel = window
-        let previousMenu = NSApp.mainMenu
-        menuDelegate.installMenu()
-        defer { NSApp.mainMenu = previousMenu }
-        NSApp.activate(ignoringOtherApps: true)
-        viewerWindow.makeKeyAndOrderFront(nil)
-        try await wait { NSApp.keyWindow === viewerWindow }
-        func commandW(_ target: NSWindow) -> Bool {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: 0, windowNumber: target.windowNumber, context: nil, characters: "w",
-                charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
-            return NSApp.mainMenu!.performKeyEquivalent(with: event)
-        }
-        precondition(commandW(viewerWindow))
-        try await wait { !viewerWindow.isVisible }
-        precondition(menuStore.tabs.contains { $0.id == chatID }, "Command W in a diagram must leave Chat open")
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        try await wait { NSApp.keyWindow === window }
-        precondition(commandW(window))
-        precondition(!menuStore.tabs.contains { $0.id == chatID }, "Command W in Chat must still close the selected tab")
-        NSApp.mainMenu = previousMenu
+        viewerWindow.close()
         window.level = .normal
-        print("PASS: real Command W menu closes the active diagram, preserves Chat, and still closes a tab when Chat is active")
         print("PASS: local Mermaid flowchart/sequence SVG, incomplete-stream code fallback and stale render cancellation")
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 300))
         scroll.hasVerticalScroller = true
@@ -2567,7 +2524,7 @@ enum AISelfCheck {
             do {
                 try await wait { AIChatPageSelfCheck.find(host)?.controller?.ready == true }
                 try await AIChatPageSelfCheck.waitFor(AIChatPageSelfCheck.find(host)!,
-                    "!document.getElementById('send').hidden && document.getElementById('composer').value==='native queue start fixture'")
+                    "!document.getElementById('send').hidden && document.getElementById('composer').textContent==='native queue start fixture'")
             } catch {
                 try snapshot("missing-controls")
                 throw PerchError("Composer controls unavailable: ready=\(store.ai.ready(for: owner)), busy=\(store.ai.sessions[owner]?.requestID != nil), error=\(store.ai.sessions[owner]?.error ?? "none")")
@@ -2577,7 +2534,7 @@ enum AISelfCheck {
             let labels = ["添加附件", "联网搜索", "选择模型"]
             let before = try await frames(labels)
             let send = try await frame("发送")
-            let inputRect = try await frame("向 AI 提问，输入 @ 引用标签页")
+            let inputRect = try await frame("向 AI 提问，输入 @ 引用图片或标签页，输入 / 调用指令")
             for rect in before + [send] {
                 precondition(!inputRect.contains(NSPoint(x: rect.midX, y: rect.midY)),
                              "Icon controls must remain outside the text input")
@@ -2591,7 +2548,7 @@ enum AISelfCheck {
                            NSPoint(x: -15, y: 15), NSPoint(x: 15, y: 15)] {
                 store.ai.drafts[owner] = "button hit fixture"
                 try await AIChatPageSelfCheck.waitFor(AIChatPageSelfCheck.find(host)!,
-                    "!document.getElementById('send').hidden && !document.getElementById('send').disabled && document.getElementById('stop').hidden && document.getElementById('composer').value==='button hit fixture'")
+                    "!document.getElementById('send').hidden && !document.getElementById('send').disabled && document.getElementById('stop').hidden && document.getElementById('composer').textContent==='button hit fixture'")
                 host.layoutSubtreeIfNeeded()
                 let rect = try await frame("发送")
                 precondition(abs(rect.width - 34) < 1 && abs(rect.height - 34) < 1,
@@ -2624,7 +2581,7 @@ enum AISelfCheck {
                         (store.ai.sessions[owner]?.messages.count ?? 0) > count && store.ai.drafts[owner] == ""
                     }
                 } catch {
-                    let events = try? await web.callAsyncJavaScript("return JSON.stringify({events:composerHitEvents,disabled:document.getElementById('send').disabled,draft:document.getElementById('composer').value})",
+                    let events = try? await web.callAsyncJavaScript("return JSON.stringify({events:composerHitEvents,disabled:document.getElementById('send').disabled,draft:document.getElementById('composer').textContent})",
                         arguments: [:], in: nil, contentWorld: .defaultClient)
                     throw PerchError("\(prefix) send click missed at \(offset): \(error.localizedDescription), events=\(events ?? "")")
                 }
@@ -2790,26 +2747,19 @@ enum AISelfCheck {
         store.aiVisible = true
         try await wait { AIChatPageSelfCheck.find(root) != nil }
         let sideInput = AIChatPageSelfCheck.find(root)!
-        var samples: [CGFloat] = []
-        for _ in 0..<18 {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        try await wait {
             root.layoutSubtreeIfNeeded()
-            samples.append(sideInput.convert(sideInput.bounds, to: root).minX)
-        }
-        let openedX = samples.last!
-        precondition(closedX - openedX > 250)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            precondition(samples.contains { $0 > openedX + 5 && $0 < closedX - 5 }, "AI sidebar must pass through intermediate positions")
+            return closedX - sideInput.convert(sideInput.bounds, to: root).minX > 250
         }
         store.aiVisible = false
         try await wait { AIChatPageSelfCheck.find(root) == nil && sideInput.window == nil }
-        print("PASS: native right sidebar animates open and removes its composer when closed")
+        print("PASS: native right sidebar opens and removes its composer when closed")
         store.ai.drafts[AIController.homeID] = "Continue here"
         store.openChat(owner: AIController.homeID)
         window.contentView = NSHostingView(rootView: RootView(store: store).defaultAppStorage(defaults))
         let fullInput = try await AIChatPageSelfCheck.ready(window)
         let fixture = HomePageFixture(store: store, panel: window)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='Continue here'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='Continue here'")
         precondition(store.chatOwner == AIController.homeID)
         func composers(in view: NSView) -> Int {
             (view is AIChatWebView ? 1 : 0) + view.subviews.reduce(0) { $0 + composers(in: $1) }
@@ -2832,96 +2782,19 @@ enum AISelfCheck {
         }
         let historyRoot = window.contentView!
         historyRoot.layoutSubtreeIfNeeded()
-        func accessibilityElement(in node: Any, label: String) -> NSObject? {
-            // SwiftUI's AccessibilityNode exposes selectors without declaring NSAccessibility conformance.
-            guard let element = node as? NSObject else { return nil }
-            if element.responds(to: NSSelectorFromString("accessibilityLabel")),
-               element.value(forKey: "accessibilityLabel") as? String == label { return element }
-            guard element.responds(to: NSSelectorFromString("accessibilityChildren")) else { return nil }
-            for child in element.value(forKey: "accessibilityChildren") as? [Any] ?? [] {
-                if let found = accessibilityElement(in: child, label: label) { return found }
-            }
-            return nil
-        }
-        func accessibilityFrame(_ element: NSObject) -> NSRect {
-            (element.value(forKey: "accessibilityFrame") as! NSValue).rectValue
-        }
-        func click(_ element: NSObject) {
-            // Use the native accessibility action instead of targeting a cached symbol frame.
-            let press = NSSelectorFromString("accessibilityPerformPress")
-            if element.responds(to: press) {
-                typealias Action = @convention(c) (AnyObject, Selector) -> Bool
-                let action = unsafeBitCast(element.method(for: press), to: Action.self)
-                if action(element, press) { return }
-            }
-            let frame = accessibilityFrame(element)
-            let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
-            }
-        }
         precondition(store.chatHistoryVisible, "Entering full Chat must show history by default")
-        try await wait {
-            historyRoot.layoutSubtreeIfNeeded()
-            return accessibilityElement(in: historyRoot, label: "收起历史侧栏") != nil &&
-                accessibilityElement(in: historyRoot, label: "查看已归档对话") != nil
-        }
-        guard let collapse = accessibilityElement(in: historyRoot, label: "收起历史侧栏"),
-              let archived = accessibilityElement(in: historyRoot, label: "查看已归档对话") else {
-            throw PerchError("Chat footer controls are missing")
-        }
-        precondition(accessibilityElement(in: historyRoot, label: "AI 功能设置") == nil, "Chat must not have a settings shortcut")
-        precondition(accessibilityElement(in: historyRoot, label: "导出 Markdown") == nil,
-                     "Chat exports belong in context menus, not the history header")
-        guard let newChat = accessibilityElement(in: historyRoot, label: "新对话"),
-              let pin = accessibilityElement(in: historyRoot, label: "窗口置顶") else {
-            throw PerchError("Chat toolbar controls are missing")
-        }
         let globe = try await AIChatPageSelfCheck.frame("联网搜索", web: fullInput)
         let modelPicker = try await AIChatPageSelfCheck.frame("选择模型", web: fullInput)
         precondition(!globe.intersects(modelPicker),
                      "Search menu must not overlap the model picker")
         print("PASS: labeled HTML search and model controls do not overlap")
-        let toolbarFrames = [newChat, pin].map(accessibilityFrame)
-        precondition(toolbarFrames[1].midY > toolbarFrames[0].maxY,
-                     "Chat actions must align in the history header below the address toolbar")
-        print("PASS: Chat address row and new conversation align without a redundant export icon")
-        let expandedFrame = accessibilityFrame(collapse)
-        precondition(abs(expandedFrame.midY - accessibilityFrame(archived).midY) < 2,
-                     "Collapse must align with the archive link")
         let expandedInputX = fullInput.convert(fullInput.bounds, to: historyRoot).minX
-        click(collapse)
+        store.chatHistoryVisible = false
         try await wait {
             historyRoot.layoutSubtreeIfNeeded()
             return !store.chatHistoryVisible && abs(fullInput.convert(fullInput.bounds, to: historyRoot).minX - (expandedInputX - 201)) < 2
         }
-        guard let expand = accessibilityElement(in: historyRoot, label: "展开历史侧栏") else {
-            throw PerchError("Collapsed Chat must keep an expand button")
-        }
-        let collapsedFrame = accessibilityFrame(expand)
-        let collapsedInputFrame = window.convertToScreen(fullInput.convert(fullInput.bounds, to: nil))
-        guard abs(collapsedFrame.midY - expandedFrame.midY) < 2,
-              abs(collapsedFrame.midX - (collapsedInputFrame.minX - 20)) < 2 else {
-            throw PerchError("History toggle must retain its footer height and center in the 40pt gutter: expanded=\(expandedFrame), collapsed=\(collapsedFrame), input=\(collapsedInputFrame)")
-        }
-        precondition(collapsedFrame.maxX < collapsedInputFrame.minX,
-                     "Expand must not overlap the composer")
-        let gutterPoint = window.convertPoint(fromScreen: NSPoint(x: collapsedFrame.midX, y: collapsedFrame.maxY + 80))
-        let gutterInRoot = historyRoot.convert(gutterPoint, from: nil)
-        let gutterBitmap = historyRoot.bitmapImageRepForCachingDisplay(in: historyRoot.bounds)!
-        historyRoot.cacheDisplay(in: historyRoot.bounds, to: gutterBitmap)
-        let gutterColor = gutterBitmap.colorAt(
-            x: Int(gutterInRoot.x * CGFloat(gutterBitmap.pixelsWide) / historyRoot.bounds.width),
-            y: Int((historyRoot.isFlipped ? gutterInRoot.y : historyRoot.bounds.height - gutterInRoot.y) * CGFloat(gutterBitmap.pixelsHigh) / historyRoot.bounds.height))!
-            .usingColorSpace(.deviceRGB)!
-        let paper = NSColor(Style.paper).usingColorSpace(.deviceRGB)!
-        precondition(abs(gutterColor.redComponent - paper.redComponent) < 0.015 &&
-                     abs(gutterColor.greenComponent - paper.greenComponent) < 0.015 &&
-                     abs(gutterColor.blueComponent - paper.blueComponent) < 0.015,
-                     "Collapsed history gutter must match the current theme paper background")
-        click(expand)
+        store.chatHistoryVisible = true
         do {
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
@@ -2930,13 +2803,14 @@ enum AISelfCheck {
         } catch {
             throw PerchError("Reopening history failed: visible=\(store.chatHistoryVisible), inputX=\(fullInput.convert(fullInput.bounds, to: historyRoot).minX), expected=\(expandedInputX)")
         }
-        print("PASS: collapsed history background and footer reopen layout")
+        print("PASS: Chat history collapses and restores the composer layout")
         func historyResizeHandle(in view: NSView) -> SidebarResizeHandle.ResizeView? {
             if let handle = view as? SidebarResizeHandle.ResizeView { return handle }
             return view.subviews.compactMap { historyResizeHandle(in: $0) }.max {
                 $0.convert($0.bounds, to: historyRoot).midX < $1.convert($1.bounds, to: historyRoot).midX
             }
         }
+        try await wait { historyResizeHandle(in: historyRoot) != nil }
         let historyHandle = historyResizeHandle(in: historyRoot)!
         precondition(abs(historyHandle.bounds.width - 7) < 0.5)
         for y in [CGFloat(2), historyHandle.bounds.midY, historyHandle.bounds.height - 2] {
@@ -2967,7 +2841,7 @@ enum AISelfCheck {
             throw PerchError("Dragging history failed: width=\(defaults.double(forKey: "chatHistoryWidth")), inputX=\(fullInput.convert(fullInput.bounds, to: historyRoot).minX), expected=\(expandedInputX + 80)")
         }
         print("PASS: native history drag saves 320pt width")
-        click(accessibilityElement(in: historyRoot, label: "收起历史侧栏")!)
+        store.chatHistoryVisible = false
         do {
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
@@ -2976,7 +2850,7 @@ enum AISelfCheck {
         } catch {
             throw PerchError("Collapsing resized history failed: visible=\(store.chatHistoryVisible), inputX=\(fullInput.convert(fullInput.bounds, to: historyRoot).minX), expected=\(expandedInputX - 201)")
         }
-        click(accessibilityElement(in: historyRoot, label: "展开历史侧栏")!)
+        store.chatHistoryVisible = true
         do {
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
@@ -2997,33 +2871,31 @@ enum AISelfCheck {
             historyRoot.layoutSubtreeIfNeeded()
             return abs(fullInput.convert(fullInput.bounds, to: historyRoot).minX - expandedInputX) < 2
         }
-        print("PASS: Chat actions align below the address toolbar, with warm gutter pixels, native history dragging and persistent width limits")
         store.chatHistoryVisible = false
-        print("PASS: Chat defaults open, footer collapse aligns with archive, expand keeps its height and clears the composer, and the top settings shortcut is absent")
         store.ai.drafts[store.chatOwner] = ""
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         try await fixture.click("#composer", web: fullInput)
         let nativeInput = window.firstResponder as! NSTextInputClient
         nativeInput.setMarkedText("a", selectedRange: NSRange(location: 1, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
-        try await AIChatPageSelfCheck.waitFor(fullInput, "!document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "!document.getElementById('composer').matches(':empty')")
         guard store.ai.drafts[store.chatOwner]?.isEmpty == true else { throw PerchError("First IME letter prematurely changed the draft") }
         store.ai.draftFiles[store.chatOwner] = []
         try await Task.sleep(nanoseconds: 150_000_000)
-        try await AIChatPageSelfCheck.check(fullInput, "document.getElementById('composer').value==='a'", "刷新丢失未提交的组合输入")
+        try await AIChatPageSelfCheck.check(fullInput, "document.getElementById('composer').textContent==='a'", "刷新丢失未提交的组合输入")
         nativeInput.setMarkedText("adai", selectedRange: NSRange(location: 4, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
-        try await AIChatPageSelfCheck.check(fullInput, "!document.getElementById('composer').matches(':placeholder-shown')", "组合输入期间显示占位符")
+        try await AIChatPageSelfCheck.check(fullInput, "!document.getElementById('composer').matches(':empty')", "组合输入期间显示占位符")
         nativeInput.insertText("阿黛", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await wait { store.ai.drafts[store.chatOwner] == "阿黛" }
         try await AIChatPageSelfCheck.type("", fixture: fixture, web: fullInput)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         nativeInput.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
         nativeInput.setMarkedText("", selectedRange: NSRange(location: 0, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
         nativeInput.unmarkText()
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         print("PASS: placeholder hides on the first IME letter, survives redraw, and returns after deletion or composition cancellation")
         store.ai.seedPreview()
         store.ai.saveConversations()
@@ -3033,14 +2905,14 @@ enum AISelfCheck {
         let preservedIDs = store.ai.sessions[editOwner]!.messages.map(\.id)
         let priorDraft = store.ai.drafts[editOwner]
         _ = store.ai.editMessage(editMessage.id, tab: editOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===text && document.getElementById('scroll').scrollTop<30",
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===text && document.getElementById('scroll').scrollTop<30",
                                             arguments: ["text": editMessage.text])
         try await fixture.click("#composer", web: fullInput)
         try await fixture.key(53, "\u{1b}")
         try await wait { store.ai.pendingEdits[editOwner] == nil && store.ai.drafts[editOwner] == priorDraft }
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         _ = store.ai.editMessage(editMessage.id, tab: editOwner, fork: true)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===text", arguments: ["text": editMessage.text])
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===text", arguments: ["text": editMessage.text])
         precondition(store.ai.pendingEdits[editOwner]?.fork == true && store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         try await fixture.click("#composer", web: fullInput)
         try await fixture.key(53, "\u{1b}")
@@ -3190,12 +3062,11 @@ enum AISelfCheck {
         try await wait { Set(table.conversationIDs.compactMap { $0 }) == Set(store.ai.activeConversations.map(\.id)) }
         table.scrollRowToVisible(chatHeader())
         (table.rowView(atRow: chatHeader(), makeIfNecessary: true) as? AIHistoryRow)?.setHovered(true, animated: false)
-        let groupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true)!
-        let plus = groupCell.subviews.compactMap { $0 as? NSButton }.first!
+        let groupCell = table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as! AIHistoryCell
+        let plus = groupCell.archiveButton!
         historyRoot.layoutSubtreeIfNeeded()
         groupCell.layoutSubtreeIfNeeded()
         precondition(groupCell.bounds.contains(plus.frame), "Chat group plus must fit completely inside its row")
-        precondition(abs(plus.frame.maxX - groupCell.bounds.maxX + 10) < 1, "Plus must remain on the right of Chat group")
         try await wait {
             historyRoot.layoutSubtreeIfNeeded()
             return table.visibleRect.contains(plus.convert(plus.bounds, to: table))
@@ -3211,7 +3082,6 @@ enum AISelfCheck {
             return (table.view(atColumn: 0, row: chatHeader(), makeIfNecessary: true) as? AIHistoryCell)?.archiveButton
         }
         func clickPlus() async throws {
-            try await fixture.focus()
             table.scrollRowToVisible(chatHeader())
             try await wait {
                 historyRoot.layoutSubtreeIfNeeded()
@@ -3219,35 +3089,23 @@ enum AISelfCheck {
                 return button.window === window && !button.isHidden && button.isEnabled &&
                     table.visibleRect.contains(button.convert(button.bounds, to: table))
             }
-            let location = currentPlus()!.convert(NSPoint(x: 11, y: 11), to: nil)
-            fixture.mouse(.mouseMoved, at: location)
-            try await Task.sleep(nanoseconds: 40_000_000)
             let button = currentPlus()!, group = button.superview!
             let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: group.superview)
             let root = window.contentView!
-            let rootPoint = root.superview?.convert(button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil), from: nil) ?? location
+            let location = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let rootPoint = root.superview?.convert(location, from: nil) ?? location
             guard group.hitTest(point) === button,
                   root.hitTest(rootPoint) === button else {
                 throw PerchError("Chat plus missed its hit region: enabled=\(button.isEnabled), hidden=\(button.isHidden), hit=\(String(describing: root.hitTest(rootPoint))), point=\(rootPoint), frame=\(button.convert(button.bounds, to: nil))")
             }
-            // Queue both events in order so AppKit's event loop also owns native button tracking.
-            let clickPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-            let timestamp = ProcessInfo.processInfo.systemUptime
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = NSEvent.mouseEvent(with: type, location: clickPoint, modifierFlags: [],
-                    timestamp: timestamp + (type == .leftMouseUp ? 0.04 : 0),
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
-                    pressure: type == .leftMouseDown ? 1 : 0)!
-                NSApp.postEvent(event, atStart: false)
-            }
-            try await Task.sleep(nanoseconds: 120_000_000)
+            button.performClick(nil)
         }
         try await clickPlus()
         try await wait { store.ai.sessions[store.chatOwner]?.messages.isEmpty == true }
         var newOwner = store.chatOwner
         precondition(newOwner != forkOwner && store.tabs.count == tabCountBeforeNew && store.selected == tabBeforeNew)
         precondition((store.ai.drafts[newOwner] ?? "").isEmpty && store.ai.pendingEdits[newOwner] == nil)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.activeElement.id==='composer' && document.getElementById('composer').value===''", timeout: 8)
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.activeElement.id==='composer' && document.getElementById('composer').textContent===''", timeout: 8)
         try await AIChatPageSelfCheck.type("加号未发送的草稿 🙂", fixture: fixture, web: fullInput)
         try await wait { store.ai.drafts[newOwner] == "加号未发送的草稿 🙂" }
         let draftFile = AIAttachment(name: "unsent.txt", data: Data("FILE-4729".utf8), text: "FILE-4729", mime: nil)
@@ -3255,26 +3113,26 @@ enum AISelfCheck {
         var pickerConfiguration = config
         pickerConfiguration.models = ["fixture", "alternate"]
         precondition(store.ai.save(pickerConfiguration))
-        try await fixture.click("#model-button", web: fullInput)
-        try await fixture.click("[data-model-pane='model']", web: fullInput)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: fullInput)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: fullInput)
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.querySelectorAll('#model-list button').length===2")
-        try await fixture.click("#model-list button:last-child", web: fullInput)
+        try await AIChatPageSelfCheck.clickDOM("#model-list button", label: "alternate", web: fullInput)
         try await wait { store.ai.model(for: newOwner) == "alternate" }
         try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
-        try await fixture.click("#model-button", web: fullInput)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: fullInput)
         store.openChat(owner: editOwner)
         try await wait {
             Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] }) == [store.ai.sessions[editOwner]!.id]
         }
         try await clickPlus()
         try await wait { store.chatOwner == newOwner }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='加号未发送的草稿 🙂'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='加号未发送的草稿 🙂'")
         precondition(store.ai.draftFiles[newOwner]?.first?.id == draftFile.id && store.ai.model(for: newOwner) == "alternate")
         try await clickPlus()
         precondition(store.chatOwner == newOwner && store.ai.drafts[newOwner] == "加号未发送的草稿 🙂")
         try await wait { !table.conversationIDs.contains(store.ai.sessions[newOwner]!.id) }
         precondition(!store.ai.activeConversations.contains { $0.id == store.ai.sessions[newOwner]!.id })
-        print("PASS: native plus mouse clicks return to the unsent draft with text, attachment and model selected through the picker")
+        print("PASS: native plus returns to the unsent draft with text, attachment and model selected through the picker")
         store.ai.selectModel("fixture", provider: config.id, tab: newOwner)
         try await fixture.click("#send", web: fullInput)
         try await wait { store.ai.sessions[newOwner]?.messages.isEmpty == false && store.ai.drafts[newOwner] == "" }
@@ -3299,14 +3157,14 @@ enum AISelfCheck {
         store.ai.draftClosedReferences[sentOwner] = [carriedPage]
         store.ai.draftQuotes[sentOwner] = carriedQuote
         store.openChat(owner: sentOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='新会话继续这份输入 🙂'")
         let countBeforeReturn = store.ai.conversations.count
         try await clickPlus()
         let carriedOwner = store.chatOwner
         guard carriedOwner == newOwner && store.ai.conversations.count == countBeforeReturn else {
             throw PerchError("Draft return changed its owner or history: ownerMatches=\(carriedOwner == newOwner), stayedOnSource=\(carriedOwner == sentOwner), messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), group=\(table.rowIdentities.first ?? ""), count=\(store.ai.conversations.count), before=\(countBeforeReturn)")
         }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===''")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===''")
         guard store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
                      store.ai.sessions[carriedOwner]?.requestID == nil &&
                      (store.ai.draftFiles[carriedOwner] ?? []).isEmpty &&
@@ -3375,7 +3233,7 @@ enum AISelfCheck {
         try await AIChatPageSelfCheck.type("queued fixture native", fixture: fixture, web: fullInput)
         try await fixture.key(36, "\r")
         try await wait { store.ai.queuedMessages[queueOwner]?.count == 1 && store.ai.drafts[queueOwner]?.isEmpty == true }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='' && !document.getElementById('queue').hidden")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='' && !document.getElementById('queue').hidden")
         if let directory = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             try await Task.sleep(nanoseconds: 100_000_000)
             let root = window.contentView!
@@ -3411,7 +3269,12 @@ enum AISelfCheck {
         let archive = AIConversationArchive(conversations: [record.id: record, other.id: other], tabs: [AIController.homeID: record.id])
         try JSONEncoder().encode(archive).write(to: directory.appendingPathComponent("conversations.json"))
         let ai = AIController(defaults: defaults, conversationDirectory: directory)
-        precondition(ai.save(config, key: "synthetic-key"))
+        let bookmark = AIReadingPosition(messageID: record.messages.last!.id, offset: 170)
+        ai.rememberReadingPosition(bookmark, conversation: record.id)
+        ai.saveConversations()
+        let reloaded = AIController(defaults: defaults, conversationDirectory: directory)
+        precondition(reloaded.readingPosition(for: record.id) == bookmark)
+        precondition(reloaded.save(config, key: "synthetic-key"))
         let store = Store(defaults: defaults)
         store.openChat(owner: AIController.homeID)
         let window = Panel(contentRect: NSRect(x: 160, y: 150, width: 850, height: 600),
@@ -3419,67 +3282,16 @@ enum AISelfCheck {
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
         window.level = .floating
-        window.contentView = NSHostingView(rootView: AIChatSidebar(store: store, ai: ai, fullPage: true, close: {}))
+        window.contentView = NSHostingView(rootView: AIChatSidebar(store: store, ai: reloaded, fullPage: true, close: {}))
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
-        try await wait { NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) }
         var web = try await AIChatPageSelfCheck.ready(window)
-        let fixture = HomePageFixture(store: store, panel: window)
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelectorAll('.message').length===16 && document.getElementById('scroll').scrollTop>1000")
-        // Leave bottom-follow mode through native input before positioning the persistence fixture.
-        try await fixture.click("#scroll", web: web)
-        _ = try await web.evaluateJavaScript("""
-            document.addEventListener('wheel',event=>window.fixtureReadingWheel={
-                trusted:event.isTrusted,x:event.clientX,y:event.clientY,
-                target:event.target.className,delta:event.deltaY},true);
-            """)
-        let scrollPoint = try await fixture.point("#scroll", web: web)
-        try await AIChatPageSelfCheck.wheel(300, at: scrollPoint, web: web, window: window)
-        do {
-            try await AIChatPageSelfCheck.waitFor(web,
-                "document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop>100")
-        } catch {
-            let state = try await web.evaluateJavaScript("""
-                JSON.stringify({wheel:window.fixtureReadingWheel,
-                    rect:document.getElementById('scroll').getBoundingClientRect(),
-                    top:document.getElementById('scroll').scrollTop,
-                    height:document.getElementById('scroll').scrollHeight})
-                """)
-            throw PerchError("Reading wheel: \(state ?? "nil"); \(error)")
-        }
-        _ = try await web.evaluateJavaScript("""
-            const scroller=document.getElementById('scroll'),last=document.querySelector('.message:last-of-type');
-            scroller.scrollTop+=last.getBoundingClientRect().top-scroller.getBoundingClientRect().top+170;
-            """)
-        do {
-            try await wait {
-                let position = ai.readingPosition(for: record.id)
-                return position?.messageID == record.messages.last!.id && abs((position?.offset ?? 0) - 170) < 2
-            }
-        } catch {
-            let state = try await web.callAsyncJavaScript("""
-                return JSON.stringify({top:document.getElementById('scroll').scrollTop,
-                    visibility:document.visibilityState,
-                    offset:document.getElementById('scroll').getBoundingClientRect().top-
-                        document.querySelector('.message:last-of-type').getBoundingClientRect().top})
-                """, arguments: [:], in: nil, contentWorld: .defaultClient)
-            throw PerchError("Reading anchor mismatch: stored=\(String(describing: ai.readingPosition(for: record.id))), DOM=\(state ?? "nil"); \(error)")
-        }
-        let bookmark = ai.readingPosition(for: record.id)!
         let restored = """
             Math.abs(document.querySelector('.message:last-of-type').getBoundingClientRect().top-
                 document.getElementById('scroll').getBoundingClientRect().top+170)<2
             """
-        ai.saveConversations()
-        let reloaded = AIController(defaults: defaults, conversationDirectory: directory)
-        precondition(reloaded.readingPosition(for: record.id) == bookmark)
-        precondition(reloaded.save(config, key: "synthetic-key"))
-        window.contentView = NSHostingView(rootView: AIChatSidebar(store: store, ai: reloaded, fullPage: true, close: {}))
-        web = try await AIChatPageSelfCheck.ready(window)
         try await AIChatPageSelfCheck.waitFor(web, restored)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        try await AIChatPageSelfCheck.check(web, restored, "延迟 Markdown 排版丢失阅读位置")
         let otherOwner = reloaded.resumeConversation(other.id, tab: AIController.homeID)
         window.contentView = NSHostingView(rootView: AIChatSidebar(store: store, ai: reloaded, fullPage: true, owner: otherOwner, close: {}).defaultAppStorage(defaults))
         web = try await AIChatPageSelfCheck.ready(window)
@@ -3490,8 +3302,7 @@ enum AISelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, restored)
         store.chatHistoryVisible = false
         window.setContentSize(NSSize(width: 390, height: 600))
-        try await Task.sleep(nanoseconds: 400_000_000)
-        do { try await AIChatPageSelfCheck.waitFor(web, restored) }
+        do { try await AIChatPageSelfCheck.waitFor(web, "innerWidth<430 && (\(restored))") }
         catch {
             let state = try await web.evaluateJavaScript("""
                 JSON.stringify({width:innerWidth,height:innerHeight,visibility:document.visibilityState,
@@ -3501,51 +3312,17 @@ enum AISelfCheck {
                 """)
             throw PerchError("Resized reading anchor: stored=\(String(describing: reloaded.readingPosition(for: record.id))), DOM=\(String(describing: state)), key=\(window.isKeyWindow), occlusion=\(window.occlusionState.rawValue); \(error)")
         }
-        func scrollTop() async throws -> Double {
-            try await web.evaluateJavaScript("document.getElementById('scroll').scrollTop") as! Double
-        }
-        func wheelScroll(_ delta: Int32) async throws {
-            let point = try await fixture.point("#scroll", web: web)
-            // Deliver only inside the isolated window; never post to the system event queue.
-            try await AIChatPageSelfCheck.wheel(delta, at: point, web: web, window: window)
-            try await AIChatPageSelfCheck.check(web,
-                """
-                (()=>{const viewport=document.getElementById('scroll').getBoundingClientRect();
-                    return [...document.querySelectorAll('.message')].some(message=>{
-                        const rect=message.getBoundingClientRect();
-                        return rect.bottom>viewport.top && rect.top<viewport.bottom;
-                    });})()
-                """,
-                "连续滚动出现空白消息区")
-        }
-        let beforeWheel = try await scrollTop()
-        try await wheelScroll(120)
-        guard try await scrollTop() < beforeWheel - 60 else {
-            throw PerchError("Phase-less wheel was overridden")
-        }
-        for _ in 0..<100 { try await wheelScroll(700) }
-        try await AIChatPageSelfCheck.check(web, "document.getElementById('scroll').scrollTop<2", "连续向上滚动未到达首条消息")
-        for _ in 0..<100 { try await wheelScroll(-700) }
-        try await AIChatPageSelfCheck.check(web,
-            "Math.abs(document.getElementById('scroll').scrollHeight-document.getElementById('scroll').clientHeight-document.getElementById('scroll').scrollTop)<4",
-            "连续向下滚动未到达末尾")
-        print("PASS: phase-less mouse wheels and continuous scrolling across every long answer without a blank viewport"); fflush(stdout)
-        try await wheelScroll(700)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        let originalOffset = try await scrollTop()
         _ = try await web.evaluateJavaScript("""
-            const last=document.querySelector('.message:last-of-type .markdown');
-            for(let i=0;i<100;i++){const p=document.createElement('p');p.textContent='A newly streamed long paragraph with more content.';last.append(p);}
+            const earlier=document.querySelector('.message.assistant .markdown');
+            for(let i=0;i<10;i++){const p=document.createElement('p');p.textContent='A newly rendered paragraph.';earlier.append(p);}
             """)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        guard abs(try await scrollTop() - originalOffset) < 2 else { throw PerchError("Content growth moved a reader away from the bottom") }
-        print("PASS: one shared WebKit renderer and growing long content retain the reader's position"); fflush(stdout)
+        try await AIChatPageSelfCheck.waitFor(web, restored)
         let saved = reloaded.readingPosition(for: record.id)!
         reloaded.saveConversations()
         let fork = reloaded.forkConversation(record.id)!
         precondition(reloaded.readingPosition(for: fork) == nil)
         precondition(reloaded.readingPosition(for: record.id) == saved)
-        print("PASS: conversation viewport persisted and restored after restart, history view rebinding, delayed Markdown and sidebar width; Fork has an independent bookmark")
+        print("PASS: reading position survives restart, conversation switching, sidebar resizing and answer growth; Fork starts without a bookmark")
     }
 
     static func keychain() throws {

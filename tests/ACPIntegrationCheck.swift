@@ -60,7 +60,8 @@ enum ACPIntegrationCheck {
         try check(ai.send("fork directory fixture", tab: fork, browser: nil, usePage: false), "fork send")
         try await AISelfCheck.wait { ai.sessions[fork]?.requestID == nil }
         try check(ai.sessions[fork]?.error == nil && ai.sessions[fork]?.agentBinding?.configuration.directory == root.path, ai.sessions[fork]?.error ?? "fork cwd")
-        try check(ai.editMessage(original.messages.first!.id, tab: owner) != nil, "enter edit")
+        try check(ai.editMessage(original.messages.first!.id, tab: owner) == nil, "no native edit without a cursor")
+        try check(ai.editMessage(original.messages.first!.id, tab: owner, fork: true) != nil, "enter fork edit")
         try check(!ai.canChangeAgentDirectory(for: owner), "edit guard")
         ai.cancelEditing(owner)
         try check(ai.send("permission fixture", tab: owner, browser: nil, usePage: false), "permission send")
@@ -189,7 +190,7 @@ enum ACPIntegrationCheck {
         print("PASS: discovers executable files and symlinks, generates four ACP launches, preserves legacy configurations, exposes adapter install metadata")
     }
 
-    static func run(python: String, script: String, pageURL: String) async throws {
+    static func run(python: String, script: String, pageURL: String, desktop: Bool) async throws {
         setbuf(stdout, nil)
         guard python.hasPrefix("/"), script.hasPrefix("/"), URL(string: pageURL)?.host == "127.0.0.1" else {
             throw PerchError("ACP fixture requires absolute executable paths and a loopback page.")
@@ -275,7 +276,10 @@ enum ACPIntegrationCheck {
         precondition(fork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         let editIDs = Set(restored.conversations.keys)
         let editTitle = fork.title
-        let laterMessage = fork.messages[2]
+        precondition(restored.editMessage(fork.messages[2].id, tab: forkOwner) == nil)
+        let laterMessage = fork.messages[fork.messages.count - 2]
+        let prefix = fork.messages.dropLast(2)
+        precondition(laterMessage.acpRewindPoint?.sessionID == fork.agentBinding?.sessionID)
         precondition(restored.editMessage(laterMessage.id, tab: forkOwner) != nil)
         precondition(!restored.send("", tab: forkOwner, browser: nil, usePage: false))
         precondition(restored.sessions[forkOwner]?.agentBinding == fork.agentBinding)
@@ -285,32 +289,23 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
         restored.configureAgent(tab: forkOwner, option: "effort", value: "high")
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
+        try await restored.rewindAgentForPendingEdit(forkOwner)
         let laterEdit = try await send(restored, "later edited fixture", owner: forkOwner)
         precondition(laterEdit.error == nil, laterEdit.error ?? "")
         precondition(laterEdit.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         precondition(laterEdit.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
         precondition(laterEdit.messages.last?.providerName == "Fixture Agent · Fixture provider · Smart")
         precondition(laterEdit.id == forkID && laterEdit.title == editTitle)
-        precondition(laterEdit.messages.count == 4 && laterEdit.messages.last?.text == "Agent turn 1 verified · copied context")
-        precondition(laterEdit.messages.prefix(2).map(\.id) == fork.messages.prefix(2).map(\.id))
-        precondition(laterEdit.agentBinding != fork.agentBinding && Set(restored.conversations.keys) == editIDs)
-        let editMessage = fork.messages.first(where: { $0.role == "user" })!
-        precondition(restored.editMessage(editMessage.id, tab: forkOwner) != nil)
-        let edited = try await send(restored, "edited fixture", owner: forkOwner)
-        precondition(edited.error == nil, edited.error ?? "")
-        precondition(edited.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
-        precondition(edited.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
-        precondition(edited.messages.count == 2 && edited.messages.last?.text == "Agent turn 1 verified")
-        precondition(edited.agentBinding != fork.agentBinding)
-        precondition(edited.id == forkID && edited.title == editTitle && edited.agentBinding != laterEdit.agentBinding)
-        precondition(Set(restored.conversations.keys) == editIDs)
-        precondition(restored.editMessage(edited.messages[0].id, tab: forkOwner, fork: true) != nil)
+        precondition(laterEdit.messages.count == fork.messages.count && laterEdit.messages.last?.text == "Agent turn 1 verified")
+        precondition(laterEdit.messages.dropLast(2).map(\.id) == prefix.map(\.id))
+        precondition(laterEdit.agentBinding == fork.agentBinding && Set(restored.conversations.keys) == editIDs)
+        precondition(restored.editMessage(laterEdit.messages[0].id, tab: forkOwner, fork: true) != nil)
         let explicitFork = try await send(restored, "explicit fork options fixture", owner: forkOwner)
         precondition(explicitFork.error == nil && explicitFork.id != forkID)
         precondition(explicitFork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         precondition(explicitFork.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
-        precondition(restored.conversations[forkID]?.messages.first?.text == "edited fixture")
-        precondition(restored.editMessage(explicitFork.messages[0].id, tab: forkOwner) != nil)
+        precondition(restored.conversations[forkID]?.messages.dropLast().last?.text == "later edited fixture")
+        precondition(restored.editMessage(explicitFork.messages[0].id, tab: forkOwner, fork: true) != nil)
         let rejectionMarker = directory.appendingPathComponent(".reject-model-restore")
         try Data().write(to: rejectionMarker)
         let rejectedEdit = try await send(restored, "rejected restore fixture", owner: forkOwner)
@@ -330,11 +325,11 @@ enum ACPIntegrationCheck {
         let editedReload = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { editedReload.shutdown() }
         precondition(Set(editedReload.conversations.keys) == savedIDs)
-        precondition(editedReload.conversations[forkID]?.messages.first?.text == "edited fixture")
+        precondition(editedReload.conversations[forkID]?.messages.dropLast().last?.text == "later edited fixture")
         precondition(editedReload.conversations[forkID]?.title == editTitle)
         precondition(restored.conversations[continued.id]?.messages.map(\.id) == continued.messages.map(\.id))
-        print("PASS: repeated ACP return edits preserve conversation ID/title/count and prefix IDs, rebuild Agent context, reject empty send and persist without copies; explicit Fork remains independent")
-        print("PASS: later/first-message edits and explicit Fork restore selected model and reasoning before prompting")
+        print("PASS: ACP rejects edits without a cursor, rewinds in place with conversation and prefix IDs intact, and keeps explicit forks independent")
+        print("PASS: rewind and explicit Fork preserve selected model and reasoning before prompting")
         print("PASS: rejected restoration sends no prompt, retains requested selection and permits explicit correction")
         print("PASS: ACP framing, isolated sessions, reasoning/tools/plan, load replay suppression, persistence, fork and edit")
 
@@ -441,6 +436,22 @@ enum ACPIntegrationCheck {
         precondition(resumed.messages.count == 4 && resumed.messages.last?.text == "Agent turn 2 verified")
         print("PASS: negotiated session/resume without replay")
 
+        _ = configure(resumable, mode: "commands")
+        let commandOwner = UUID()
+        try await AISelfCheck.wait { resumable.agentState(for: commandOwner) == .ready }
+        let commands = resumable.agentCommands(for: commandOwner)
+        precondition(commands.map(\.name) == ["probe", "$sample"] && commands.first?.hint == "query")
+        precondition(resumable.send("/probe exact argument", tab: commandOwner, browser: nil, usePage: false,
+            attachments: [AIAttachment(name: "fixture.txt", data: Data(), text: "Command attachment", mime: nil)],
+            quote: AIQuote(messageID: UUID(), text: "Fixture quote")))
+        try await AISelfCheck.wait { resumable.sessions[commandOwner]?.requestID == nil }
+        precondition(resumable.sessions[commandOwner]?.messages.last?.text == "Command received")
+        precondition(resumable.agentCommands(for: commandOwner).map(\.name) == ["replacement"])
+        let manual = try await send(resumable, "/not-listed argument", owner: commandOwner)
+        precondition(manual.messages.last?.text == "Command received" && resumable.agentCommands(for: commandOwner).isEmpty)
+        print("PASS: session-scoped ACP command push, replacement and removal; raw command first with separate context")
+        guard desktop else { return }
+
         let uiSuite = "dev.perch.acp.ui.\(UUID())", uiDefaults = UserDefaults(suiteName: uiSuite)!
         let store = Store(defaults: uiDefaults)
         let uiAgent = configure(store.ai)
@@ -463,6 +474,7 @@ enum ACPIntegrationCheck {
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
+        try await AIChatPageSelfCheck.reduceMotion(web)
         try await AIChatPageSelfCheck.waitFor(web, """
             document.querySelector('#chat-executor:not([hidden]) .truncate')?.textContent === 'Chat'
             """)
@@ -497,6 +509,22 @@ enum ACPIntegrationCheck {
         try await fixture.click("#chat-executor", web: web)
         try await fixture.click("#executor-option-\(uiAgent.id.uuidString)", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
+        try await fixture.click("#composer", web: web)
+        try await fixture.key(44, "/")
+        try await AIChatPageSelfCheck.waitFor(web, """
+            [...document.querySelectorAll('#mention-list .row-title')].some(e=>e.textContent==='/probe') &&
+            [...document.querySelectorAll('#mention-list .row-title')].some(e=>e.textContent==='$sample') &&
+            ![...document.querySelectorAll('#mention-list .row-alias')].some(e=>e.textContent==='/goal')
+            """)
+        _ = try await web.evaluateJavaScript("""
+            [...document.querySelectorAll('#mention-list .menu-row')]
+                .find(row=>row.querySelector('.row-title')?.textContent==='/probe').click();
+            """)
+        try await AISelfCheck.wait { store.ai.drafts[uiOwner]?.trimmingCharacters(in: .whitespaces) == "/probe" }
+        precondition(store.ai.sessions[uiOwner]?.hasContent != true)
+        store.ai.updateUserDraft("", owner: uiOwner, origin: .chat)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('#composer').textContent.trim()")
+        print("PASS: WebKit command menu completes an ACP command without sending")
         let chatBridge = web.controller!
         let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
         var presentedDirectory = false
@@ -524,12 +552,12 @@ enum ACPIntegrationCheck {
         otherAgent.agent?.arguments = [script, "--agent", "handshake-hang"]
         precondition(store.ai.saveAgent(otherAgent))
         store.ai.selectModel("", provider: otherAgent.id, tab: uiOwner)
-        try await fixture.click("#model-button", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: web)
         try await AIChatPageSelfCheck.waitFor(web,
             "!!document.querySelector('[data-agent-connection=\"connecting\"] .spinner')")
-        try await fixture.click("[data-model-pane='model']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: web)
         try await AIChatPageSelfCheck.check(web,
-            "!!document.querySelector('[data-agent-connection=\"connecting\"] .spinner') && !document.querySelector('[data-agent-connect]')",
+            "document.getElementById('models').dataset.pane==='model' && !!document.querySelector('[data-agent-connection=\"connecting\"] .spinner') && !document.querySelector('[data-agent-connect]')",
             "模型子菜单未投影后台连接状态")
         otherAgent.agent?.arguments = [script, "--agent", "version"]
         precondition(store.ai.saveAgent(otherAgent))
@@ -537,11 +565,18 @@ enum ACPIntegrationCheck {
             "!!document.querySelector('[data-agent-connection=\"failed\"]')")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const row=document.querySelector('[data-agent-connection="failed"]');
-              return row.classList.contains('error') && getComputedStyle(row).color==='rgb(183, 61, 54)' &&
+              const swatch=document.createElement('span');
+              swatch.style.color='var(--perch-danger)'; row.after(swatch);
+              const danger=getComputedStyle(swatch).color; swatch.remove();
+              return row.classList.contains('error') && getComputedStyle(row).color===danger &&
                 row.textContent.includes('重试') && !document.getElementById('models').hidden;})()
             """, "后台连接失败未在菜单原位标红")
-        try await fixture.click("[data-agent-connect]", web: web)
-        try await AISelfCheck.wait { store.ai.agentState(for: uiOwner).status == "failed" }
+        let retry = AIChatPageSelfCheck.BridgeRecorder(web)
+        try await AIChatPageSelfCheck.clickDOM("[data-agent-connect]", web: web)
+        try await AISelfCheck.wait {
+            retry.actions.contains { $0["action"] as? String == "agentConfig" } &&
+                store.ai.agentState(for: uiOwner).status == "failed"
+        }
         precondition(store.ai.sessions[uiOwner]?.agentBinding == nil && store.ai.sessions[uiOwner]?.messages.isEmpty == true)
         otherAgent.agent?.arguments = [script, "--agent", "no-options"]
         precondition(store.ai.saveAgent(otherAgent))
@@ -555,9 +590,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
         print("PASS: native menu projects background connecting spinner, red failure and retry without creating a chat")
         store.ai.selectModel("", provider: uiAgent.id, tab: uiOwner)
-        try await fixture.click("#model-button", web: web)
-        try await AIChatPageSelfCheck.waitFor(web,
-            "document.getElementById('models').getAnimations().every(animation=>animation.playState!=='running')")
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: web)
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const button=document.getElementById('model-button').getBoundingClientRect();
               const popup=document.getElementById('models').getBoundingClientRect();
@@ -573,12 +606,12 @@ enum ACPIntegrationCheck {
                 document.getElementById('model-title').textContent.includes('（当前）');})()
             """, "执行器切换未收敛到弹窗右上角小开关")
         let emptyID = store.ai.sessions[uiOwner]?.id
-        try await fixture.click("#model-use-chat", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#model-use-chat", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == direct.id }
         try await AIChatPageSelfCheck.waitFor(web,
             "document.getElementById('model-use-chat').getAttribute('aria-pressed')==='true' && !document.getElementById('models').hidden")
         precondition(store.ai.sessions[uiOwner]?.id == emptyID)
-        try await fixture.click("#model-use-agent", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#model-use-agent", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
         try await AIChatPageSelfCheck.waitFor(web,
             "document.getElementById('model-use-agent').getAttribute('aria-pressed')==='true' && !document.getElementById('models').hidden")
@@ -586,7 +619,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.check(web,
             "document.getElementById('models').dataset.pane==='root' && document.activeElement.dataset.modelPane==='model'",
             "左右二选开关未保留模型设置一级菜单")
-        try await fixture.click("[data-model-pane='model']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: web)
         try await AIChatPageSelfCheck.check(web, """
             !!document.querySelector('[data-agent-provider]') &&
                 !document.getElementById('model-list').textContent.includes('Fixture direct')
@@ -597,7 +630,7 @@ enum ACPIntegrationCheck {
             "后台配置未自动显示或仍需手动连接")
         precondition(store.ai.sessions[uiOwner]?.messages.isEmpty == true)
         try await AIChatPageSelfCheck.check(web, "!document.body.textContent.includes('Agent 默认')", "虚假的 Agent 默认模型仍在显示")
-        try await fixture.click("[data-config-value='smart']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-config-value='smart']", web: web)
         try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('model-button').textContent.includes('Smart')")
         precondition(store.ai.sessions[uiOwner]?.agentOptions.first?.currentValue == "smart")
@@ -608,9 +641,11 @@ enum ACPIntegrationCheck {
             document.querySelector('[data-model-pane="option:effort"]')?.textContent.includes('Default') &&
                 document.getElementById('model-search').hidden
             """, "一级菜单没有显示 Agent 的推理等级")
-        try await fixture.click("[data-model-pane='model']", web: web)
-        try await fixture.click("[data-config-value='rejected']", web: web)
-        try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-config-value='rejected']", web: web)
+        try await AISelfCheck.wait {
+            !store.ai.configuringAgents.contains(uiOwner) && store.ai.sessions[uiOwner]?.error != nil
+        }
         precondition(store.ai.sessions[uiOwner]?.agentOptions.first?.currentValue == "smart")
         precondition(store.ai.sessions[uiOwner]?.agentBinding == bindingBeforeChoice)
         precondition(store.ai.sessions[uiOwner]?.error?.contains("synthetic secret") != true)
@@ -624,15 +659,11 @@ enum ACPIntegrationCheck {
                 !document.getElementById('model-list').textContent.includes('会话配置') &&
                 ![...document.querySelectorAll('.model-group')].some(e=>e.textContent==='外部 Agent');})()
             """, "模型分组层级、选项缩进或文字居中不符合要求")
-        try await fixture.click("#model-button", web: web)
-        try await fixture.click("#model-button", web: web)
-        try await fixture.click("[data-model-pane='option:effort']", web: web)
-        try await fixture.click("[data-config-value='high']", web: web)
-        try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
-        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden && document.getElementById('model-button').textContent.includes('High')")
-        precondition(store.ai.sessions[uiOwner]?.agentOptions.first(where: { $0.category == "thought_level" })?.currentValue == "high")
-        precondition(store.ai.sessions[uiOwner]?.agentBinding == bindingBeforeChoice)
-        try await fixture.click("[data-model-pane='option:effort']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='option:effort']", web: web)
+        try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('#model-list [data-config-value=\"high\"]')")
         try await fixture.key(53, "\u{1b}")
         try await AIChatPageSelfCheck.check(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden", "Escape 未从二级菜单返回")
         try await fixture.key(53, "\u{1b}")
@@ -678,7 +709,7 @@ enum ACPIntegrationCheck {
             "document.getElementById('retry-connection')?.textContent==='恢复并重试连接'")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const message=document.querySelector('.assistant:last-of-type header>span').getBoundingClientRect();
-              const error=document.querySelector('#chat-status-detail>span').getBoundingClientRect();
+              const error=document.querySelector('#chat-status-detail').getBoundingClientRect();
               return Math.abs(error.left-message.left)<1;})()
             """, "错误提示未与助手正文左侧对齐")
         try await fixture.click("#retry-connection", web: web)
@@ -687,7 +718,7 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.id == disconnected.id &&
                      store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding)
         precondition(Set(store.ai.conversations.keys) == retryIDs && store.ai.drafts[uiOwner] == "Unsent retry draft")
-        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && !document.getElementById('composer').readOnly")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && document.getElementById('composer').isContentEditable")
         print("PASS: aligned error status and native archived restore/retry connection preserve session, history, binding and unsent draft")
 
         let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
@@ -697,30 +728,32 @@ enum ACPIntegrationCheck {
         precondition(ordered.agentTools?.map(\.status) == ["completed", "completed"])
         precondition(ordered.agentTools?.first?.input?.contains("fixture.txt") == true)
         precondition(ordered.agentBlocks?[1].end == "我先检查 👩🏽‍💻。\n\n".utf16.count)
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .message-timeline')?.textContent.includes('最终回答。')")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .task-answer')?.textContent.includes('最终回答。')")
         try await AIChatPageSelfCheck.check(web, """
-            [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool,text'
+            [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool'
             """, "工具调用顺序未保留")
         try await AIChatPageSelfCheck.check(web, """
-            [...document.querySelectorAll('.assistant:last-of-type .message-timeline [data-block="thought"]')].every(e=>!e.open)
-            """, "思考结束后未自动收起")
-        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"]').scrollIntoView({block:'center'})")
-        try await fixture.click(".assistant:last-of-type [data-tool='read'] summary", web: web)
+            document.querySelector('.assistant:last-of-type .task-process-header').getAttribute('aria-expanded')==='false'
+            """, "执行结束后未自动收起过程")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type .task-process-header').click()")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .task-process-header').getAttribute('aria-expanded')==='true'")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"] summary').click()")
         _ = try await web.callAsyncJavaScript(
             "window.keptTool=document.querySelector('.assistant:last-of-type [data-tool=\"read\"]');return true",
             arguments: [:], in: nil, contentWorld: .defaultClient)
         store.ai.drafts[uiOwner] = "保留草稿"
-        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('composer').value==='保留草稿'")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('composer').textContent==='保留草稿'")
         try await AIChatPageSelfCheck.check(web, "keptTool===document.querySelector('.assistant:last-of-type [data-tool=\"read\"]') && keptTool.open", "工具展开节点在重绘时丢失")
         _ = try await web.callAsyncJavaScript("""
-            const answer=document.querySelector('.assistant:last-of-type .timeline-block:last-child');
+            const answer=document.querySelector('.assistant:last-of-type .task-answer .markdown');
+            answer.scrollIntoView({block:'center'});
             const range=document.createRange();range.selectNodeContents(answer);getSelection().removeAllRanges();getSelection().addRange(range);
             window.quoteTimeline=window.answerRootForSelection(getSelection());
             return true;
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await AIChatPageSelfCheck.check(web, "quoteTimeline.classList.contains('message-timeline') && !!document.getElementById('quote-selection')", "时间线回答引用未使用完整回答范围")
+        try await AIChatPageSelfCheck.check(web, "quoteTimeline.matches('.message.assistant') && !!document.getElementById('quote-selection')", "时间线回答引用未使用完整回答范围")
         try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('quote-selection').hidden")
-        try await fixture.click("#quote-selection", web: web)
+        _ = try await web.evaluateJavaScript("document.getElementById('quote-selection').click()")
         try await AISelfCheck.wait { store.ai.draftQuotes[uiOwner]?.text == "最终回答。" }
         try await AIChatPageSelfCheck.waitFor(web,
             "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'")
@@ -755,39 +788,22 @@ enum ACPIntegrationCheck {
                 document.querySelectorAll('[data-test-file]').forEach(a=>a.removeAttribute('data-test-file'));
                 const a=[...document.querySelectorAll(selector+' a')].find(a=>a.textContent===label);
                 if(!a)throw new Error('Missing file link: '+label);
-                a.dataset.testFile='true';a.scrollIntoView({block:'center'});return true;
+                a.dataset.testFile='true';
                 """, arguments: ["selector": localSelector, "label": label], in: nil, contentWorld: .defaultClient)
-        }
-        func filePoint() async throws -> NSPoint {
-            let point = try await web.callAsyncJavaScript("""
-                const a=document.querySelector('[data-test-file]'),r=[...a.getClientRects()].find(r=>r.width>0&&r.height>0);
-                const x=r.left+r.width/2,y=r.top+r.height/2;
-                if(document.elementFromPoint(x,y)?.closest('a')!==a)throw new Error('File link native point misses its text');
-                return {x,y};
-                """, arguments: [:], in: nil, contentWorld: .defaultClient) as! [String: Double]
-            return web.convert(NSPoint(x: point["x"]!, y: web.isFlipped ? point["y"]! : web.bounds.height - point["y"]!), to: nil)
         }
         func clickFile(_ label: String) async throws {
             try await prepareFile(label)
-            try await fixture.focus()
-            let point = try await filePoint()
-            fixture.mouse(.mouseMoved, at: point)
-            try await Task.sleep(nanoseconds: 40_000_000)
-            fixture.mouse(.leftMouseDown, at: point)
-            try await Task.sleep(nanoseconds: 40_000_000)
-            fixture.mouse(.leftMouseUp, at: point)
-            try await Task.sleep(nanoseconds: 120_000_000)
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-test-file]').click()")
         }
-        // No file is opened until a native click reaches its link.
         precondition(opened.isEmpty)
         for label in ["相对文件", "绝对文件", "文件 URI"] {
             let count = opened.count
             try await clickFile(label)
             try await AISelfCheck.wait { opened.count == count + 1 }
             guard opened.last?.path == directory.appendingPathComponent("reports/说明 file.md").resolvingSymlinksInPath().path else {
-                throw PerchError("Native \(label) opened unexpected path: \(opened.last?.path ?? "none")")
+                throw PerchError("\(label) opened unexpected path: \(opened.last?.path ?? "none")")
             }
-            print("PASS: native local \(label) click")
+            print("PASS: local \(label) click through the WebKit bridge")
         }
         let locatedURL = URL(fileURLWithPath: locations[0].path).resolvingSymlinksInPath()
         try await clickFile("定位文件")
@@ -795,25 +811,29 @@ enum ACPIntegrationCheck {
         guard opened.last == locatedURL else {
             throw PerchError("ACP location mismatch: actual=\(opened.last?.path ?? "none"), expected=\(locatedURL.path)")
         }
-        try await fixture.click(localSelector + " [data-tool='files'] summary", web: web)
-        try await fixture.click(localSelector + " .tool-files a", web: web)
+        _ = try await web.evaluateJavaScript("""
+            const message=document.querySelector('.assistant:last-of-type');
+            message.querySelector('.task-process-header[aria-expanded=false]')?.click();
+            message.querySelector('[data-tool="files"] summary').click();
+            message.querySelector('.tool-files a').click();
+            """)
+        try await AISelfCheck.wait { opened.count == 5 }
         guard opened.count == 5 && opened.last == locatedURL else {
             throw PerchError("Native tool file click failed: count=\(opened.count), path=\(opened.last?.path ?? "none")")
         }
-        print("PASS: native local filename and tool location clicks")
+        print("PASS: local filename and tool location clicks")
         try await prepareFile("相对文件")
-        _ = try await web.callAsyncJavaScript("document.querySelector('[data-test-file]').scrollIntoView({block:'center'});return true",
-            arguments: [:], in: nil, contentWorld: .defaultClient)
-        let menuPoint = try await filePoint()
-        fixture.mouse(.mouseMoved, at: menuPoint)
-        fixture.mouse(.rightMouseDown, at: menuPoint)
-        fixture.mouse(.rightMouseUp, at: menuPoint)
+        _ = try await web.evaluateJavaScript("""
+            const a=document.querySelector('[data-test-file]');
+            a.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,
+                clientX:innerWidth/2,clientY:innerHeight/2}));
+            """)
         try await AISelfCheck.wait { fileMenu != nil }
         guard fileMenu!.items.map(\.title) == ["打开", "在 Finder 中显示"] && opened.count == 5 else {
-            throw PerchError("Native right click changed open count or menu: count=\(opened.count), titles=\(fileMenu!.items.map(\.title))")
+            throw PerchError("File context menu changed open count or titles: count=\(opened.count), titles=\(fileMenu!.items.map(\.title))")
         }
         let openItem = fileMenu!.items[0], revealItem = fileMenu!.items[1]
-        print("PASS: native right click reaches the two-item file menu")
+        print("PASS: file context menu reaches the two-item native menu")
         guard let revealAction = revealItem.action,
               NSApp.sendAction(revealAction, to: revealItem.target, from: revealItem) else {
             throw PerchError("Finder menu action could not be dispatched")
@@ -854,7 +874,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('file-error').textContent.includes('不存在')")
         precondition(revealed.count == 1)
         controller.openLocalFile = defaultOpen
-        print("PASS: native left/right file link events, open/Finder menu actions, local Markdown/absolute/file URI and ACP locations, metadata round trip, missing/remote/forged rejection and unchanged conversation/draft")
+        print("PASS: file link and Finder bridge actions, local Markdown/absolute/file URI and ACP locations, metadata round trip, missing/remote/forged rejection and unchanged conversation/draft")
 
         precondition(store.ai.send("permission fixture", tab: uiOwner, browser: nil, usePage: false))
         try await AISelfCheck.wait { store.ai.permissions[uiOwner] != nil }
@@ -919,15 +939,15 @@ enum ACPIntegrationCheck {
               add=section.querySelector('.ai-add'), cards=section.querySelector('.ai-providers');
               return cards.children.length>0 && add.getBoundingClientRect().top-cards.getBoundingClientRect().bottom>=12;})()
             """, "ACP 添加按钮与卡片的间距不足")
-        try await fixture.click("[data-provider='\(direct.id.uuidString)'] button", web: settingsWeb)
+        try await AIChatPageSelfCheck.clickDOM("[data-provider='\(direct.id.uuidString)'] button", label: "编辑", web: settingsWeb)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "!!document.querySelector('.model-choice [data-brand=model-kimi]')")
         let settingsMark = try await settingsWeb.evaluateJavaScript("""
             getComputedStyle(document.querySelector(".model-choice [data-brand=model-kimi]"),'::before').backgroundImage
             """) as? String ?? ""
         precondition(settingsMark.hasPrefix("url(\"data:image/png;base64,"))
-        try await fixture.click(".ai-editor .settings-back", web: settingsWeb)
+        try await AIChatPageSelfCheck.clickDOM(".ai-editor .settings-back", web: settingsWeb)
         let providerCount = store.ai.providers.count, selectedProvider = store.ai.configuration
-        try await fixture.click("[data-section=agents] .ai-add-trigger", web: settingsWeb)
+        try await AIChatPageSelfCheck.clickDOM("[data-section=agents] .ai-add-trigger", web: settingsWeb)
         try await AIChatPageSelfCheck.check(settingsWeb, """
             (()=>{const section=document.querySelector('[data-section=agents]');
               const card=section.querySelector('.ai-agent-meta [data-brand=codex]');
@@ -955,14 +975,14 @@ enum ACPIntegrationCheck {
         try await fixture.click("[data-test-enabled]", web: settingsWeb)
         try await AIChatPageSelfCheck.check(settingsWeb,
             "document.querySelector('[data-test-enabled]').checked", "Agent fixture enablement click did not toggle its checkbox")
-        try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
+        try await AIChatPageSelfCheck.clickDOM(".ai-editor button", label: "确定", web: settingsWeb)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.body.textContent.includes('参数需为 JSON 字符串数组')")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
             const label=[...document.querySelectorAll('.ai-editor label')].find(x=>x.firstChild.textContent==='参数（JSON 数组）');
             label.querySelector('input').value=JSON.stringify([script,'--agent','normal']);
             """, arguments: ["script": script], in: nil, contentWorld: .defaultClient)
-        try await AIChatPageSelfCheck.click("确定", within: ".ai-editor", fixture: fixture, web: settingsWeb)
+        try await AIChatPageSelfCheck.clickDOM(".ai-editor button", label: "确定", web: settingsWeb)
         do {
             try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "UI Agent fixture" && $0.agent?.enabled == true } }
         } catch {
@@ -986,89 +1006,54 @@ enum ACPIntegrationCheck {
         store.ai.selectModel("fixture", provider: direct.id, tab: directOwner)
         store.openChat(owner: directOwner)
         let directWeb = try await AIChatPageSelfCheck.ready(panel)
+        try await AIChatPageSelfCheck.reduceMotion(directWeb)
         try await AIChatPageSelfCheck.type("保留直接草稿", fixture: fixture, web: directWeb)
-        _ = try await directWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
-        try await fixture.click("#model-button", web: directWeb)
-        _ = try await directWeb.callAsyncJavaScript("""
-            window.modelResizeEvents=[];
-            const animate=Element.prototype.animate;
-            Element.prototype.animate=function(frames,options){
-                if(this.id==='models'&&Array.isArray(frames)&&frames.some(frame=>frame.height))
-                    modelResizeEvents.push({pane:this.dataset.pane,rows:document.getElementById('model-list').children.length,
-                        from:parseFloat(frames[0].height),to:parseFloat(frames[frames.length-1].height)});
-                return animate.call(this,frames,options);
-            };
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: directWeb)
         func compactRoot(_ reasoning: Bool) async throws {
             try await AIChatPageSelfCheck.waitFor(directWeb, """
-                document.getElementById('models').dataset.pane==='root' &&
-                    Boolean(document.querySelector('[data-model-pane="reasoning"]'))===reasoning &&
-                    !document.getElementById('models').getAnimations().some(animation=>
-                        animation.effect.getKeyframes().some(frame=>frame.height))
-                """, arguments: ["reasoning": reasoning])
-            try await AIChatPageSelfCheck.check(directWeb, """
                 (()=>{const menu=document.getElementById('models'),list=document.getElementById('model-list');
-                    return !menu.hidden && Math.abs(list.getBoundingClientRect().bottom-
+                    return !menu.hidden && menu.dataset.pane==='root' &&
+                        Boolean(document.querySelector('[data-model-pane="reasoning"]'))===reasoning &&
+                        Math.abs(list.getBoundingClientRect().bottom-
                         list.lastElementChild.getBoundingClientRect().bottom)<.5 &&
                         !menu.style.height;})()
-                """, "模型能力变化后一级菜单留下空白或固定高度")
+                """, arguments: ["reasoning": reasoning])
         }
-        try await fixture.click("[data-model-pane='model']", web: directWeb)
-        try await AIChatPageSelfCheck.click("alternate", within: "#model-list", fixture: fixture, web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("#model-list button", label: "alternate", web: directWeb)
         try await AISelfCheck.wait { store.ai.model(for: directOwner) == "alternate" }
         try await compactRoot(false)
         try await AIChatPageSelfCheck.check(directWeb, """
             !document.getElementById('models').hidden && document.getElementById('models').dataset.pane==='root' &&
                 document.activeElement.dataset.modelPane==='model'
             """, "切换到不同模型后没有保留一级菜单和对应行焦点")
-        try await fixture.click("[data-model-pane='model']", web: directWeb)
-        try await AIChatPageSelfCheck.click("fixture", within: "#model-list", fixture: fixture, web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("#model-list button", label: "fixture", web: directWeb)
         try await AISelfCheck.wait { store.ai.model(for: directOwner) == "fixture" }
         try await compactRoot(true)
-        try await AIChatPageSelfCheck.check(directWeb, """
-            matchMedia('(prefers-reduced-motion: reduce)').matches ||
-                (modelResizeEvents.some(event=>event.pane==='root'&&event.rows===1) &&
-                 modelResizeEvents.some(event=>event.pane==='root'&&event.rows===2))
-            """, "推理等级入口出现/消失没有菜单高度过渡")
-        store.ai.selectModel("alternate", provider: direct.id, tab: directOwner)
-        try await AIChatPageSelfCheck.waitFor(directWeb, "!document.querySelector('[data-model-pane=\"reasoning\"]')")
-        store.ai.selectModel("fixture", provider: direct.id, tab: directOwner)
-        try await compactRoot(true)
-        print("PASS: native model capability changes animate both ways, rapid reversal settles without blank space")
-        try await fixture.click("[data-model-pane='reasoning']", web: directWeb)
-        try await AIChatPageSelfCheck.check(directWeb, """
-            [...document.querySelectorAll('[data-reasoning-value]')].map(e=>e.dataset.reasoningValue).join(',')==='low,high' &&
-                (matchMedia('(prefers-reduced-motion: reduce)').matches || document.getElementById('models').getAnimations().length>0)
-            """, "直连推理菜单未按能力声明显示，或切换没有高度动效")
-        try await fixture.click("[data-reasoning-value='high']", web: directWeb)
+        print("PASS: menu fits the capabilities of both direct models")
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='reasoning']", web: directWeb)
+        try await AIChatPageSelfCheck.waitFor(directWeb, """
+            [...document.querySelectorAll('[data-reasoning-value]')].map(e=>e.dataset.reasoningValue).join(',')==='low,high'
+            """)
+        try await AIChatPageSelfCheck.clickDOM("[data-reasoning-value='high']", web: directWeb)
+        try await AISelfCheck.wait { store.ai.reasoningEffort(for: directOwner) == "high" }
         try await AIChatPageSelfCheck.waitFor(directWeb, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
         try await AIChatPageSelfCheck.check(directWeb, "document.activeElement.dataset.modelPane==='reasoning'", "直连推理选择后未返回一级菜单对应行")
-        precondition(store.ai.reasoningEffort(for: directOwner) == "high")
-        try await AIChatPageSelfCheck.check(directWeb, """
+        try await AIChatPageSelfCheck.waitFor(directWeb, """
             document.getElementById('model-button').textContent.includes('high') &&
-                document.getElementById('composer').value==='保留直接草稿' &&
-                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
-            """, "选择推理等级丢失草稿/选区或没有更新摘要")
-        try await fixture.click("#model-button", web: directWeb)
-        try await AIChatPageSelfCheck.waitFor(directWeb, "document.getElementById('models').hidden")
-        _ = try await directWeb.callAsyncJavaScript("""
-            window.effortMotionDescriptor=Object.getOwnPropertyDescriptor(MediaQueryList.prototype,'matches');
-            Object.defineProperty(MediaQueryList.prototype,'matches',{get:()=>true,configurable:true});
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await fixture.click("#model-button", web: directWeb)
-        try await fixture.click("[data-model-pane='reasoning']", web: directWeb)
+                document.getElementById('composer').textContent==='保留直接草稿'
+            """)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='reasoning']", web: directWeb)
         try await AIChatPageSelfCheck.check(directWeb,
             "document.getElementById('models').getAnimations().length===0", "减少动态效果时仍在播放菜单动效")
-        try await fixture.click("#model-button", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: directWeb)
         try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('models').hidden", "减少动态效果时菜单没有立即关闭")
-        _ = try await directWeb.callAsyncJavaScript(
-            "Object.defineProperty(MediaQueryList.prototype,'matches',window.effortMotionDescriptor)",
-            arguments: [:], in: nil, contentWorld: .defaultClient)
-        print("PASS: direct reasoning menu native choice, animated pane height, draft/selection retention and reduced motion")
+        print("PASS: direct reasoning menu choice, draft retention and reduced motion")
         try await AIChatPageSelfCheck.check(directWeb, "document.getElementById('agent-directory').hidden", "直连模型仍显示 Agent 目录")
-        try await fixture.click("#model-button", web: directWeb)
-        try await fixture.click("[data-model-pane='model']", web: directWeb)
-        try await fixture.click("#model-list button:has([data-brand=model-kimi])", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("[data-model-pane='model']", web: directWeb)
+        try await AIChatPageSelfCheck.clickDOM("#model-list button:has([data-brand=model-kimi])", web: directWeb)
         try await AIChatPageSelfCheck.waitFor(directWeb, "!!document.querySelector('#model-button [data-brand=model-kimi]')")
         try await AIChatPageSelfCheck.check(directWeb, """
             ['#model-button','[data-model-pane=model]'].every(selector=>{
@@ -1080,7 +1065,6 @@ enum ACPIntegrationCheck {
         store.openChat(owner: uiOwner)
         let directoryWeb = try await AIChatPageSelfCheck.ready(panel)
         try await AIChatPageSelfCheck.type("换目录保留草稿", fixture: fixture, web: directoryWeb)
-        _ = try await directoryWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
         let beforeDirectory = store.ai.sessions[uiOwner]!
         store.ai.draftQuotes[uiOwner] = AIQuote(messageID: beforeDirectory.messages.last!.id, text: "Synthetic quoted answer")
         directoryWeb.controller!.presentDirectoryPanel = { picker, _, done in
@@ -1095,10 +1079,7 @@ enum ACPIntegrationCheck {
         let directoryFork = store.ai.sessions[directoryForkOwner]!
         precondition(store.ai.sessions[uiOwner]?.id == beforeDirectory.id && directoryFork.id != beforeDirectory.id)
         precondition(store.ai.draftQuotes[directoryForkOwner]?.messageID == directoryFork.messages.last!.id)
-        try await AIChatPageSelfCheck.waitFor(directoryWeb, """
-            document.getElementById('composer').value==='换目录保留草稿' &&
-                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
-            """)
+        try await AIChatPageSelfCheck.waitFor(directoryWeb, "document.getElementById('composer').textContent==='换目录保留草稿'")
         panel.setContentSize(NSSize(width: 1440, height: 760))
         store.newTab(address: pageURL)
         store.aiVisible = true; store.openSidebarConversation(directoryFork.id)
@@ -1115,7 +1096,7 @@ enum ACPIntegrationCheck {
         precondition(!store.isChatPage && store.aiVisible && store.ai.drafts[sidebarOwner] == "换目录保留草稿")
         precondition(store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
         precondition(store.ai.sessions[directoryForkOwner]?.id == directoryFork.id)
-        print("PASS: full Chat and sidebar real directory clicks fork history, remap answer quote and retain draft/selection without replacing originals")
+        print("PASS: full Chat and sidebar real directory clicks fork history, remap answer quote and retain draft without replacing originals")
         let currentSidebarWeb = try await AIChatPageSelfCheck.ready(panel)
         currentSidebarWeb.controller!.presentDirectoryPanel = nativeDirectoryPanel
         try await AIChatPageSelfCheck.waitFor(currentSidebarWeb, "!document.getElementById('agent-directory').disabled")

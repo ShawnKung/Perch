@@ -42,7 +42,8 @@
 ```sh
 make build           # 构建当前机器架构的 build/Perch.app
 make test            # 编译、签名校验、隔离数据自检
-make check           # 完整回归
+make check           # 发布回归
+make check-desktop   # 桌面交互回归（需已解锁的 macOS 桌面）
 make test-web        # 网页、标签与滚动
 make test-navigation # 导航与 History API
 make test-ai         # AI 合成接口与交互

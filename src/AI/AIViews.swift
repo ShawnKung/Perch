@@ -525,7 +525,7 @@ struct AIChatSidebar: View {
                             .frame(width: 25, height: 25)
                     }) { dismiss in
                         PerchDropdownRow(action: { dismiss(); confirmClearArchive = true }) {
-                            Label("清空归档", systemImage: "trash").foregroundStyle(.red)
+                            Label("清空归档", systemImage: "trash").foregroundStyle(Style.danger)
                         }
                     }.accessibilityLabel("归档管理").toolbarHint("归档管理")
                         .disabled(ai.archivedConversations.isEmpty)
@@ -551,7 +551,7 @@ struct AIChatSidebar: View {
         let visible = showArchived == archived
         return AIHistoryList(conversations: records, active: ai.sessions[tab]?.id,
                           open: { store.openChat(conversation: $0) },
-                          delete: { if archived { ai.deleteConversations($0) } else { ai.archiveConversations($0) } },
+                          delete: { if archived { ai.deleteConversations($0) } else { store.archiveChatConversations($0) } },
                           fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id) } },
                           archived: archived, restore: { ai.restoreConversations($0) },
                           newChat: newChat,
@@ -624,7 +624,7 @@ final class AIComposerTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if showsPlaceholder {
-            NSAttributedString(string: "输入问题，@ 引用标签页", attributes: [
+            NSAttributedString(string: "输入问题，/ 调用指令，@ 引用标签页或图片", attributes: [
                 .font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(Style.muted)
             ]).draw(at: NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 5),
                                y: textContainerInset.height))

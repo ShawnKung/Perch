@@ -133,10 +133,11 @@ enum HistoryPageSelfCheck {
         try await AISelfCheck.wait { web.url == HistoryPage.url && !web.isLoading }
         try await wait("document.getElementById('search').value==='needle' && document.querySelectorAll('.row.selected').length===1")
         try await fixture.click("#select-all", web: web)
-        try await wait("document.querySelectorAll('.row.selected').length===2")
+        try await wait("document.querySelectorAll('.row.selected').length===2 && !document.getElementById('delete').disabled")
         try await fixture.click("#delete", web: web)
         try await wait("document.getElementById('confirmation').open")
         try await fixture.click("#cancel-delete", web: web)
+        try await wait("!document.getElementById('confirmation').open && !document.getElementById('delete').disabled")
         precondition(store.history.count == 3)
         try await fixture.click("#delete", web: web)
         try await fixture.click("#confirm-delete", web: web)
@@ -145,12 +146,12 @@ enum HistoryPageSelfCheck {
         try await wait("!document.getElementById('empty').hidden")
         print("PASS: native search input, checkbox hit areas, selection retention, back navigation, cross-page rejection and confirmed filtered deletion")
 
-        try await fixture.click("#recording", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#recording", web: web)
         try await AISelfCheck.wait { !store.settings.historyRecordingEnabled }
         store.recordVisit(title: "Should not record", address: "http://127.0.0.1:9/paused")
         precondition(store.history.count == 1 && !Store(defaults: defaults).settings.historyRecordingEnabled)
         try await wait("!document.getElementById('paused').hidden")
-        try await fixture.click("#recording", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#recording", web: web)
         try await AISelfCheck.wait { store.settings.historyRecordingEnabled }
         store.recordVisit(title: "Needle new", address: "http://127.0.0.1:9/new")
         try await wait("document.querySelectorAll('.row').length===1")
@@ -165,8 +166,7 @@ enum HistoryPageSelfCheck {
         let scrolled = try await web.evaluateJavaScript("scrollY") as! Double
         precondition(scrolled > 0)
         store.newTab(); store.activate(owner)
-        try await AIChatPageSelfCheck.check(web, "Math.abs(scrollY-expected)<2", "History scroll position changed",
-                                           arguments: ["expected": scrolled])
+        try await AIChatPageSelfCheck.waitFor(web, "Math.abs(scrollY-expected)<2", arguments: ["expected": scrolled])
         try await type("batch")
         try await fixture.click("#select-all", web: web)
         try await check("document.getElementById('count').textContent==='已选择 105 条'", "Select-all omitted unloaded results")
@@ -180,7 +180,7 @@ enum HistoryPageSelfCheck {
         try await wait("!document.getElementById('empty').hidden && document.getElementById('clear').disabled")
         precondition(Store(defaults: defaults).history.isEmpty)
         store.applyHotkeys = { _ in throw PerchError("Synthetic settings failure") }
-        try await fixture.click("#recording", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#recording", web: web)
         try await wait("!document.getElementById('error').hidden && document.getElementById('recording').checked")
         precondition(store.settings.historyRecordingEnabled)
         store.applyHotkeys = nil

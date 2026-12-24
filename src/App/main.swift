@@ -14,6 +14,10 @@ enum Style {
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
     static var windowBody: Color { Color(PerchTheme.shared.selection.windowBody) }
+    static let danger = Color(red: 207 / 255, green: 34 / 255, blue: 46 / 255)
+    static let dangerSurface = Color(red: 255 / 255, green: 242 / 255, blue: 240 / 255)
+    static let dangerBorder = Color(red: 255 / 255, green: 206 / 255, blue: 203 / 255)
+    static let dangerHover = Color(red: 255 / 255, green: 221 / 255, blue: 217 / 255)
     static let chromeRadius: CGFloat = 8
 }
 
@@ -837,6 +841,12 @@ final class Store: ObservableObject {
     @Published private(set) var updatePhase: UpdatePhase = .idle
     @Published private(set) var updateDownloadProgress: Double?
     @Published private(set) var confirmingUpdate = false
+    @Published private(set) var recentReleases: [UpdateCheck.Release] = []
+    @Published private(set) var recentReleasesHasMore = false
+    @Published private(set) var loadingMoreReleases = false
+    @Published private(set) var releaseHistoryError: String?
+    private var recentReleasesPage = 0
+    private var loadMoreReleasesTask: Task<Void, Never>?
     private var preparedUpdate: PreparedUpdate?
     private var updateTask: Task<Void, Never>?
     private var updateDownloadTask: Task<Void, Never>?
@@ -936,15 +946,24 @@ final class Store: ObservableObject {
         updateTimer?.invalidate()
         updateTimer = nil
         updateTask = Task { @MainActor [weak self] in
-            let result: Result<UpdateCheck.Release?, Error>
-            do { result = .success(try await UpdateCheck.latestRelease(current: current, session: session)) }
+            let result: Result<UpdateCheck.CheckResult, Error>
+            do { result = .success(try await UpdateCheck.checkForUpdate(current: current, session: session)) }
             catch { result = .failure(error) }
             guard !Task.isCancelled, let self else { return }
             UpdateSchedule.recordCheck(at: Date(), in: self.defaults)
             switch result {
-            case .success(let latest):
+            case .success(let check):
+                let latest = check.latest
                 if latest?.tag != self.availableUpdate?.tag { self.resetPendingUpdate() }
                 self.availableUpdate = latest
+                self.loadMoreReleasesTask?.cancel()
+                self.loadMoreReleasesTask = nil
+                self.loadingMoreReleases = false
+                self.recentReleases = check.page.releases
+                self.recentReleasesHasMore = check.page.hasMore
+                self.recentReleasesPage = check.page.releases.isEmpty ? 0 : 1
+                self.releaseHistoryError = nil
+                self.saveReleaseHistory()
                 if manual && latest == nil { self.updateCheckMessage = "当前已是最新版本" }
                 if latest != nil, self.updatePhase == .idle { self.downloadUpdate() }
             case .failure(let error):
@@ -953,6 +972,42 @@ final class Store: ObservableObject {
             self.checkingUpdate = false
             self.updateTask = nil
             self.scheduleNextUpdateCheck()
+        }
+    }
+
+    private func saveReleaseHistory() {
+        let history = UpdateCheck.ReleaseHistory(releases: recentReleases, hasMore: recentReleasesHasMore,
+                                                 pages: recentReleasesPage, fetchedAt: Date())
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: UpdateCheck.historyCacheKey)
+        }
+    }
+
+    func loadMoreReleases(current: String = UpdateCheck.currentVersion, session: URLSession? = nil) {
+        guard !loadingMoreReleases, recentReleasesHasMore, recentReleasesPage > 0 else { return }
+        let nextPage = recentReleasesPage + 1
+        let requestSession = session ?? updateSession
+        loadingMoreReleases = true
+        releaseHistoryError = nil
+        loadMoreReleasesTask?.cancel()
+        loadMoreReleasesTask = Task { @MainActor [weak self] in
+            let result: Result<UpdateCheck.ReleasePage, Error>
+            do { result = .success(try await UpdateCheck.releases(page: nextPage, current: current, session: requestSession)) }
+            catch { result = .failure(error) }
+            guard let self, !Task.isCancelled, self.recentReleasesPage == nextPage - 1 else { return }
+            switch result {
+            case .success(let page):
+                let existing = Set(self.recentReleases.map(\.tag))
+                self.recentReleases += page.releases.filter { !existing.contains($0.tag) }
+                self.recentReleasesHasMore = page.hasMore
+                self.recentReleasesPage = nextPage
+                self.releaseHistoryError = nil
+                self.saveReleaseHistory()
+            case .failure(let error):
+                self.releaseHistoryError = "加载更多版本失败：\(error.localizedDescription)"
+            }
+            self.loadingMoreReleases = false
+            self.loadMoreReleasesTask = nil
         }
     }
     func cancelUpdateCheck() {
@@ -1147,6 +1202,13 @@ final class Store: ObservableObject {
         ai.classifyWebConversations(owners: Set(savedPages.filter { !$0.isHome && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
         for tab in tabs { icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         history = restore([Visit].self, key: "history") ?? []
+        if let data = defaults.data(forKey: UpdateCheck.historyCacheKey),
+           let cached = try? JSONDecoder().decode(UpdateCheck.ReleaseHistory.self, from: data),
+           !cached.releases.isEmpty {
+            recentReleases = cached.releases
+            recentReleasesHasMore = cached.hasMore
+            recentReleasesPage = cached.pages
+        }
         importedBookmarks = restore([String: [BookmarkNode]].self, key: "importedBookmarks") ?? [:]
         bookmarkFolders = restore([BookmarkFolder].self, key: "bookmarkFolders") ?? []
         if let raw = defaults.string(forKey: "selectedTab"), let id = UUID(uuidString: raw), tabs.contains(where: { $0.id == id }) {
@@ -1458,6 +1520,11 @@ final class Store: ObservableObject {
         }
         ai.draftQuotes[chatOwner] = quote
         ai.composerFocusRequests[chatOwner] = UUID()
+    }
+    func archiveChatConversations(_ ids: Set<UUID>) {
+        let archivesCurrent = ai.sessions[chatOwner].map { ids.contains($0.id) && $0.isArchived != true } ?? false
+        ai.archiveConversations(ids)
+        if archivesCurrent { newChat() }
     }
     func newChat(group: AIHistoryGroup? = nil) {
         let previous = chatOwner
@@ -2710,10 +2777,12 @@ final class WebPageContainer: NSView {
 
 struct BrowserAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var browser: Browser
     @ObservedObject var store: Store
     let tabID: UUID
     let fit: WindowToolbarFit
+    @State private var addressFocused = false
 
     private func closeBookmarkEditor() {
         if store.bookmarkEditRequest?.ownerID == tabID { store.bookmarkEditRequest = nil }
@@ -2736,7 +2805,8 @@ struct BrowserAddressBar: View {
                     }
                 }
                 HStack(spacing: 0) {
-                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address)
+                    AddressEntry(store: store, currentAddress: browser.address, ownerTab: tabID, visible: fit.address,
+                                 onFocusChange: { addressFocused = $0 })
                         .resetToolbarHintOnHover()
                     if fit.address { ZoomAddressButton(zoom: store.pageZoom, key: store.zoomKey(for: tabID)) }
                     if fit.password {
@@ -2754,7 +2824,12 @@ struct BrowserAddressBar: View {
                         .background(BookmarkEditorAnchor(store: store, ownerID: tabID))
                         .padding(.trailing, 3)
                     }
-                }.background(Style.hover, in: Capsule())
+                }.background(addressFocused ? Style.paper : Style.hover, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Style.accent.opacity(0.35), lineWidth: 1)
+                            .opacity(addressFocused ? 1 : 0).allowsHitTesting(false)
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: addressFocused)
                     .overlay(alignment: .bottomLeading) {
                         if browser.loading {
                             let progress = min(max(browser.progress.isFinite ? browser.progress : 0, 0), 1)
@@ -2774,23 +2849,28 @@ struct BrowserAddressBar: View {
 
 struct HomeAddressBar: View {
     @ObservedObject private var theme = PerchTheme.shared
-    private let entry: AddressEntry
-    private let visible: Bool
-    private let zoom: PageZoom
-    private let zoomKey: String
-    init(store: Store, tabID: UUID, address: String = "", visible: Bool) {
-        self.visible = visible
-        zoom = store.pageZoom
-        zoomKey = PageZoom.key(for: address) ?? PageZoom.home
-        entry = AddressEntry(store: store, currentAddress: address, homeTab: address.isEmpty ? tabID : nil, ownerTab: tabID,
-                             visible: visible)
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let store: Store
+    let tabID: UUID
+    var address = ""
+    let visible: Bool
+    @State private var addressFocused = false
     var body: some View {
+        let homeTab: UUID? = address.isEmpty ? tabID : nil
+        let zoom = store.pageZoom
+        let zoomKey = PageZoom.key(for: address) ?? PageZoom.home
         HStack(spacing: 0) {
-            entry.id(entry.homeTab).resetToolbarHintOnHover()
+            AddressEntry(store: store, currentAddress: address, homeTab: homeTab, ownerTab: tabID,
+                         visible: visible, onFocusChange: { addressFocused = $0 })
+                .id(homeTab).resetToolbarHintOnHover()
             if visible { ZoomAddressButton(zoom: zoom, key: zoomKey) }
         }
-            .background(Style.hover, in: Capsule())
+            .background(addressFocused ? Style.paper : Style.hover, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Style.accent.opacity(0.35), lineWidth: 1)
+                    .opacity(addressFocused ? 1 : 0).allowsHitTesting(false)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: addressFocused)
             .toolbarAddressVisibility(visible)
     }
 }
@@ -3398,8 +3478,8 @@ final class Panel: NSPanel {
                 // Handle the first click before it starts tracking a caret position.
                 cancelPendingFieldSelection()
                 field.selectText(nil)
-                if let editor = field.currentEditor() as? NSTextView {
-                    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+                if field.currentEditor() is NSTextView {
+                    field.applyPreferredSelection()
                     consumedAddressClick = true
                     return
                 }
@@ -4084,7 +4164,8 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     Task { @MainActor in
         do {
             try await ACPIntegrationCheck.run(python: CommandLine.arguments[index + 1],
-                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3])
+                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3],
+                desktop: CommandLine.arguments.contains("--desktop"))
             exit(0)
         } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
@@ -4296,7 +4377,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     app.setActivationPolicy(.regular)
     Task { @MainActor in
         app.activate(ignoringOtherApps: true)
-        do { try await AISelfCheck.run(baseURL: CommandLine.arguments[index + 1]); exit(0) }
+        do {
+            try await AISelfCheck.run(baseURL: CommandLine.arguments[index + 1],
+                                       desktop: CommandLine.arguments.contains("--desktop"))
+            exit(0)
+        }
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()

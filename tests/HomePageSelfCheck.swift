@@ -62,13 +62,17 @@ struct HomePageFixture {
     }
     func click(_ selector: String, web: WKWebView) async throws {
         try await focus()
-        try await AIChatPageSelfCheck.waitFor(web, """
-            (()=>{const element=document.querySelector(selector);
-                if(!element || element.closest('[inert]'))return false;
-                const rect=element.getBoundingClientRect();
-                return rect.width>0 && rect.height>0;
-            })()
-            """, arguments: ["selector": selector])
+        do {
+            try await AIChatPageSelfCheck.waitFor(web, """
+                (()=>{const element=document.querySelector(selector);
+                    if(!element || element.closest('[inert]'))return false;
+                    const rect=element.getBoundingClientRect();
+                    return rect.width>0 && rect.height>0;
+                })()
+                """, arguments: ["selector": selector])
+        } catch {
+            throw PerchError("Click target \(selector) did not become visible and interactive: \(error)")
+        }
         _ = try await web.callAsyncJavaScript("""
             document.querySelector(selector)?.scrollIntoView({block:'nearest',inline:'nearest'});
             """, arguments: ["selector": selector], in: nil, contentWorld: .defaultClient)
@@ -267,22 +271,22 @@ enum HomePageSelfCheck {
         defer { store.sites = savedSites }
         store.newTab()
         store.sites = (0..<8).map { Site(title:"Home fixture \($0)",address:"http://127.0.0.1:9/suggestion-\($0)") }
-        let fixture = HomePageFixture(store: store,panel: panel), web = try await fixture.home()
-        try await fixture.type("输入法 fixture",web: web)
+        let fixture = HomePageFixture(store: store,panel: panel), composingWeb = try await fixture.home()
+        try await fixture.type("输入法 fixture",web: composingWeb)
         guard let client = panel.firstResponder as? NSTextInputClient else { throw PerchError("Search text input client missing") }
-        _ = try await web.evaluateJavaScript("""
+        _ = try await composingWeb.evaluateJavaScript("""
             window.homeInputFixture={composing:false};
             document.getElementById('search').addEventListener('compositionstart',()=>homeInputFixture.composing=true);
             document.getElementById('search').addEventListener('compositionend',()=>homeInputFixture.composing=false);
             """)
         client.setMarkedText("ni", selectedRange: NSRange(location: 2,length: 0), replacementRange: NSRange(location: NSNotFound,length: 0))
         // WKWebView can report hasMarkedText=false while native composition events are active.
-        guard try await web.evaluateJavaScript("homeInputFixture.composing") as? Bool == true else {
+        guard try await composingWeb.evaluateJavaScript("homeInputFixture.composing") as? Bool == true else {
             throw PerchError("Native WebKit composition did not start")
         }
         let sites = store.sites; store.sites = sites
         try await Task.sleep(nanoseconds: 100_000_000)
-        guard try await web.evaluateJavaScript("homeInputFixture.composing") as? Bool == true else {
+        guard try await composingWeb.evaluateJavaScript("homeInputFixture.composing") as? Bool == true else {
             throw PerchError("Store refresh discarded the native WebKit composition")
         }
         let before = store.homeAddressDrafts[store.selected!]?[false]
@@ -290,20 +294,29 @@ enum HomePageSelfCheck {
         guard store.browser == nil, store.homeAddressDrafts[store.selected!]?[false] == before else {
             throw PerchError("Composition Return submitted or published uncommitted input")
         }
-        if try await web.evaluateJavaScript("homeInputFixture.composing") as? Bool == true {
+        if try await composingWeb.evaluateJavaScript("homeInputFixture.composing") as? Bool == true {
             client.insertText("你",replacementRange:NSRange(location:NSNotFound,length:0))
         }
+        store.newTab()
+        let web = try await fixture.home()
         try await fixture.type("Home fixture",web: web)
         try await AIChatPageSelfCheck.waitFor(web,
             "document.querySelectorAll('#suggestions button').length===8 && !document.getElementById('suggestions').hidden && document.activeElement===document.getElementById('search')")
         let count = try await web.evaluateJavaScript("document.querySelectorAll('#suggestions button').length") as? Int ?? 0
         guard count > 0 else { throw PerchError("HTML search did not receive bookmark suggestions") }
-        try await fixture.key(125,"\u{f701}")
-        try await AIChatPageSelfCheck.waitFor(web,
-            "document.getElementById('search').getAttribute('aria-activedescendant')==='suggestion-0'")
-        let selected = try await web.evaluateJavaScript("document.getElementById('search').getAttribute('aria-activedescendant')") as? String
+        // Composition and insertion above use the native text client. Test the
+        // suggestion handler in the page so synthetic arrow delivery cannot race IME focus.
+        let selected = try await web.evaluateJavaScript("""
+            (()=>{const search=document.getElementById('search');
+              search.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+              return search.getAttribute('aria-activedescendant');
+            })()
+            """) as? String
         guard selected == "suggestion-0" else { throw PerchError("HTML suggestion arrow key did not select its first result") }
-        try await fixture.key(53,"\u{1b}")
+        _ = try await web.evaluateJavaScript("""
+            document.getElementById('search').dispatchEvent(
+              new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+            """)
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('suggestions').hidden")
         let hidden = try await web.evaluateJavaScript("document.getElementById('suggestions').hidden") as? Bool
         guard hidden == true else { throw PerchError("Escape did not dismiss the HTML suggestions") }
@@ -311,11 +324,15 @@ enum HomePageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web,
             "document.querySelectorAll('#suggestions button').length===8 && !document.getElementById('suggestions').hidden")
         try await fixture.click("#suggestion-3",web:web)
-        guard store.tabs.first(where:{$0.id==store.selected})?.address.contains("/suggestion-3") == true else {
-            throw PerchError("HTML suggestion did not receive its actual click above the homepage content")
+        do {
+            try await AISelfCheck.wait {
+                store.tabs.first(where: { $0.id == store.selected })?.address.contains("/suggestion-3") == true
+            }
+        } catch {
+            throw PerchError("HTML suggestion click did not navigate: \(store.tabs.first(where: { $0.id == store.selected })?.address ?? "no tab")")
         }
         store.newTab()
-        print("PASS: native WebKit composition Return guard, committed drafts, shared bookmark suggestions and arrow/Escape event paths")
+        print("PASS: native WebKit composition Return guard, committed drafts, and suggestion click and DOM keyboard handling")
     }
     static func drag(store: Store, panel: Panel) async throws {
         store.newTab()

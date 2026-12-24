@@ -30,6 +30,13 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     private var subscriptions = Set<AnyCancellable>()
     var onRouteChanged: ((URL) -> Void)?
     private var activeURL: URL?
+    private static let releaseDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
     var errors: [SettingsRoute: String] = [:]
     var error: String {
         get { SettingsRoute(web?.url).flatMap { errors[$0] } ?? "" }
@@ -130,6 +137,10 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                               store.$availableUpdate.map { _ in () }.eraseToAnyPublisher(),
                               store.$updatePhase.map { _ in () }.eraseToAnyPublisher(),
                               store.$updateDownloadProgress.map { _ in () }.eraseToAnyPublisher(),
+                              store.$recentReleases.map { _ in () }.eraseToAnyPublisher(),
+                              store.$recentReleasesHasMore.map { _ in () }.eraseToAnyPublisher(),
+                              store.$loadingMoreReleases.map { _ in () }.eraseToAnyPublisher(),
+                              store.$releaseHistoryError.map { _ in () }.eraseToAnyPublisher(),
                               store.$sites.map { _ in () }.eraseToAnyPublisher(),
                               store.$tabGroups.map { _ in () }.eraseToAnyPublisher(),
                               store.$bookmarkFolders.map { _ in () }.eraseToAnyPublisher(),
@@ -180,7 +191,18 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
         ]
         if let receipt { state["receipt"] = receipt }
         switch route {
-        case .about: state["releaseNotes"] = store.availableUpdate?.notesHTML ?? ""
+        case .about:
+            state["releases"] = store.recentReleases.map { release in
+                [
+                    "tag": release.tag,
+                    "version": release.version,
+                    "notes": release.notesHTML ?? "",
+                    "date": release.publishedAt.map(Self.releaseDayFormatter.string(from:)) ?? ""
+                ] as [String: String]
+            }
+            state["releasesHasMore"] = store.recentReleasesHasMore
+            state["loadingMoreReleases"] = store.loadingMoreReleases
+            state["releasesError"] = store.releaseHistoryError ?? ""
         case .ai: state["ai"] = aiState(store.ai)
         case .bookmarks: state["library"] = bookmarkState(store)
         case .passwords:
@@ -211,6 +233,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             case (.about, "source"): NSWorkspace.shared.open(UpdateCheck.repositoryURL)
             case (.about, "release"):
                 store.performUpdateAction()
+            case (.about, "moreReleases"):
+                store.loadMoreReleases()
             case (.appearance, "previewTheme"):
                 if let raw = body["theme"] as? String, let color = ThemeColor(rawValue: raw) {
                     previewingTheme = true

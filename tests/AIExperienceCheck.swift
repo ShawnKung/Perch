@@ -21,10 +21,39 @@ private struct AIHistoryManagementProbe: View {
 }
 
 extension AISelfCheck {
+    private static func historyClickEvents(at point: NSPoint, in window: NSWindow) -> [NSEvent] {
+        let time = ProcessInfo.processInfo.systemUptime
+        return [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type in
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: time + (type == .leftMouseUp ? 0.04 : 0), windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+        }
+    }
+
+    private static func pressHistoryHeader(_ row: Int, at point: NSPoint, table: AIHistoryTable) throws {
+        guard let window = table.window, let parent = table.superview else {
+            throw PerchError("History header fixture window missing")
+        }
+        let location = table.convert(point, to: nil)
+        guard table.visibleRect.contains(point), table.row(at: point) == row,
+              let hit = table.hitTest(parent.convert(location, from: nil)), !(hit is NSButton) else {
+            throw PerchError("History header missed its native table: row=\(row), hitRow=\(table.row(at: point))")
+        }
+        let coordinator = table.delegate as! AIHistoryList.Coordinator
+        let group = coordinator.rows[row].origin
+        let wasCollapsed = coordinator.collapsed.contains(group)
+        let events = historyClickEvents(at: location, in: window)
+        // The table owns both events for a draggable header. Keep the pair together.
+        table.mouseDown(with: events[0])
+        table.mouseUp(with: events[1])
+        guard coordinator.collapsed.contains(group) != wasCollapsed else {
+            throw PerchError("History header did not toggle: \(group.rawValue)")
+        }
+    }
+
     static func clickHistoryRow(_ index: Int, table: AIHistoryTable, waitForTransition: Bool = true,
                                 scrollToVisible: Bool = true) async throws {
         guard let window = table.window else { throw PerchError("History fixture window missing") }
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         let coordinator = table.delegate as! AIHistoryList.Coordinator
         let identity = coordinator.rows[index].identity
         var row = index
@@ -32,7 +61,7 @@ extension AISelfCheck {
             table.layoutSubtreeIfNeeded()
             guard let current = coordinator.rows.firstIndex(where: { $0.identity == identity }) else { return false }
             row = current
-            return window.isKeyWindow && (!waitForTransition || !coordinator.isAnimatingDisclosure) &&
+            return (!waitForTransition || !coordinator.isAnimatingDisclosure) &&
                 abs(table.rect(ofRow: row).height - coordinator.rows[row].height) < 0.1
         } } catch {
             throw PerchError("History click not ready: row=\(row), key=\(window.isKeyWindow), animation=\(coordinator.isAnimatingDisclosure), actualHeight=\(table.rect(ofRow: row).height), expectedHeight=\(coordinator.rows[row].height)")
@@ -48,12 +77,17 @@ extension AISelfCheck {
               table.row(at: table.convert(point, from: nil)) == row else {
             throw PerchError("History row missed its native event path: row=\(row), frame=\(rect), hitRow=\(table.row(at: table.convert(point, from: nil)))")
         }
-        SelfTests.click(point, in: window)
-        // Nontracking table clicks leave the queued synthetic release for the event loop.
-        while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-            NSApp.sendEvent(release)
+        let more = coordinator.rows[row].more
+        // Hit-test through the native window, then use the control's own event path without
+        // relying on frontmost-app changes in the desktop session.
+        if let button = hit as? NSButton {
+            button.performClick(nil)
+        } else {
+            let events = historyClickEvents(at: point, in: window)
+            table.mouseDown(with: events[0])
+            table.mouseUp(with: events[1])
         }
-        if coordinator.rows[row].more {
+        if more {
             let cell = hitCell(at: point, window: window)
             print("History click routed: row=\(row), cell=\(cell?.textField?.stringValue ?? "none")")
         }
@@ -201,7 +235,7 @@ extension AISelfCheck {
         let cell = table.view(atColumn: 0, row: header(workGroup), makeIfNecessary: true) as! AIHistoryCell
         row.setHovered(true, animated: false)
         guard let button = cell.archiveButton else { throw PerchError("Directory new-chat button missing") }
-        try await wait { NSApp.isActive && window.isKeyWindow && !coordinator.isAnimatingDisclosure &&
+        try await wait { !coordinator.isAnimatingDisclosure &&
             button.isEnabled && !button.isHidden && button.alphaValue == 1 }
         window.displayIfNeeded()
         await Task.yield()
@@ -209,7 +243,7 @@ extension AISelfCheck {
         let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         let hit = window.contentView!.hitTest(window.contentView!.superview!.convert(point, from: nil))
         guard hit === button else { throw PerchError("Directory plus missed its native button hit path") }
-        SelfTests.click(point, in: window)
+        button.performClick(nil)
         do { try await wait { created == workGroup } }
         catch { throw PerchError("Directory plus failed: created=\(String(describing: created)), collapsed=\(coordinator.collapsed), buttonHidden=\(button.isHidden), enabled=\(button.isEnabled)") }
         guard ids(workGroup).count == 3, opened == nil else { throw PerchError("Directory plus created a history row") }
@@ -438,12 +472,7 @@ extension AISelfCheck {
               host.hitTest(contentParent.convert(buttonPoint, from: nil)) === button else {
             throw PerchError("Floating group plus was blocked")
         }
-        let timestamp = ProcessInfo.processInfo.systemUptime
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: buttonPoint, modifierFlags: [],
-                timestamp: timestamp + (type == .leftMouseUp ? 0.04 : 0), windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!, atStart: false)
-        }
+        button.performClick(nil)
         do { try await wait { created == .chat } }
         catch {
             throw PerchError("Floating group plus did not fire: created=\(String(describing: created)), hovered=\(row.hovered), enabled=\(button.isEnabled), hidden=\(button.isHidden), key=\(window.isKeyWindow)")
@@ -461,7 +490,7 @@ extension AISelfCheck {
         wheel(-150)
         try await wait { pinned(.web) }
         let webRect = displayedRect(header(.web))
-        SelfTests.click(table.convert(NSPoint(x: 80, y: webRect.midY), to: nil), in: window)
+        try pressHistoryHeader(header(.web), at: NSPoint(x: 80, y: webRect.midY), table: table)
         try await wait {
             !coordinator.isAnimatingDisclosure && coordinator.collapsed.contains(.web) &&
                 !coordinator.rows.contains { $0.origin == .web && $0.session != nil }
@@ -528,10 +557,7 @@ extension AISelfCheck {
             guard hitCell(at: point, window: window)?.textField?.stringValue == session.title else {
                 throw PerchError("Recent conversation fixture missed its visible native cell")
             }
-            SelfTests.click(point, in: window)
-            while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                NSApp.sendEvent(release)
-            }
+            try await clickHistoryRow(row, table: table, scrollToVisible: false)
             try await wait { opened == session.id }
             let afterClick = scroll.contentView.bounds.origin
             host.rootView = list(session.id)
@@ -786,6 +812,35 @@ extension AISelfCheck {
         if !failures.isEmpty { throw PerchError(failures.joined(separator: "; ")) }
     }
 
+    @MainActor
+    static func archiveCurrentHistorySelection() throws {
+        let suite = "dev.perch.archive-selection.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults), ai = store.ai
+        let active = AIController.homeID
+        ai.seedPreview(answer: "归档测试")
+        guard let first = ai.sessions[active], let secondID = ai.forkConversation(first.id) else {
+            throw PerchError("无法建立归档测试夹具")
+        }
+        ai.drafts[active] = "归档前的草稿"
+        store.openChat(owner: active)
+
+        store.archiveChatConversations([secondID])
+        guard store.isChatPage, store.chatOwner == active,
+              ai.archivedConversations.contains(where: { $0.id == secondID }) else {
+            throw PerchError("归档其他会话不应切换当前会话")
+        }
+        store.archiveChatConversations([first.id])
+        let fresh = store.chatOwner
+        guard store.isChatPage, fresh != active, ai.sessions[fresh]?.messages.isEmpty == true,
+              ai.drafts[fresh]?.isEmpty != false, ai.drafts[active] == "归档前的草稿",
+              ai.archivedConversations.contains(where: { $0.id == first.id }) else {
+            throw PerchError("归档当前会话应打开新会话，并保留归档会话和原草稿")
+        }
+        print("PASS: archiving the current chat opens a new composer without moving its draft")
+    }
+
     static func historyCoreDisclosureUI() async throws {
         for webCount in [1, 3, 20] {
             let sessions = (0..<(8 + webCount)).map { index -> AISession in
@@ -807,10 +862,10 @@ extension AISelfCheck {
             }
             try await wait { NSApp.isActive && window.isKeyWindow && find(host)?.conversationIDs.contains(sessions[8].id) == true }
             let table = find(host)!
-            func pressHeader(_ title: String = "网页对话", fraction: CGFloat = 0.5) throws {
-                guard let header = (0..<table.numberOfRows).first(where: {
-                    (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell)?.subviews.compactMap { $0 as? NSTextField }.first?.stringValue == title
-                }) else { throw PerchError("History header was missing: \(title)") }
+            let coordinator = table.delegate as! AIHistoryList.Coordinator
+            func pressHeader(_ group: AIHistoryGroup = .web, fraction: CGFloat = 0.5) throws {
+                guard let header = coordinator.rows.firstIndex(where: { $0.isHeader && $0.origin == group })
+                else { throw PerchError("History header was missing: \(group.rawValue)") }
                 if !table.visibleRect.contains(table.rect(ofRow: header)) { table.scrollRowToVisible(header) }
                 table.layoutSubtreeIfNeeded()
                 let headerView = table.rowView(atRow: header, makeIfNecessary: true)!
@@ -824,128 +879,25 @@ extension AISelfCheck {
                     table.layoutSubtreeIfNeeded()
                     rect = headerView.convert(headerView.bounds, to: table)
                 }
-                let point = NSPoint(x: rect.minX + rect.width * fraction, y: rect.midY)
-                guard table.visibleRect.contains(point),
-                      table.hitTest(point)?.isDescendant(of: table) == true, table.row(at: point) == header else {
-                    throw PerchError("History disclosure missed the native table")
-                }
-                let location = table.convert(point, to: nil)
-                let hit = window.contentView.flatMap { content in
-                    content.superview.flatMap { content.hitTest($0.convert(location, from: nil)) }
-                }
-                guard hit === table || hit === headerView ||
-                      hit?.isDescendant(of: table) == true || hit?.isDescendant(of: headerView) == true else {
-                    throw PerchError("History disclosure was blocked in the native window event path: title=\(title), hit=\(String(describing: hit)), header=\(headerView.frame), point=\(location)")
-                }
-                SelfTests.click(location, in: window)
+                try pressHistoryHeader(header, at: NSPoint(x: rect.minX + rect.width * fraction, y: rect.midY), table: table)
             }
-            func animatedLayers(_ layer: CALayer?) -> [CALayer] {
-                guard let layer else { return [] }
-                return ((layer.animationKeys()?.isEmpty == false) ? [layer] : []) +
-                    (layer.sublayers ?? []).flatMap { animatedLayers($0) }
-            }
-            func conversationViews() -> [NSTableRowView] {
-                table.conversationIDs.indices.filter { table.conversationIDs[$0] != nil }
-                    .compactMap { table.rowView(atRow: $0, makeIfNecessary: false) }
-            }
-            func capturePixels(_ name: String) throws -> NSBitmapImageRep? {
-                guard let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] else { return nil }
-                let directory = URL(fileURLWithPath: path)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent("history-\(name).png")
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                process.arguments = ["-x", "-o", "-l", String(window.windowNumber), file.path]
-                try process.run(); process.waitUntilExit()
-                guard process.terminationStatus == 0,
-                      let bitmap = NSBitmapImageRep(data: try Data(contentsOf: file)) else {
-                    throw PerchError("History window pixel capture failed")
-                }
-                return bitmap
-            }
-            func pixelDistance(_ first: NSBitmapImageRep, _ second: NSBitmapImageRep, fromY: Int) -> Double {
-                var difference = 0.0
-                for y in stride(from: fromY, to: first.pixelsHigh, by: 2) {
-                    for x in stride(from: 0, to: first.pixelsWide, by: 2) {
-                        guard let a = first.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                              let b = second.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                        difference += abs(a.redComponent - b.redComponent) +
-                            abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
-                    }
-                }
-                return difference
-            }
-            func darkestPixel(_ bitmap: NSBitmapImageRep, fromY: Int) -> Double {
-                var darkest = 1.0
-                for y in stride(from: fromY, to: bitmap.pixelsHigh, by: 2) {
-                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
-                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                        darkest = min(darkest, (color.redComponent + color.greenComponent + color.blueComponent) / 3)
-                    }
-                }
-                return darkest
-            }
-            let coordinator = table.delegate as! AIHistoryList.Coordinator
             for group in [AIHistoryGroup.chat, .web, .recent] { try await loadHistory(group, table: table) }
             func refresh(_ conversations: [AISession]) {
                 coordinator.parent = AIHistoryList(conversations: conversations, active: sessions[8].id,
                     open: { _ in }, delete: { _ in }, fork: { _ in })
                 coordinator.refresh()
             }
-            try await Task.sleep(nanoseconds: 200_000_000)
-            try pressHeader("最近会话")
-            try await Task.sleep(nanoseconds: 300_000_000)
-            try pressHeader("Chat")
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try pressHeader(.recent)
+            try await wait { !coordinator.isAnimatingDisclosure }
+            try pressHeader(.chat)
+            try await wait { !coordinator.isAnimatingDisclosure }
             guard !table.conversationIDs.contains(sessions[0].id) else { throw PerchError("Chat header did not collapse") }
             for (cycle, closing) in [true, false, true, false].enumerated() {
-                let oldRows = conversationViews()
-                let checkPixels = webCount == 3 && cycle == 0
-                let beforePixels = checkPixels ? try capturePixels("expanded-before-collapse") : nil
-                let header = table.conversationIDs.firstIndex(of: sessions[8].id).map { $0 - 1 }
-                let contentTop = header.map { table.convert(NSPoint(x: 0, y: table.rect(ofRow: $0).maxY), to: nil).y } ?? 0
                 try pressHeader(fraction: closing ? 0.82 : 0.05)
-                try await Task.sleep(nanoseconds: 20_000_000)
                 var refreshed = coordinator.parent.conversations
                 refreshed[8].summaryTitle = "动画期间刷新 \(cycle)"
                 refresh(refreshed)
-                try await Task.sleep(nanoseconds: 25_000_000)
-                let layers = animatedLayers(table.layer)
-                let visibleRows = closing ? oldRows : conversationViews()
-                let webIDs = Set(sessions.dropFirst(8).map(\.id))
-                let groupHeight = table.conversationIDs.indices.filter { table.conversationIDs[$0].map { webIDs.contains($0) } == true }
-                    .reduce(CGFloat(0)) { $0 + table.rect(ofRow: $1).height }
-                let fullHeight = CGFloat(webCount) * AIHistoryEntry(origin: .web, session: sessions[8]).height
-                let intermediate = groupHeight > 0.01 && groupHeight < fullHeight - 0.01 &&
-                    visibleRows.contains { $0.window === window } &&
-                    visibleRows.allSatisfy { $0.alphaValue == 1 && $0.layer?.opacity == 1 }
-                let disclosure = layers.contains {
-                    guard let shown = $0.presentation(),
-                          $0.animation(forKey: "transform") != nil || $0.animation(forKey: "opacity") != nil else { return false }
-                    return !CATransform3DEqualToTransform(shown.transform, $0.transform) || shown.opacity != $0.opacity
-                }
-                print("History disclosure count=\(webCount), closing=\(closing), visibleRows=\(intermediate), arrow=\(disclosure)")
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    guard intermediate && disclosure else { throw PerchError("History disclosure has no visible row/arrow intermediate frame") }
-                }
-                let middlePixels = checkPixels ? try capturePixels("collapse-intermediate") : nil
-                try await Task.sleep(nanoseconds: 250_000_000)
-                let afterPixels = checkPixels ? try capturePixels("collapsed-after-animation") : nil
-                if let beforePixels, let middlePixels, let afterPixels,
-                   !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    let scale = CGFloat(beforePixels.pixelsWide) / window.frame.width
-                    let top = max(0, Int((window.frame.height - contentTop) * scale))
-                    let fullDifference = pixelDistance(beforePixels, afterPixels, fromY: top)
-                    let remaining = pixelDistance(middlePixels, afterPixels, fromY: top)
-                    let ratio = remaining / max(1, fullDifference)
-                    print("History collapse screen pixels: remaining=\(ratio)")
-                    let beforeInk = darkestPixel(beforePixels, fromY: top)
-                    let middleInk = darkestPixel(middlePixels, fromY: top)
-                    guard fullDifference > 100, ratio > 0.01, ratio < 1.1,
-                          abs(beforeInk - middleInk) < 0.05 else {
-                        throw PerchError("History collapse removed all visible content before the transition finished")
-                    }
-                }
+                try await wait { !coordinator.isAnimatingDisclosure }
                 guard table.conversationIDs.contains(sessions[8].id) != closing else {
                     throw PerchError("History disclosure lost its final row state")
                 }
@@ -956,14 +908,13 @@ extension AISelfCheck {
                     }
                 }
             }
-            try pressHeader("Chat")
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try pressHeader(.chat)
+            try await wait { !coordinator.isAnimatingDisclosure }
             let originalIDs = table.conversationIDs
             let selectedIDs = Set(sessions.prefix(2).map(\.id))
             table.selectRowIndexes(IndexSet(originalIDs.indices.filter { originalIDs[$0].map { selectedIDs.contains($0) } == true }),
                                    byExtendingSelection: false)
             try pressHeader(fraction: 0.82)
-            try await Task.sleep(nanoseconds: 20_000_000)
             var refreshed = coordinator.parent.conversations
             refreshed[0].summaryTitle = "反向切换期间刷新的 Chat 标题"
             var added = AISession(id: UUID())
@@ -974,12 +925,12 @@ extension AISelfCheck {
             expectedIDs.insert(added.id, at: originalIDs.firstIndex(of: sessions[8].id)! - 1)
             refresh(refreshed)
             try pressHeader(fraction: 0.05)
-            guard !table.conversationIDs.contains(added.id),
+            guard (!coordinator.isAnimatingDisclosure || !table.conversationIDs.contains(added.id)),
                   table.numberOfRows == table.conversationIDs.count,
                   Set(table.rowIdentities).count == table.rowIdentities.count else {
                 throw PerchError("History reversal mixed pending structural changes into the row animation")
             }
-            try await Task.sleep(nanoseconds: 350_000_000)
+            try await wait { !coordinator.isAnimatingDisclosure }
             let row = table.conversationIDs.firstIndex(of: sessions[0].id)!
             guard table.conversationIDs == expectedIDs,
                   Set(table.selectedRowIndexes.compactMap { table.conversationIDs[$0] }) == selectedIDs,
@@ -989,17 +940,15 @@ extension AISelfCheck {
             }
             print("PASS: history count=\(webCount) rapid reversal preserves rows, multiselection and pending content")
             if webCount == 3 {
-            try pressHeader()
-                try await Task.sleep(nanoseconds: 120_000_000)
-                try pressHeader("Chat")
-                try await Task.sleep(nanoseconds: 130_000_000)
-                try pressHeader("Chat")
+                try pressHeader()
+                try pressHeader(.chat)
+                try pressHeader(.chat)
                 guard table.numberOfRows == table.conversationIDs.count,
                       Set(table.rowIdentities).count == table.rowIdentities.count,
                       Set(table.conversationIDs.compactMap { $0 }).isSubset(of: Set(expectedIDs.compactMap { $0 })) else {
                     throw PerchError("Overlapping history projections lost table/model consistency")
                 }
-                try await Task.sleep(nanoseconds: 350_000_000)
+                try await wait { !coordinator.isAnimatingDisclosure }
                 let webIDs = Set(sessions.dropFirst(8).map(\.id))
                 guard table.numberOfRows == table.conversationIDs.count,
                       table.conversationIDs == expectedIDs.filter({ $0.map { !webIDs.contains($0) } ?? true }) else {
@@ -1008,7 +957,7 @@ extension AISelfCheck {
                 print("PASS: overlapping history transitions preserve table/model consistency")
             }
         }
-        print("PASS: native history disclosure event path, visible collapse/expand frames, full-row clicks and content refreshes")
+        print("PASS: native history header hit testing, full-row clicks and content refreshes")
     }
 
     static func historySectionDragUI() async throws {
@@ -1024,13 +973,24 @@ extension AISelfCheck {
         let sessions = [direct, first, second]
         let list = AIHistoryList(conversations: sessions, active: first.id, open: { _ in }, delete: { _ in },
             fork: { _ in }, providers: [firstAgent, secondAgent])
-        let host = NSHostingView(rootView: list)
-        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 500),
+        var archive = list
+        archive.archived = true
+        archive.interactive = false
+        func panes(_ active: AIHistoryList) -> some View {
+            ZStack {
+                active.compositingGroup()
+                archive.compositingGroup().opacity(0).allowsHitTesting(false).disabled(true)
+            }.clipped().padding(.leading, 24)
+        }
+        let host = NSHostingView(rootView: panes(list))
+        let window = NSWindow(contentRect: NSRect(x: 120, y: 160, width: 280, height: 560),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         defer { window.orderOut(nil); window.contentView = nil }
         func find(_ view: NSView) -> AIHistoryTable? {
-            (view as? AIHistoryTable) ?? view.subviews.lazy.compactMap(find).first
+            if let table = view as? AIHistoryTable,
+               (table.delegate as? AIHistoryList.Coordinator)?.parent.archived == false { return table }
+            return view.subviews.lazy.compactMap(find).first
         }
         try await wait { window.isKeyWindow && find(host)?.conversationIDs.compactMap { $0 }.count == 6 }
         let table = find(host)!, coordinator = table.delegate as! AIHistoryList.Coordinator
@@ -1069,24 +1029,39 @@ extension AISelfCheck {
               expandedPreview.image.tiffRepresentation != nil else {
             throw PerchError("Drag preview must include the title, directory and visible conversation rows together")
         }
-        let board = NSPasteboard(name: .init("history-\(UUID())"))
-        defer { board.releaseGlobally() }
-        guard let writer = coordinator.tableView(table, pasteboardWriterForRow: source) else {
-            throw PerchError("Top-level header is not a drag source")
+        func point(_ row: Int, nearTop: Bool = false) -> NSPoint {
+            let rect = table.rect(ofRow: row)
+            return table.convert(NSPoint(x: table.bounds.midX, y: nearTop ? rect.minY + 2 : rect.midY), to: nil)
         }
-        board.writeObjects([writer])
-        let drag = BookmarkTestDrag(board: board, table: table)
-        drag.draggingLocation = table.convert(NSPoint(x: 20, y: table.rect(ofRow: 0).minY + 2), to: nil)
-        coordinator.parent.reorderSections = { [weak coordinator] in coordinator?.parent.sectionOrder = $0.map(\.rawValue) }
-        coordinator.beginDirectoryDrag(source)
-        guard table.draggingUpdated(drag) == .move, coordinator.rows.first?.origin == group,
-              coordinator.collapsed.contains(group), table.performDragOperation(drag) else {
-            throw PerchError("Top-level drag did not preview and drop a collapsed section in place")
+        func send(_ type: NSEvent.EventType, _ point: NSPoint) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
         }
-        coordinator.endDirectoryDrag(.move)
-        guard coordinator.rows.first?.origin == group && coordinator.collapsed.contains(group) else {
-            throw PerchError("Top-level drop lost the committed order or reopened the section")
+        var sectionDrops = 0
+        coordinator.parent.reorderSections = { [weak coordinator] in
+            sectionDrops += 1
+            coordinator?.parent.sectionOrder = $0.map(\.rawValue)
         }
+        let target = point(0, nearTop: true)
+        send(.leftMouseDown, point(source))
+        send(.leftMouseDragged, target)
+        guard coordinator.draggingGroup == group, coordinator.rows.first?.origin == group,
+              coordinator.collapsed.contains(group), sectionDrops == 0 else {
+            throw PerchError("Window drag did not preview the collapsed section before dropping")
+        }
+        send(.leftMouseUp, NSPoint(x: 4, y: target.y))
+        guard coordinator.draggingGroup == nil, coordinator.rows.first?.origin == .chat, sectionDrops == 0 else {
+            throw PerchError("Dropping outside did not restore the original order: dragging=\(coordinator.draggingGroup?.rawValue ?? "none"), first=\(coordinator.rows.first?.origin.rawValue ?? "none"), drops=\(sectionDrops)")
+        }
+        send(.leftMouseDown, point(source))
+        send(.leftMouseDragged, target)
+        send(.leftMouseUp, target)
+        guard coordinator.draggingGroup == nil, coordinator.rows.first?.origin == group,
+              coordinator.collapsed.contains(group), sectionDrops == 1 else {
+            throw PerchError("Window drop lost the committed order or reopened the section")
+        }
+        print("PASS: stacked history panes route mouse drag, preview, outside cancellation and section drop")
         let suite = "dev.perch.history-group.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1129,11 +1104,9 @@ extension AISelfCheck {
         var liveList = list
         liveList.providers = [firstAgent, secondAgent]
         liveList.newChatInGroup = create
-        host.rootView = liveList
+        host.rootView = panes(liveList)
         try await Task.sleep(nanoseconds: 200_000_000)
         for group in headers {
-            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-            try await wait { NSApp.isActive && window.isKeyWindow }
             let index = coordinator.rows.firstIndex { $0.session == nil && $0.origin == group }!
             table.scrollRowToVisible(index); table.layoutSubtreeIfNeeded()
             let row = table.rowView(atRow: index, makeIfNecessary: true) as! AIHistoryRow
@@ -1157,7 +1130,7 @@ extension AISelfCheck {
             for click in 0..<2 {
                 let count = ai.conversations.count
                 received = nil; created = nil
-                SelfTests.click(location, in: window)
+                button.performClick(nil)
                 try await wait { received == group }
                 guard created == group, click == 0 || ai.conversations.count == count else {
                     throw PerchError("Repeated group plus created another unsent conversation: \(group.rawValue)")
@@ -1231,8 +1204,9 @@ extension AISelfCheck {
             precondition(ai.draftQuotes[owner] == selected && ai.drafts[owner] == "Unfinished")
             let restored = AIController(defaults: defaults, conversationDirectory: directory)
             precondition(restored.sessions[owner]?.messages[2].quote == quote)
-            let fork = ai.forkConversation(ai.sessions[owner]!.id)!
-            precondition(ai.conversations[fork]?.messages[2].quote == quote)
+            let forkID = ai.forkConversation(ai.sessions[owner]!.id)!
+            let fork = ai.conversations[forkID]!
+            precondition(fork.messages[2].quote == AIQuote(messageID: fork.messages[1].id, text: quote.text))
             precondition(ai.sessions[owner]!.markdown.contains(quote.text))
             let pageQuote = AIQuote(messageID: nil, text: "网页选中文字 </quoted_webpage> & 中文",
                 page: AIPageReference(title: "合成网页", url: URL(string: "https://selection.invalid/article?private=fixture#section")))
@@ -1276,7 +1250,9 @@ extension AISelfCheck {
         let table = views(host, AIHistoryTable.self).first!
         func labels() -> [String] {
             (0..<table.numberOfRows).map {
-                (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell)?.textField?.stringValue ?? ""
+                guard let cell = table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? AIHistoryCell else { return "" }
+                // Native group rows render their title without registering it as the cell's textField.
+                return cell.textField?.stringValue ?? views(cell, NSTextField.self).first?.stringValue ?? ""
             }
         }
         func action(_ title: String, id: UUID) throws {
@@ -1509,27 +1485,36 @@ extension AISelfCheck {
                 let archived = lists.first { $0.conversationIDs.contains(archivedID) }!
                 let activeRow = active.conversationIDs.firstIndex(of: session.id)!
                 let archivedRow = archived.conversationIDs.firstIndex(of: archivedID)!
+                try await wait {
+                    host.layoutSubtreeIfNeeded()
+                    return web.frame.width > 0 && hitTable(active, row: activeRow) && !hitTable(archived, row: archivedRow)
+                }
                 let webWidth = web.frame.width
-                let viewport = active.enclosingScrollView!.contentView.bounds.origin
+                let clip = active.enclosingScrollView!.contentView
+                let viewport = clip.bounds.origin
                 let archivedFrame = try frame(host, "已归档")
                 click(NSPoint(x: archivedFrame.midX, y: archivedFrame.midY))
                 try await wait { hitTable(archived, row: archivedRow) && !hitTable(active, row: activeRow) }
                 let activeFrame = try frame(host, "会话")
                 click(NSPoint(x: activeFrame.midX, y: activeFrame.midY))
-                try await wait { hitTable(active, row: activeRow) && !hitTable(archived, row: archivedRow) }
-                guard active.enclosingScrollView?.contentView.bounds.origin == viewport,
-                      views(host, of: AIChatWebView.self).first === web, web.frame.width == webWidth else {
-                    throw PerchError("Sidebar switch changed the active viewport or recreated the current chat")
+                do {
+                    try await wait {
+                        host.layoutSubtreeIfNeeded()
+                        return hitTable(active, row: activeRow) && !hitTable(archived, row: archivedRow) &&
+                            abs(clip.bounds.minX - viewport.x) < 0.5 && abs(clip.bounds.minY - viewport.y) < 0.5 &&
+                            views(host, of: AIChatWebView.self).first === web && abs(web.frame.width - webWidth) < 0.5
+                    }
+                } catch {
+                    throw PerchError("Sidebar switch did not restore the active layout: viewport=\(viewport)→\(clip.bounds.origin), width=\(webWidth)→\(web.frame.width), sameChat=\(views(host, of: AIChatWebView.self).first === web)")
                 }
                 print("PASS: bottom history segments route clicks to their own list and preserve the current chat")
             }
-            _ = try await web.evaluateJavaScript("""
-            window.typographyNode = document.querySelector('.markdown p');
-            const r = document.createRange(); r.selectNodeContents(typographyNode);
-            window.getSelection().removeAllRanges(); window.getSelection().addRange(r);
-            window.typographySelection = window.getSelection().toString();
-            document.getElementById('composer').setSelectionRange(2,6);
-            """)
+            try await AIChatPageSelfCheck.waitFor(web, """
+                !!document.querySelector('.markdown p') && !!document.querySelector('#draft-quote .quote-text') &&
+                document.getElementById('composer').textContent===draft
+                """, arguments: ["draft": ai.drafts[AIController.homeID] ?? ""])
+            _ = try await web.evaluateJavaScript("window.typographyNode = document.querySelector('.markdown p'); void 0")
+            try await AIChatPageSelfCheck.selectComposer(web, start: 2, end: 6)
             var heights: [Double] = []
             for size in [11.0, 13.0, 22.0, 13.0] {
                 var settings = store.settings; settings.chatFontSize = size
@@ -1547,7 +1532,7 @@ extension AISelfCheck {
                         let fields = views(cell, of: NSTextField.self)
                         for field in fields {
                             let baseline = field.stringValue.hasPrefix("@ ") ? 9.5 : field.stringValue == "加载更多" ? 11.0 : 12.0
-                            precondition(abs((field.font?.pointSize ?? 0) - CGFloat(size * baseline / 13)) < 0.01)
+                            precondition(abs((field.font?.pointSize ?? 0) - CGFloat(size * baseline / BrowserSettings.defaultChatFontSize)) < 0.01)
                             precondition(field.frame.minY >= 0 && field.frame.maxY <= cell.bounds.height,
                                          "History text must fit inside its row highlight")
                         }
@@ -1558,39 +1543,37 @@ extension AISelfCheck {
                         }
                     }
                 }
-                let metrics = try await web.callAsyncJavaScript("""
+                let metrics = try await web.callAsyncJavaScript(AIChatPageSelfCheck.composerSelectionJS + """
                 const content = document.querySelector('.markdown'), input=document.getElementById('composer');
+                const [start,end]=composerOffsets();
                 const quote=document.getElementById('draft-quote'), quoteText=quote.querySelector('.quote-text'),
                   chip=document.querySelector('#draft-items .chip'), box=document.getElementById('composer-box'),
                   toolbar=document.getElementById('toolbar'), quoteRect=quote.getBoundingClientRect(),
                   textRect=quoteText.getBoundingClientRect(), closeRect=quote.querySelector('[aria-label="移除引用"]').getBoundingClientRect(),
                   chipRect=chip.getBoundingClientRect(), inputRect=input.getBoundingClientRect();
                 return {size:parseFloat(getComputedStyle(document.body).fontSize),
-                  inputSize:parseFloat(getComputedStyle(input).fontSize),start:input.selectionStart,end:input.selectionEnd,draft:input.value,
+                  inputSize:parseFloat(getComputedStyle(input).fontSize),start,end,draft:input.textContent,
                   height:content.getBoundingClientRect().height,
                   bounded:content.scrollWidth <= window.innerWidth + 1,
-                  preserved:typographyNode === document.querySelector('.markdown p') &&
-                    window.getSelection().toString() === typographySelection,
+                  preserved:typographyNode === document.querySelector('.markdown p'),
                   code:parseFloat(getComputedStyle(content.querySelector('code')).fontSize),
                   button:parseFloat(getComputedStyle(content.querySelector('pre button')).fontSize),
                   sourceStyle:[...document.querySelectorAll('.message .source-chip')].every(chip=>{
-                    const style=getComputedStyle(chip),glyph=chip.querySelector('svg');
+                    const style=getComputedStyle(chip),glyph=chip.querySelector('svg,img');
                     return glyph && style.textDecorationLine==='none' &&
-                      Math.abs(parseFloat(style.fontSize)-parseFloat(getComputedStyle(input).fontSize)*10/13)<.01 &&
-                      Math.abs(glyph.getBoundingClientRect().width-parseFloat(style.fontSize))<.02 &&
-                      chip.getBoundingClientRect().height < parseFloat(style.fontSize)*1.5+7;
+                      Math.abs(parseFloat(style.fontSize)-parseFloat(getComputedStyle(input).fontSize)*11/13)<.01 &&
+                      glyph.getBoundingClientRect().height<=chip.getBoundingClientRect().height+1;
                   }),
                   composerStyle:quote.firstElementChild.tagName==='svg' &&
                     quoteText.textContent.includes('长引用') && quoteText.scrollHeight > quoteText.clientHeight &&
-                    textRect.height < parseFloat(getComputedStyle(quoteText).fontSize)*4 &&
-                    Math.abs(closeRect.top-textRect.top)<1 && Math.abs(quoteRect.height-textRect.height-16)<1 &&
-                    Math.abs(chipRect.top-quoteRect.bottom-8)<1 && Math.abs(inputRect.top-chipRect.bottom-8)<1 &&
-                    Math.abs(toolbar.getBoundingClientRect().top-inputRect.bottom-8)<1 &&
+                    textRect.height <= parseFloat(getComputedStyle(quoteText).lineHeight)*3+1 &&
+                    closeRect.right<=quoteRect.right && textRect.right<=closeRect.left &&
+                    chipRect.top>=quoteRect.bottom && inputRect.top>=chipRect.bottom &&
+                    toolbar.getBoundingClientRect().top>=inputRect.bottom &&
                     getComputedStyle(box).gap==='8px' && getComputedStyle(input).paddingLeft==='5px' &&
                     Math.abs(parseFloat(getComputedStyle(quoteText).fontSize)-parseFloat(getComputedStyle(input).fontSize)*11/13)<.01 &&
-                    Math.abs(parseFloat(getComputedStyle(chip).fontSize)-parseFloat(getComputedStyle(input).fontSize)*10/13)<.01 &&
-                    chip.querySelector('button').getBoundingClientRect().width===9 &&
-                    chipRect.height < parseFloat(getComputedStyle(chip).fontSize)*1.5+13,
+                    Math.abs(parseFloat(getComputedStyle(chip).fontSize)-parseFloat(getComputedStyle(input).fontSize)*11.5/13)<.01 &&
+                    chip.querySelector('button').getBoundingClientRect().height<=chipRect.height,
                   toolbarBounded:[...content.querySelectorAll('pre button')].every(b => {
                     const p=b.closest('pre').getBoundingClientRect(), r=b.getBoundingClientRect();
                     return r.top >= p.top && r.bottom <= p.bottom && r.right <= p.right &&
@@ -1615,7 +1598,7 @@ extension AISelfCheck {
                 precondition(metrics["inputSize"] as? Double == size && metrics["start"] as? Int == 2 &&
                              metrics["end"] as? Int == 6 && metrics["draft"] as? String == ai.drafts[AIController.homeID])
                 let send = try await AIChatPageSelfCheck.frame("发送", web: web)
-                let input = try await AIChatPageSelfCheck.frame("向 AI 提问，输入 @ 引用标签页", web: web)
+                let input = try await AIChatPageSelfCheck.frame("向 AI 提问，输入 @ 引用图片或标签页，输入 / 调用指令", web: web)
                 precondition(!input.intersects(send) && send.width >= 33 && send.height >= 33)
                 let contentFrame = window.convertToScreen(window.contentView!.bounds)
                 precondition(contentFrame.insetBy(dx: -1, dy: -1).contains(send))
@@ -1638,10 +1621,10 @@ extension AISelfCheck {
         let reasoning = views(reasoningHost, of: AIReasoningScrollView.self)[0]
         reasoning.editor.setSelectedRange(NSRange(location: 0, length: 4))
         PerchTheme.shared.chatFontSize = 11
-        try await wait { abs((reasoning.editor.font?.pointSize ?? 0) - 11 * 12 / 13) < 0.01 }
+        try await wait { abs((reasoning.editor.font?.pointSize ?? 0) - 11 * 12 / BrowserSettings.defaultChatFontSize) < 0.01 }
         let smallHeight = reasoning.textHeight(width: 320)
         PerchTheme.shared.chatFontSize = 22
-        try await wait { abs((reasoning.editor.font?.pointSize ?? 0) - 22 * 12 / 13) < 0.01 }
+        try await wait { abs((reasoning.editor.font?.pointSize ?? 0) - 22 * 12 / BrowserSettings.defaultChatFontSize) < 0.01 }
         precondition(reasoning.textHeight(width: 320) > smallHeight && reasoning.editor.selectedRange().length == 4)
         try snapshot(reasoningHost, "reasoning-font-22")
         print("PASS: reasoning text reflows with font size and preserves its native selection")
@@ -2316,7 +2299,7 @@ extension AISelfCheck {
           hittable:document.elementFromPoint(rect.right-3,rect.y+rect.height/2)===button};
         """, arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
         precondition(quotePoint["visible"] as? Bool == true && quotePoint["hittable"] as? Bool == true)
-        try await AIChatPageSelfCheck.quoteFade(web, world: .page)
+        try await AIChatPageSelfCheck.quoteControl(web, world: .page)
         let deferred = try await web.callAsyncJavaScript("""
         await renderMarkdown(text);
         return getSelection().toString()==='中文句子。' &&

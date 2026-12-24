@@ -27,6 +27,7 @@ def agent():
     config_file = pathlib.Path("agent-config")
     config_file.mkdir(exist_ok=True)
     efforts = {}
+    cursors = {}
 
     def options():
         if mode == "no-options":
@@ -71,7 +72,9 @@ def agent():
         method, params = request.get("method"), request.get("params", {})
         if method == "initialize":
             assert request["params"]["protocolVersion"] == 1
-            assert request["params"]["clientCapabilities"] == {"subagents": {}}
+            assert request["params"]["clientCapabilities"] == {
+                "subagents": {}, "session": {"cursors": {}, "rewind": {}}
+            }
             if mode == "handshake-hang":
                 continue
             if mode == "slow":
@@ -103,6 +106,12 @@ def agent():
                                state={"state": "running"})
                         update("agent_message_chunk", "worker", content={"type": "text", "text": "REPLAY_DUPLICATE"})
             (saved / current).write_text(str(turns))
+            if mode in ("normal", "commands"):
+                update("available_commands_update", "other-session",
+                       availableCommands=[{"name": "foreign", "description": "Wrong session"}])
+                update("available_commands_update", availableCommands=[
+                    {"name": "probe", "description": "Probe advertised command", "input": {"hint": "query"}},
+                    {"name": "$sample", "description": "Use sample skill", "input": None}])
             answer(request, dict(configOptions=options(), **({"sessionId": current} if method == "session/new" else {})))
             if method == "session/load" and mode == "children":
                 update("subagent_update", sessionId="worker", state={"state": "idle"})
@@ -123,15 +132,41 @@ def agent():
                 (config_file / current).write_text(params["value"])
             update("config_option_update", configOptions=options())
             answer(request, {"configOptions": options()})
+        elif method == "session/rewind":
+            assert params["sessionId"] == current
+            turns = cursors.pop((current, params["cursorId"]))
+            (saved / current).write_text(str(turns))
+            answer(request, {})
         elif method == "session/prompt":
             assert params["sessionId"] == current
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if any(content.get("text") == "fork followup" for content in params["prompt"]):
+                message_id, cursor_id = f"prompt-{turns}", f"before-{turns}"
+                cursors[current, cursor_id] = turns - 1
+                update("user_message_chunk", messageId=message_id, content={"type": "text", "text": "fork followup"})
+                update("cursor_update", cursorId=cursor_id, capabilities={"rewind": {}},
+                       anchor={"type": "user_message", "position": "before", "messageId": message_id})
             if any(content.get("text", "").startswith(value) for content in params["prompt"] for value in (
-                    "later edited fixture", "edited fixture", "explicit fork options fixture")):
+                    "later edited fixture", "explicit fork options fixture")):
                 assert (config_file / current).read_text() == "smart", "prompt used default model after edit"
                 assert efforts.get(current) == "high", "prompt lost reasoning after edit"
+            if mode == "commands":
+                blocks = params["prompt"]
+                if turns == 1:
+                    assert blocks[0] == {"type": "text", "text": "/probe exact argument"}, blocks
+                    assert any("<quoted_response " in b.get("text", "") for b in blocks[1:]), blocks
+                    assert any("Command attachment" in b.get("text", "") for b in blocks[1:]), blocks
+                    update("available_commands_update", availableCommands=[
+                        {"name": "replacement", "description": "Updated commands"}])
+                    update("available_commands_update", "other-session", availableCommands=[])
+                else:
+                    assert blocks[0] == {"type": "text", "text": "/not-listed argument"}, blocks
+                    update("available_commands_update", availableCommands=[])
+                text("Command received")
+                answer(request, {"stopReason": "end_turn"})
+                continue
             if "standard subagents fixture" in prompt:
                 update("agent_message_chunk", "worker", content={"type": "text", "text": "UNANNOUNCED"})
                 update("subagent_update", sessionId="worker", title="调查员", capabilities={"cancel": {}},
@@ -301,7 +336,7 @@ if __name__ == "__main__":
         try:
             result = subprocess.run([sys.argv[1], "--acp-self-test", sys.executable,
                                      str(pathlib.Path(__file__).resolve()),
-                                     f"http://127.0.0.1:{server.server_port}"], timeout=180)
+                                     f"http://127.0.0.1:{server.server_port}"] + sys.argv[2:], timeout=180)
             sys.exit(result.returncode)
         finally:
             server.shutdown()

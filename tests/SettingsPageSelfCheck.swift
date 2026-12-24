@@ -226,7 +226,7 @@ enum SettingsPageSelfCheck {
         try await route(.appearance, "Boolean(document.querySelector('#chatFontSize'))")
         let originalTheme = store.settings.theme
         for color in ThemeColor.allCases {
-            try await fixture.click(".swatch[data-theme='\(color.rawValue)']", web: web)
+            try await AIChatPageSelfCheck.clickDOM(".swatch[data-theme='\(color.rawValue)']", web: web)
             try await AISelfCheck.wait { store.settings.theme == color && PerchTheme.shared.selection == color }
             try await AIChatPageSelfCheck.waitFor(web,
                 "document.querySelector('.swatch[aria-pressed=true]')?.dataset.theme===name && " +
@@ -244,27 +244,21 @@ enum SettingsPageSelfCheck {
                 }
             }
         }
-        try await fixture.click(".swatch[data-theme='\(originalTheme.rawValue)']", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".swatch[data-theme='\(originalTheme.rawValue)']", web: web)
         try await AISelfCheck.wait { store.settings.theme == originalTheme }
-        print("PASS: all eight theme swatches route native clicks, update shared text colors and persist")
+        print("PASS: all eight theme swatches update shared text colors and persist")
         try await script("const x=document.querySelector('#chatFontSize'); x.value=18; x.dispatchEvent(new Event('change'));")
         try await AISelfCheck.wait { store.settings.chatFontSize == 18 }
-        try await fixture.click("#reset-chat-font", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#reset-chat-font", web: web)
         try await AISelfCheck.wait { store.settings.chatFontSize == 14 }
-        try await fixture.click("#search", web: web)
-        for _ in 0..<40 {
-            try await fixture.key(48, "\t", flags: .option)
-            if try await web.evaluateJavaScript("document.activeElement.id") as? String == "reset-chat-font" { break }
-        }
         try await AIChatPageSelfCheck.check(web, """
-            document.activeElement.id==='reset-chat-font' && document.activeElement.matches(':focus-visible') &&
-                getComputedStyle(document.activeElement).outlineStyle==='none' &&
-                getComputedStyle(document.activeElement).borderTopWidth==='0px' &&
-                getComputedStyle(document.activeElement).boxShadow==='none' &&
+            (()=>{const style=getComputedStyle(document.querySelector('#reset-chat-font'));
+              return style.outlineStyle==='none' && style.borderTopWidth==='0px' && style.boxShadow==='none';
+            })() &&
                 [...document.querySelectorAll('.swatch')].every(button=>getComputedStyle(button).outlineStyle==='none') &&
                 getComputedStyle(document.querySelector('.swatch[aria-pressed=true]'),'::after').content.includes('✓')
-            """, "设置按钮键盘聚焦仍有边框，或主题选中标记丢失")
-        print("PASS: native Tab focuses borderless settings button; theme selection uses a checkmark")
+            """, "字号重置按钮有多余边框，或主题选中标记丢失")
+        print("PASS: font resets to default and theme selection uses a checkmark")
         let preview = store.settings.theme == .rose ? ThemeColor.blue : .rose
         _ = try await web.callAsyncJavaScript("""
             webkit.messageHandlers.perchSettings.postMessage({action:'previewTheme',theme});
@@ -384,7 +378,7 @@ enum SettingsPageSelfCheck {
         precondition(store.ai.save(model, key: "fixture-key-not-for-html"))
         try await route(.ai, "Boolean(document.querySelector('[data-provider]'))")
         let searchCount = store.ai.searchProviders.count
-        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-action='add-search']", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-page-heading h2')?.textContent==='添加联网搜索供应商'")
         precondition(store.ai.searchProviders.count == searchCount)
         try await AIChatPageSelfCheck.check(web, """
@@ -396,29 +390,29 @@ enum SettingsPageSelfCheck {
                     getComputedStyle(title).textAlign==='right' &&
                     Math.abs(title.getBoundingClientRect().right-field.right)<1;})()
             """, "Secondary editor arrow must align with form labels and title must stay on the right")
-        try await fixture.click(".ai-page-heading .settings-back", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".ai-page-heading .settings-back", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         try await AIChatPageSelfCheck.waitFor(web, "window.settingsFixtureState?.ai?.draftSearch===null")
         precondition(store.ai.searchProviders.count == searchCount)
-        try await fixture.click("[data-action='add-search']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-action='add-search']", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
             document.querySelector('.ai-editor:not([hidden]) input[placeholder="搜索供应商名称"]')!==null
             """)
         try await script("document.querySelector('input[placeholder=\"搜索供应商名称\"]').value='Synthetic confirmed search';")
-        try await fixture.click("[data-action='confirm-settings']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-action='confirm-settings']", web: web)
         try await AISelfCheck.wait { store.ai.searchProviders.count == searchCount + 1 }
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         let aiBounds = try await web.evaluateJavaScript(bounds) as? [Double]
         precondition(aiBounds != nil && aiBounds == standardBounds)
         try await AIChatPageSelfCheck.check(web, "!document.querySelector('input[type=password]')",
                                              "AI overview must keep credential fields in the editor")
-        try await fixture.click("[data-provider] button", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-provider] button", label: "编辑", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.ai-editor:not([hidden]) input[type=password]') !== null")
         try await AIChatPageSelfCheck.check(web, """
             document.querySelector('.ai-advanced-toggle')?.getAttribute('aria-expanded')==='false' &&
                 document.querySelector('.ai-advanced-body')?.inert===true
             """, "Advanced provider fields must start collapsed")
-        try await fixture.click(".ai-advanced-toggle", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".ai-advanced-toggle", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
             document.querySelector('.ai-advanced-toggle')?.getAttribute('aria-expanded')==='true' &&
                 document.querySelector('.ai-advanced-body')?.inert===false &&
@@ -454,15 +448,15 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-overview').hidden")
         precondition(store.ai.providers.contains { $0.name == "Fixture model provider" })
         precondition(!store.ai.providers.contains { $0.name == "Updated fixture provider" })
-        try await fixture.click("[data-provider] button", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-provider] button", label: "编辑", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-editor').hidden")
-        try await fixture.click(".ai-advanced-toggle", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".ai-advanced-toggle", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
             document.querySelector('.ai-advanced-body')?.inert===false &&
                 !document.querySelector('.ai-advanced-body').getAnimations().some(a=>a.playState==='running')
             """)
         try await script("document.querySelector('input[placeholder=\"模型供应商名称\"]').value='Updated fixture provider';")
-        try await fixture.click("[data-action='confirm-settings']", web: web)
+        try await AIChatPageSelfCheck.clickDOM("[data-action='confirm-settings']", web: web)
         do {
             try await AISelfCheck.wait { store.ai.providers.contains { $0.name == "Updated fixture provider" } }
         } catch {

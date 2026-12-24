@@ -391,7 +391,7 @@ struct AIMarkdownView: View {
         <script>\(marked)</script><script>\(purify)</script><script>\(mathSource)</script><script>\(AIDiagram.assets.script)</script>
         <script>\(tableSource)</script><script>\(chatSource)</script><script>
         window.nativeCitationHover = \(embedded ? "true" : "false");
-        let renderRevision = 0, diagramID = 0;
+        let renderRevision = 0;
         window.renderMarkdown = async text => {
           const revision = ++renderRevision;
           const root = document.getElementById('content');
@@ -424,15 +424,14 @@ struct AIMarkdownView: View {
           if (diagrams.length) await new Promise(resolve => setTimeout(resolve, 180));
           for (const code of diagrams) {
             if (revision !== renderRevision || !code.isConnected) return;
-            const id = 'perchDiagram' + (++diagramID);
             try {
-              const result = await mermaid.render(id, code.textContent);
+              const svg = await renderDiagramSVG(code.textContent);
               if (revision !== renderRevision || !code.isConnected) return;
-              const diagram = makeDiagram(result.svg, code.textContent);
+              const diagram = makeDiagram(svg, code.textContent);
               code.parentElement.replaceWith(diagram);
             } catch (_) {
-              // Incomplete streamed diagrams remain readable and copyable as code.
-            } finally { document.getElementById('d' + id)?.remove(); }
+              if (revision === renderRevision && code.isConnected) showDiagramError(code);
+            }
           }
         };
         window.updateDiagramBounds = () => window.webkit.messageHandlers.markdown.postMessage({

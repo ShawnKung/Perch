@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 # GUI checks share focus, and builds/installations share the same app bundle.
 .NOTPARALLEL:
-.PHONY: help build build-self-test verify verify-self-test test check test-ai test-acp test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
+.PHONY: help build build-self-test verify verify-self-test test check check-desktop test-ai test-acp test-navigation test-downloads test-history test-settings test-web test-ui test-window test-keychain install reinstall run preview clean
 
 APP := build/Perch.app
 TEST_APP := build/self-test/Perch.app
@@ -16,7 +16,8 @@ help:
 	  'make reinstall     同 install，重新编译、安装并启动' \
 	  'make run           启动已安装的 /Applications/Perch.app' \
 	  'make test          编译、签名校验及隔离数据自检' \
-	  'make check         数据、WebKit、原生 UI、窗口完整回归（需要桌面会话）' \
+	  'make check         发布回归：数据、升级、WebKit、AI 和 ACP 协议' \
+	  'make check-desktop 交互回归：原生 UI、模拟输入和窗口（需要桌面会话）' \
 	  'make test-web      WebKit 合成页面回归' \
 	  'make test-ai       AI 合成接口、页面提取与流式聊天回归' \
 	  'make test-acp      ACP 子进程、会话、权限和浏览器工具集成回归' \
@@ -52,16 +53,21 @@ test: verify verify-self-test
 check: test
 	@python3 tests/acp-self-check.py "$(BIN)"
 	@python3 tests/ai-self-check.py "$(BIN)" --browser-only
+	@python3 tests/ai-self-check.py "$(BIN)" --research-only
+	@python3 tests/ai-self-check.py "$(BIN)" --background-only
+	@python3 tests/ai-self-check.py "$(BIN)"
+	@"$(BIN)" --web-self-test
+	@"$(BIN)" --web-tabs-self-test
+
+check-desktop: verify-self-test
+	@python3 tests/acp-self-check.py "$(BIN)" --desktop
+	@python3 tests/ai-self-check.py "$(BIN)" --desktop
 	@"$(BIN)" --history-page-self-test
 	@"$(BIN)" --settings-page-self-test
 	@"$(BIN)" --ai-history-self-test
 	@"$(BIN)" --ai-typography-self-test
-	@python3 tests/ai-self-check.py "$(BIN)" --background-only
-	@python3 tests/ai-self-check.py "$(BIN)"
 	@python3 tests/ai-self-check.py "$(BIN)" --navigation
 	@python3 tests/download-self-check.py "$(BIN)"
-	@"$(BIN)" --web-self-test
-	@"$(BIN)" --web-tabs-self-test
 	@"$(BIN)" --scroll-self-test
 	@"$(BIN)" --ui-self-test --compact
 	@"$(BIN)" --update-ui-self-test
@@ -75,8 +81,6 @@ test-web: verify-self-test
 test-ai: verify-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --browser-only
 	@python3 tests/ai-self-check.py "$(BIN)" --research-only
-	@"$(BIN)" --ai-history-self-test
-	@"$(BIN)" --ai-typography-self-test
 	@python3 tests/ai-self-check.py "$(BIN)" --background-only
 	@python3 tests/ai-self-check.py "$(BIN)"
 

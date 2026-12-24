@@ -249,9 +249,9 @@
       previous = key; container.replaceChildren(...render(data));
     });
   }
-  function releaseNotes(html) {
+  function releaseNotes(html, fallback = '') {
     const template = make('template');
-    template.innerHTML = html;
+    template.innerHTML = html || '';
     // Rebuild formatted text without carrying over remote attributes, links or resources.
     const tags = new Set('h1 h2 h3 h4 h5 h6 p br ul ol li strong b em i del blockquote pre code hr a div span table thead tbody tr th td'.split(' '));
     function copy(parent, source) {
@@ -267,7 +267,8 @@
     }
     const body = make('div', '', 'release-notes');
     copy(body, template.content);
-    return body.textContent.trim() ? [body] : [];
+    if (!body.textContent.trim() && fallback) body.append(make('p', fallback, 'release-notes-empty'));
+    return body;
   }
   function credentialField(hasKey) {
     const key = field('password');
@@ -1287,11 +1288,126 @@
         release.textContent = label; release.disabled = disabled;
         check.disabled = state.checking; check.textContent = state.checking ? '正在检查…' : '检查更新';
       });
-      const notes = make('div');
-      replaceIfChanged(notes, () => state.releaseNotes || '', releaseNotes);
-      const changes = section('发布说明');
-      changes('', notes, null, () => Boolean(notes.firstChild));
-      notes.parentElement.classList.add('release-notes-row');
+      const recentSection = make('section');
+      recentSection.append(make('h2', '近期更新'));
+      const releaseList = make('div', '', 'release-list');
+      recentSection.append(releaseList);
+      building.content.append(recentSection);
+      let releasesSignature = '', expandedRelease = null;
+      function compareVersions(a, b) {
+        const x = String(a).replace(/^v/, '').split('.').map(Number),
+              y = String(b).replace(/^v/, '').split('.').map(Number);
+        for (let i = 0; i < 3; i++) {
+          if (!(x[i] >= 0) || !(y[i] >= 0)) break;
+          if (x[i] !== y[i]) return x[i] - y[i];
+        }
+        return 0;
+      }
+      function releaseDate(value) {
+        if (!value) return '';
+        const [y, m, d] = value.split('-').map(Number);
+        return y && m && d ? `${y} 年 ${m} 月 ${d} 日` : value;
+      }
+      function renderReleases(data) {
+        const releases = data.releases || [];
+        const currentVersion = data.version || '';
+        const newest = releases[0]?.version || '';
+        if (expandedRelease === null) expandedRelease = newest;
+        releaseList.replaceChildren();
+        if (!releases.length) {
+          recentSection.hidden = true;
+          return;
+        }
+        recentSection.hidden = false;
+        releases.forEach((release, index) => {
+          const isNew = compareVersions(release.version, currentVersion) > 0;
+          const isCurrent = compareVersions(release.version, currentVersion) === 0;
+          const open = expandedRelease === release.version;
+          const item = make('div', '', 'release-item' + (isNew ? ' is-new' : '') + (open ? ' open' : ''));
+          item.dataset.version = release.version;
+          const head = make('button', '', 'release-head');
+          head.type = 'button';
+          head.setAttribute('aria-expanded', String(open));
+          head.setAttribute('aria-controls', `release-body-${index}`);
+          head.append(make('span', release.version, 'release-ver'));
+          if (isNew) head.append(make('span', release.version === newest ? '可更新' : '较新版本', 'release-badge new'));
+          if (isCurrent) head.append(make('span', '当前版本', 'release-badge current'));
+          const date = releaseDate(release.date);
+          if (date) head.append(make('span', date, 'release-date'));
+          head.append(make('span', '', 'spacer'));
+          const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          chevron.setAttribute('viewBox', '0 0 24 24');
+          chevron.setAttribute('aria-hidden', 'true');
+          chevron.setAttribute('class', 'release-chev');
+          const path = document.createElementNS(chevron.namespaceURI, 'path');
+          path.setAttribute('d', 'm9 6 6 6-6 6');
+          chevron.append(path);
+          head.append(chevron);
+          head.addEventListener('click', () => {
+            expandedRelease = expandedRelease === release.version ? null : release.version;
+            releaseList.querySelectorAll('.release-item').forEach(node => {
+              const isOpen = node.dataset.version === expandedRelease;
+              node.classList.toggle('open', isOpen);
+              node.querySelector('.release-head').setAttribute('aria-expanded', String(isOpen));
+            });
+          });
+          const body = make('div', '', 'release-body');
+          body.id = `release-body-${index}`;
+          const inner = make('div', '', 'release-body-inner');
+          const pad = make('div', '', 'release-pad');
+          pad.append(releaseNotes(release.notes || '', '该版本未提供更新说明。'));
+          inner.append(pad);
+          body.append(inner);
+          item.append(head, body);
+          releaseList.append(item);
+        });
+        if (data.error) releaseList.append(make('div', data.error, 'release-history-error'));
+        const foot = make('div', '', 'release-foot');
+        foot.append(make('span', `已显示 ${releases.length} 个版本`));
+        const actions = make('div', '', 'release-foot-actions');
+        if (data.hasMore) {
+          const more = make('button', data.loading ? '加载中…' : '加载更多', 'release-action');
+          more.type = 'button';
+          more.id = 'load-more-releases';
+          more.disabled = Boolean(data.loading);
+          more.addEventListener('click', () => send('moreReleases'));
+          actions.append(more);
+        } else {
+          actions.append(make('span', '没有更多', 'release-foot-end'));
+        }
+        const source = make('button', '', 'release-action');
+        source.type = 'button';
+        source.id = 'view-releases';
+        source.append(document.createTextNode('在 GitHub 查看全部'));
+        const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        arrow.setAttribute('viewBox', '0 0 24 24');
+        arrow.setAttribute('aria-hidden', 'true');
+        const arrowPath = document.createElementNS(arrow.namespaceURI, 'path');
+        arrowPath.setAttribute('d', 'M7 17 17 7M9 7h8v8');
+        arrow.append(arrowPath);
+        source.append(arrow);
+        source.addEventListener('click', () => send('source'));
+        actions.append(source);
+        foot.append(actions);
+        releaseList.append(foot);
+      }
+      bind(() => {
+        const data = state || {};
+        const payload = {
+          version: data.version || '',
+          releases: data.releases || [],
+          hasMore: Boolean(data.releasesHasMore),
+          loading: Boolean(data.loadingMoreReleases),
+          error: data.releasesError || ''
+        };
+        const signature = snapshotKey(payload);
+        if (signature === releasesSignature) return;
+        const previousTop = releasesSignature ? (JSON.parse(releasesSignature).releases[0]?.version || '') : '';
+        const nextTop = payload.releases[0]?.version || '';
+        if (previousTop && previousTop !== nextTop) expandedRelease = null;
+        releasesSignature = signature;
+        renderReleases(payload);
+      });
       break;
     }
     }
@@ -1310,7 +1426,14 @@
       const title = row.closest('section').querySelector('h2').textContent;
       row.hidden = !when(state) || !(title + ' ' + row.textContent).toLowerCase().includes(query);
     }
-    for (const section of $('content').children) section.hidden = !section.querySelector('.row:not([hidden])');
+    for (const section of $('content').children) {
+      if (section.querySelector('.release-list')) {
+        section.hidden = !section.querySelector('.release-item') ||
+          (Boolean(query) && !section.textContent.toLowerCase().includes(query));
+        continue;
+      }
+      section.hidden = !section.querySelector('.row:not([hidden])');
+    }
     $('empty').hidden = !query || Boolean($('content').querySelector('section:not([hidden])'));
   }
   function prepare(id) {

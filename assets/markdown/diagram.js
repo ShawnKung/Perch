@@ -1,3 +1,25 @@
+let diagramRenderID = 0;
+window.renderDiagramSVG = async source => {
+  // Mermaid 10 会在失败时留下错误 SVG；每次渲染用独立容器统一回收。
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = 'position:fixed;top:0;left:0;width:100vw;visibility:hidden;pointer-events:none';
+  document.body.append(host);
+  try {
+    const {svg} = await mermaid.render('perchDiagram' + (++diagramRenderID), source, host);
+    return svg;
+  } finally {
+    host.remove();
+  }
+};
+
+window.showDiagramError = code => {
+  const note = document.createElement('span');
+  note.className = 'diagram-render-error';
+  note.textContent = 'Mermaid 图无法渲染，已保留源码。';
+  code.before(note);
+};
+
 window.mapDiagramColors = (svg, replace) => {
   svg.querySelectorAll('style').forEach(style => style.textContent = replace(style.textContent));
   for (const element of [svg, ...svg.querySelectorAll('*')]) {
@@ -104,7 +126,13 @@ window.makeDiagram = (svgText, source, viewer = false) => {
     const stopWheelZoom = () => {
       cancelAnimationFrame(wheelFrame); wheelFrame = 0;
     };
+    const limitPan = (offset, viewport, extent) => {
+      const space = viewport - extent;
+      return space >= 0 ? space / 2 : Math.max(space, Math.min(0, offset));
+    };
     const apply = () => {
+      x = limitPan(x, image.clientWidth, width * scale);
+      y = limitPan(y, image.clientHeight, height * scale);
       svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`; card.dataset.scale = scale;
       const label = `${Math.round(100 * scale / (baseline ?? scale))}%`;
       if (reset.textContent !== label) reset.textContent = label;
@@ -191,10 +219,10 @@ window.makeDiagram = (svgText, source, viewer = false) => {
       return pointer ?? [image.clientWidth / 2, image.clientHeight / 2];
     };
     image.addEventListener('wheel', event => {
-      event.preventDefault();
-      event.stopPropagation();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? image.clientHeight : 1;
       if (event.ctrlKey) {
+        event.preventDefault();
+        event.stopPropagation();
         if (gesture || !event.deltaY) return;
         wheelScale = clampScale((wheelFrame ? wheelScale : scale) * Math.exp(-event.deltaY * unit * 0.0025));
         wheelPoint = anchor(event);
@@ -204,8 +232,13 @@ window.makeDiagram = (svgText, source, viewer = false) => {
           wheelTime = performance.now(); wheelFrame = requestAnimationFrame(stepWheelZoom);
         }
       } else {
+        const nextX = limitPan(x - event.deltaX * unit, image.clientWidth, width * scale);
+        const nextY = limitPan(y - event.deltaY * unit, image.clientHeight, height * scale);
+        if (nextX === x && nextY === y) return;
+        event.preventDefault();
+        event.stopPropagation();
         stopWheelZoom();
-        x -= event.deltaX * unit; y -= event.deltaY * unit; apply();
+        x = nextX; y = nextY; apply();
       }
     }, {passive:false});
     // WebKit can deliver native gesture events instead of Ctrl-wheel.

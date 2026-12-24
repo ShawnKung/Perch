@@ -16,7 +16,9 @@ h1{font-size:21px;font-weight:600;margin:0}
 .filters button[aria-pressed=true]{background:var(--perch-mint)}
 .filters button:not([aria-pressed=true]):hover,button:focus-visible,#search:focus-visible{background:var(--perch-hover);outline:none}
 #clear,#search,dialog button{border:1px solid var(--perch-line);background:var(--paper)}#search{min-width:0;width:min(235px,100%)}
-#error{color:var(--muted);margin:0 0 16px}
+#error{margin:0 0 16px}
+#error:not([hidden]){display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border:1px solid var(--perch-danger-border);border-radius:10px;background:var(--perch-danger-surface);color:var(--perch-danger);font-size:12.5px;font-weight:500;line-height:1.5;white-space:pre-wrap}
+#error::before{content:"";flex:none;width:16px;height:16px;margin-top:1px;background:center/16px 16px no-repeat var(--perch-danger-icon)}
 #empty{text-align:center;color:var(--muted);padding:23px;margin:0}
 .download-list{border:1px solid var(--perch-line);border-radius:10px;background:var(--paper);overflow:hidden}
 .download-list h2{font-size:12px;margin:0;padding:8px 12px;background:var(--perch-sidebar);border-bottom:1px solid var(--perch-line)}

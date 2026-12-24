@@ -1,4 +1,5 @@
 .mermaid-diagram{margin:10px 0;border:1px solid var(--perch-line);border-radius:8px;overflow:hidden;background:#fff}
+.diagram-render-error{display:block;margin:0 0 8px;color:var(--muted);font:12px/1.5 -apple-system,sans-serif;white-space:normal}
 .diagram-toolbar{--diagram-control-height:26px;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:7px 8px;background:var(--perch-sidebar);border-bottom:1px solid var(--perch-line);text-align:left}
 .diagram-toolbar button,.diagram-source-toolbar button{border-radius:5px;background:white;color:var(--perch-accent);padding:3px 8px;font:11px -apple-system;cursor:pointer}
 .diagram-toolbar > button{height:var(--diagram-control-height);display:grid;place-items:center;line-height:1}
