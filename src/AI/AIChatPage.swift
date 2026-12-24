@@ -287,6 +287,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             result["agentNotice"] = message.agentNotice ?? ""
             result["agentStopReason"] = message.agentStopReason ?? ""
             result["command"] = message.command ?? ""
+            result["canRewind"] = ai.canRewindMessage(message.id, tab: owner)
             result["goalPrompt"] = message.goalPrompt == true
             result["visibleInTranscript"] = message.isVisibleInTranscript
             if let name = message.providerName, name.hasSuffix(" · Agent 默认") {
@@ -360,7 +361,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         let connection = ai.agentState(for: owner)
         state["agentConnection"] = connection.status
         state["agentConnectionError"] = connection.error ?? ""
-        state["agentConfiguring"] = ai.isConfiguringAgent(for: owner)
+        state["agentConfiguring"] = ai.isConfiguringAgent(for: owner) || ai.isRewindingAgent(owner)
         state["newConversation"] = !value.hasContent
         if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
             state["reasoningLevels"] = options.levels.map { ["value": $0, "name": $0] }
@@ -654,6 +655,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
         }
         guard let store, canEdit else { return }
+        if ai.isRewindingAgent(owner) { return }
         guard ai.ready(for: owner) else { fail(PerchError("当前模型或 Agent 未就绪，请检查配置。")); return }
         guard fileTask == nil, referencePreparation == nil else {
             fail(PerchError("正在准备附件或网页引用，请稍候。")); return
@@ -708,6 +710,23 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                     if let goalID { self.ai.blockGoal(owner, id: goalID, reason: reason) }
                     self.fail(PerchError(reason))
                 }
+            }
+            return
+        }
+        if ai.needsNativeRewind(owner) {
+            let owner = owner, conversation = session.id
+            Task { @MainActor [weak self] in
+                guard let self, self.owner == owner, self.session.id == conversation,
+                      !self.ai.isRewindingAgent(owner) else { return }
+                do {
+                    try await self.ai.rewindAgentForPendingEdit(owner)
+                    if self.owner == owner, self.session.id == conversation { self.send(goalID: goalID) }
+                } catch {
+                    if self.owner == owner, self.session.id == conversation {
+                        self.fail(PerchError((error as? PerchError)?.message ?? "Agent 回滚失败，原会话和草稿已保留。"))
+                    }
+                }
+                self.update()
             }
             return
         }

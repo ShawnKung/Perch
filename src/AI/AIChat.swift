@@ -1274,6 +1274,7 @@ final class AIController: ObservableObject {
         }
     }
     func cancelEditing(_ tab: UUID) {
+        guard !rewindingAgentOwners.contains(tab) else { return }
         guard let edit = pendingEdits.removeValue(forKey: tab) else { return }
         drafts[tab] = edit.draft; draftFiles[tab] = edit.files
         draftQuotes[tab] = edit.quote
@@ -1307,7 +1308,8 @@ final class AIController: ObservableObject {
     }
     @discardableResult
     func editMessage(_ id: UUID, tab: UUID, fork: Bool = false) -> AIMessage? {
-        guard sessions[tab]?.isArchived != true,
+        guard sessions[tab]?.isArchived != true, !rewindingAgentOwners.contains(tab),
+              fork || canRewindMessage(id, tab: tab),
               let index = sessions[tab]?.messages.firstIndex(where: { $0.id == id && $0.role == "user" && $0.goalPrompt != true }),
               let message = sessions[tab]?.messages[index] else { return nil }
         let prior = pendingEdits[tab]
@@ -1325,18 +1327,50 @@ final class AIController: ObservableObject {
         } ?? [] : materials.references
         return message
     }
-    private func applyPendingEdit(_ edit: PendingEdit, tab: UUID) -> Bool {
+    private var rewindingAgentOwners: Set<UUID> = []
+    func isRewindingAgent(_ tab: UUID) -> Bool { rewindingAgentOwners.contains(tab) }
+    func canRewindMessage(_ id: UUID, tab: UUID) -> Bool {
+        guard provider(for: tab).agent != nil else { return true }
+        guard let session = sessions[tab], let binding = session.agentBinding,
+              let point = session.messages.first(where: { $0.id == id })?.acpRewindPoint else { return false }
+        return point.sessionID == binding.sessionID
+    }
+    func needsNativeRewind(_ tab: UUID) -> Bool {
+        guard let edit = pendingEdits[tab], !edit.fork, provider(for: tab).agent != nil else { return false }
+        return sessions[tab]?.messages.contains(where: { $0.id == edit.messageID }) == true
+    }
+    func rewindAgentForPendingEdit(_ tab: UUID) async throws {
+        guard needsNativeRewind(tab), let edit = pendingEdits[tab], let session = sessions[tab],
+              let binding = session.agentBinding, let point = session.messages.first(where: { $0.id == edit.messageID })?.acpRewindPoint,
+              point.sessionID == binding.sessionID, tasks[tab] == nil, !isConfiguringAgent(for: tab),
+              rewindingAgentOwners.insert(tab).inserted else {
+            throw PerchError("当前 Agent 或消息没有可用的回滚点，请等待当前请求结束。")
+        }
+        defer { rewindingAgentOwners.remove(tab) }
+        let provider = provider(for: tab)
+        let runtime = try await connectedAgent(provider, sessionID: session.id, binding: binding)
+        _ = try await runtime.connect(providerID: provider.id, binding: binding)
+        try await runtime.rewind(point)
+        guard sessions[tab]?.id == session.id, pendingEdits[tab]?.messageID == edit.messageID,
+              applyPendingEdit(edit, tab: tab, preserveAgent: true) else {
+            throw PerchError("回滚完成，但本地会话已变更，请重新打开会话。")
+        }
+        saveConversations()
+    }
+
+    private func applyPendingEdit(_ edit: PendingEdit, tab: UUID, preserveAgent: Bool = false) -> Bool {
         guard let index = sessions[tab]?.messages.firstIndex(where: { $0.id == edit.messageID }) else { return false }
         stopSubagents(tab)
         cancelRequest(tab)
-        if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
+        if !preserveAgent, let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         permissions.removeValue(forKey: tab)
         queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab)
         var original = sessions[tab]!
         original.requestID = nil
         original.finishActivity(searchStatus: "搜索已停止")
         var revised = original
-        revised.agentBinding = nil
+        if !preserveAgent { revised.agentBinding = nil }
+        else { revised.acpChildren = nil }
         if edit.fork {
             conversations[original.id] = original
             revised.id = UUID(); revised.updated = Date(); revised.error = nil
@@ -1665,6 +1699,7 @@ final class AIController: ObservableObject {
             // 会话历史已替换，旧编辑标记不能阻塞当前草稿的发送。
             pendingEdits.removeValue(forKey: tab)
         }
+        guard !isRewindingAgent(tab), !needsNativeRewind(tab) else { return false }
         if let goalID {
             guard sessions[tab]?.goal?.id == goalID, sessions[tab]?.goal?.phase == .active,
                   tasks[tab] == nil, pendingEdits[tab] == nil, queuedMessages[tab]?.isEmpty != false else { return false }
@@ -1886,6 +1921,10 @@ final class AIController: ObservableObject {
                     case .binding(let binding):
                         self.sessions[tab]?.agentBinding = binding
                         self.saveConversations()
+                    case .rewindPoint(let point):
+                        if let userIndex = self.sessions[tab]?.messages.firstIndex(where: { $0.id == userMessage.id }) {
+                            self.sessions[tab]?.messages[userIndex].acpRewindPoint = point
+                        }
                     case .permission(let permission):
                         self.permissions[tab] = permission
                     }

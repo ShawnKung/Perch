@@ -76,6 +76,7 @@ struct AIMessage: Identifiable, Codable {
     /// Slash command echoed in the transcript (e.g. "goal"); command messages are visible history, not model input.
     var command: String?
     var goalPrompt: Bool?
+    var acpRewindPoint: ACPRewindPoint?
     var tableWidths: [String: [Double]]?
     var quote: AIQuote?
     var source: String?

@@ -958,11 +958,11 @@
       card.badge.dataset.brand = brand;
       card.agentIcon.dataset.brand = brand;
     }
-    preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text,!!value.command,!!value.goalPrompt]),() => {
+    preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text,!!value.command,!!value.goalPrompt,value.canRewind]),() => {
       card.actions.replaceChildren();
       if (value.goalPrompt) return;
       if (value.role === 'user' && (!value.command || value.command === 'goal') && !state.archived && !state.child) {
-        card.actions.append(
+        if (value.canRewind ?? !state.agent) card.actions.append(
           iconButton('edit',value.command === 'goal' ? '回退到此目标' : '重新编辑这条消息',() => send('edit',{id:value.id})));
         card.actions.append(iconButton('fork',value.command === 'goal' ? '从此目标 Fork 新对话' : '从这轮 Fork 新对话',() => send('fork',{id:value.id})));
       }

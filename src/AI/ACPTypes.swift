@@ -49,6 +49,11 @@ struct ACPConfiguration: Codable, Equatable {
     }
 }
 
+struct ACPRewindPoint: Codable, Equatable {
+    let sessionID: String
+    let cursorID: String
+}
+
 struct ACPSessionBinding: Codable, Equatable {
     let providerID: UUID
     let configuration: ACPConfiguration

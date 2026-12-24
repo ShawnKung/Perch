@@ -20,6 +20,8 @@ final class ACPRuntime {
     private var childOrder: [String] = []
     private var previousChildren: [String: ACPChildSession] = [:]
     private var openingSession: String?
+    private var promptMessageID: String?
+    private var promptCursorRecorded = false
     private var childPermissions: [UUID: (rpcID: Any, value: AIAgentPermission)] = [:]
     private var rootMessages: [String: ACPSessionMessage] = [:]
     private var rootPhase: AIResponsePhase?
@@ -67,7 +69,8 @@ final class ACPRuntime {
             connection.request = { [weak self] id, method, params in try self?.request(id, method, params) }
             let result = try await connection.call("initialize", [
                 "protocolVersion": 1, "clientInfo": ["name": "Perch", "version": "1"],
-                "clientCapabilities": ["subagents": [:] as [String: Any]]
+                "clientCapabilities": ["subagents": [:] as [String: Any],
+                                       "session": ["cursors": [:], "rewind": [:]] as [String: [String: Any]]]
             ])
             guard result["protocolVersion"] as? Int == 1 else {
                 throw PerchError("此 Agent 不支持 ACP v1，请使用兼容的 ACP Agent。")
@@ -169,6 +172,7 @@ final class ACPRuntime {
 
     func run(_ input: AITurnInput, binding: ACPSessionBinding?, emit: @escaping (AIExecutionEvent) -> Void) async throws {
         guard !active else { throw PerchError("Agent 仍在停止上一轮，请稍后重试。") }
+        promptMessageID = nil; promptCursorRecorded = false
         assistant = input.assistant; self.emit = emit
         rootPhase = .waiting
         assistant.agentBlocks = []
@@ -262,6 +266,14 @@ final class ACPRuntime {
         } else { throw PerchError("此附件没有可发送的内容。") }
     }
 
+    func rewind(_ point: ACPRewindPoint) async throws {
+        guard !active, sessionID == point.sessionID, let connection, !connection.closed else {
+            throw PerchError("Agent 会话未准备好回滚，请稍后重试。")
+        }
+        _ = try await connection.call("session/rewind", ["sessionId": point.sessionID, "cursorId": point.cursorID])
+        rootMessages.removeAll()
+    }
+
     private func notification(_ method: String, _ params: [String: Any]) throws {
         guard method == "session/update", let target = params["sessionId"] as? String,
               target == sessionID || children[target] != nil else { return }
@@ -296,6 +308,19 @@ final class ACPRuntime {
             return
         }
         guard active, let emit else { return }
+        if kind == "user_message_chunk", openingSession == nil, promptMessageID == nil {
+            promptMessageID = rpcID(update["messageId"])
+        }
+        if kind == "cursor_update" {
+            guard openingSession == nil, !promptCursorRecorded, let promptMessageID,
+                  let anchor = update["anchor"] as? [String: Any], anchor["type"] as? String == "user_message",
+                  anchor["position"] as? String == "before", rpcID(anchor["messageId"]) == promptMessageID,
+                  (update["capabilities"] as? [String: Any])?["rewind"] is [String: Any],
+                  let cursorID = rpcID(update["cursorId"]) else { return }
+            promptCursorRecorded = true
+            emit(.rewindPoint(ACPRewindPoint(sessionID: target, cursorID: cursorID)))
+            return
+        }
         var message = assistant
         if let phase = try render(kind, update, in: &message) {
             rootPhase = phase

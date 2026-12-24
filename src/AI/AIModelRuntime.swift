@@ -24,6 +24,7 @@ struct AITurnInput {
 enum AIExecutionEvent {
     case message(AIMessage, AIResponsePhase?)
     case binding(ACPSessionBinding)
+    case rewindPoint(ACPRewindPoint)
     case permission(AIAgentPermission?)
 }
 
