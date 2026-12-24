@@ -358,6 +358,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
         state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
         state["agentOptions"] = encoded(ai.agentOptions(for: owner))
+        state["agentCommands"] = encoded(ai.agentCommands(for: owner))
         let connection = ai.agentState(for: owner)
         state["agentConnection"] = connection.status
         state["agentConnectionError"] = connection.error ?? ""

@@ -126,6 +126,25 @@ struct ACPSessionMessage: Codable {
     var childID: UUID?
 }
 
+struct ACPAvailableCommand: Encodable, Equatable {
+    let name: String
+    let description: String
+    let hint: String?
+
+    static func parse(_ items: [Any]) -> [Self] {
+        var names = Set<String>()
+        return items.prefix(512).compactMap { value in
+            guard let item = value as? [String: Any],
+                  let name = item["name"] as? String, !name.isEmpty, name.utf8.count <= 256,
+                  !name.contains(where: \.isWhitespace), name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  let description = item["description"] as? String, description.utf8.count <= 4096,
+                  names.insert(name).inserted else { return nil }
+            let hint = (item["input"] as? [String: Any])?["hint"] as? String
+            return Self(name: name, description: description, hint: hint.flatMap { $0.utf8.count <= 4096 ? $0 : nil })
+        }
+    }
+}
+
 struct ACPConfigOption: Codable, Equatable, Identifiable {
     struct Choice: Codable, Equatable {
         let value: String

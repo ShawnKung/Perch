@@ -1365,11 +1365,11 @@
       else fragment.append(document.createTextNode(part.text));
     }
   }
-  function setComposerText(value, { resetUndo = false } = {}) {
+  function setComposerText(value, { resetUndo = false, localGoal = usesLocalGoalSyntax() } = {}) {
     const text = value || '';
     const map = mentionNameMap();
     const fragment = document.createDocumentFragment();
-    const goalMatch = text.match(/^\/goal(?:\s+([\s\S]*))?$/);
+    const goalMatch = localGoal && text.match(/^\/goal(?:\s+([\s\S]*))?$/);
     if (goalMatch) {
       fragment.append(goalToken());
       if (text.length > 5) fragment.append(' ');
@@ -1523,21 +1523,21 @@
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
     text($('length-error'),characterCount(draft) > 8000 ? '问题最多 8,000 字。' : '');
   }
-  function commandRows() {
+  function localCommandRows() {
     const goal = state.goal;
     const directory = (state.agentDirectory || '').split('/').filter(Boolean).pop() || '选择目录';
     const search = state.searchSource === 'automatic' ? (state.automaticSearchTitle || '自动') : '';
     const rows = [
       {id:'image', group:'添加', name:'image', title:'图片', icon:'photo', desc:'添加图片到本轮，也可直接粘贴'},
-      {id:'goal', group:'添加', name:'goal', title:'目标', icon:'target', desc:goal ? goalStatus(goal) : '设置长期目标'},
       {id:'model', group:'对话', name:'model', title:'模型', icon:'spark', desc: state.agent ? '切换模型与会话配置' : '切换模型与推理等级'},
       {id:'search', group:'对话', name:'search', title:'联网搜索', icon:'globe', desc: state.searchEnabled ? ('已开启' + (search ? ' · ' + search : '')) : '已关闭'},
       {id:'new', group:'对话', name:'new', title:'新对话', icon:'plus', desc:'开始一段新对话'},
       {id:'settings', group:'对话', name:'settings', title:'设置', icon:'sliders', desc:'打开 AI 设置'}
     ];
-    if (state.agent) rows.push({id:'dir', group:'Agent', name:'dir', title:'工作目录', icon:'folder', desc: directory});
-    return composer.querySelector('.command-token[data-command="goal"]')
-      ? rows.filter(row => row.id !== 'goal') : rows;
+    if (state.agent) rows.push({id:'dir', group:'对话', name:'dir', title:'工作目录', icon:'folder', desc: directory});
+    else if (!composer.querySelector('.command-token[data-command="goal"]'))
+      rows.splice(1, 0, {id:'goal', group:'添加', name:'goal', title:'目标', icon:'target', desc:goal ? goalStatus(goal) : '设置长期目标'});
+    return rows;
   }
   function triggerGroups(trigger) {
     const query = (mention?.query || '').trim().toLocaleLowerCase();
@@ -1552,9 +1552,14 @@
       if (pages.length) groups.push({title:'标签页', rows: pages.map(page => ({kind:'page', id:page.id, title:page.title, desc:page.address, favicon:page.icon || ''}))});
       return groups;
     }
-    for (const name of ['添加','对话','Agent']) {
-      const rows = commandRows().filter(row => row.group === name && match(row.name, row.title, row.desc))
-        .map(row => ({...row, kind:'command', alias:'/' + row.name}));
+    const commands = localCommandRows().map(row => ({...row, kind:'command', alias:'/' + row.name}));
+    for (const {name, description, hint} of state.agentCommands || []) {
+      // A command can also advertise an explicit insertion prefix, such as $ for skills.
+      const title = /^[/$]/.test(name) ? name : '/' + name;
+      commands.push({kind:'agentCommand', group:'Agent 命令', name, title, icon:'spark', desc:description, hint});
+    }
+    for (const name of ['添加','对话','Agent 命令']) {
+      const rows = commands.filter(row => row.group === name && match(row.name, row.title, row.desc, row.hint));
       if (rows.length) groups.push({title:name, rows});
     }
     return groups;
@@ -1580,6 +1585,7 @@
       element.setAttribute('aria-selected', String(active));
       if (active && scroll) element.scrollIntoView({block:'nearest'});
     }
+    updateMentionAction();
   }
   function positionMentions() {
     const menu = $('mentions'), box = $('composer-box');
@@ -1618,6 +1624,10 @@
         const main = node('span','row-main'), title = node('span','row-title');
         highlightParts(title, row.title, query); main.append(title);
         if (row.alias) { const alias = node('span','row-alias'); highlightParts(alias, row.alias, query); main.append(alias); }
+        if (row.hint) {
+          const hint = node('span','row-alias row-hint');
+          highlightParts(hint, row.hint, query); hint.title = row.hint; main.append(hint);
+        }
         const detail = node('span','row-desc'); highlightParts(detail, row.desc, query);
         item.append(tile, main, detail);
         list.append(item);
@@ -1626,9 +1636,11 @@
     if (!mentionRows.length) {
       const empty = node('div','menu-empty');
       empty.append(node('strong','',mention.char === '@' ? '没有可引用的内容' : '没有匹配的指令'), node('span','','换个关键词，或按 esc 关闭'));
-      list.append(empty); mentionIndex = -1;
+      list.append(empty); mentionIndex = -1; updateMentionAction();
     } else selectMentionRow(Math.max(0, Math.min(mentionIndex, mentionRows.length - 1)), false);
-    text($('mention-action'), mention.char === '@' ? '引用' : '执行');
+  }
+  function updateMentionAction() {
+    text($('mention-action'), mention?.char === '@' ? '引用' : mentionRows[mentionIndex]?.kind === 'agentCommand' ? '补全' : '执行');
   }
   function updateTrigger(force = false) {
     if (composing || !state) return;
@@ -1680,6 +1692,13 @@
       autosizeComposer(); recordComposerUndo(); publish(); updateSend(); composer.focus();
       return;
     }
+    if (row.kind === 'agentCommand') {
+      const trailing = /^\s/.test(composerPlain().slice(trig.end)) ? '' : ' ';
+      const caret = composerReplace(trig.start, trig.end, [row.title + trailing]);
+      setComposerSelection(caret);
+      autosizeComposer(); recordComposerUndo(); publish(); updateSend(); composer.focus();
+      return;
+    }
     if (row.id === 'goal') {
       if (composer.querySelector('.command-token[data-command="goal"]')) return;
       const prefill = state.goal && state.goal.phase !== 'complete' ? 'edit ' + state.goal.text : '';
@@ -1700,8 +1719,11 @@
       case 'dir': send('agentDirectory'); composer.focus(); break;
     }
   }
+  function usesLocalGoalSyntax() {
+    return !state?.agent || (state.edit && state.messages.some(message => message.id === state.edit && message.command === 'goal'));
+  }
   function goalCommandState() {
-    if (state.child || state.archived) return null;
+    if (state.child || state.archived || (!usesLocalGoalSyntax() && !composer.querySelector('.command-token[data-command="goal"]'))) return null;
     const match = composerPlain().match(/^\s*\/goal(?=\s|$)([\s\S]*)$/);
     if (!match) return null;
     const value = match[1].trim();
@@ -2048,7 +2070,7 @@
   };
   $('goal-edit').onclick = () => {
     if (!state?.goal) return;
-    setComposerText('/goal edit ' + state.goal.text);
+    setComposerText('/goal edit ' + state.goal.text, {localGoal:true});
     setComposerSelection(composerPlain().length);
     recordComposerUndo();
     publish(); updateTrigger(); updateSend();

@@ -435,6 +435,21 @@ enum ACPIntegrationCheck {
         precondition(resumed.error == nil, resumed.error ?? "")
         precondition(resumed.messages.count == 4 && resumed.messages.last?.text == "Agent turn 2 verified")
         print("PASS: negotiated session/resume without replay")
+
+        _ = configure(resumable, mode: "commands")
+        let commandOwner = UUID()
+        try await AISelfCheck.wait { resumable.agentState(for: commandOwner) == .ready }
+        let commands = resumable.agentCommands(for: commandOwner)
+        precondition(commands.map(\.name) == ["probe", "$sample"] && commands.first?.hint == "query")
+        precondition(resumable.send("/probe exact argument", tab: commandOwner, browser: nil, usePage: false,
+            attachments: [AIAttachment(name: "fixture.txt", data: Data(), text: "Command attachment", mime: nil)],
+            quote: AIQuote(messageID: UUID(), text: "Fixture quote")))
+        try await AISelfCheck.wait { resumable.sessions[commandOwner]?.requestID == nil }
+        precondition(resumable.sessions[commandOwner]?.messages.last?.text == "Command received")
+        precondition(resumable.agentCommands(for: commandOwner).map(\.name) == ["replacement"])
+        let manual = try await send(resumable, "/not-listed argument", owner: commandOwner)
+        precondition(manual.messages.last?.text == "Command received" && resumable.agentCommands(for: commandOwner).isEmpty)
+        print("PASS: session-scoped ACP command push, replacement and removal; raw command first with separate context")
         guard desktop else { return }
 
         let uiSuite = "dev.perch.acp.ui.\(UUID())", uiDefaults = UserDefaults(suiteName: uiSuite)!
@@ -494,6 +509,22 @@ enum ACPIntegrationCheck {
         try await fixture.click("#chat-executor", web: web)
         try await fixture.click("#executor-option-\(uiAgent.id.uuidString)", web: web)
         try await AISelfCheck.wait { store.ai.provider(for: uiOwner).id == uiAgent.id }
+        try await fixture.click("#composer", web: web)
+        try await fixture.key(44, "/")
+        try await AIChatPageSelfCheck.waitFor(web, """
+            [...document.querySelectorAll('#mention-list .row-title')].some(e=>e.textContent==='/probe') &&
+            [...document.querySelectorAll('#mention-list .row-title')].some(e=>e.textContent==='$sample') &&
+            ![...document.querySelectorAll('#mention-list .row-alias')].some(e=>e.textContent==='/goal')
+            """)
+        _ = try await web.evaluateJavaScript("""
+            [...document.querySelectorAll('#mention-list .menu-row')]
+                .find(row=>row.querySelector('.row-title')?.textContent==='/probe').click();
+            """)
+        try await AISelfCheck.wait { store.ai.drafts[uiOwner]?.trimmingCharacters(in: .whitespaces) == "/probe" }
+        precondition(store.ai.sessions[uiOwner]?.hasContent != true)
+        store.ai.updateUserDraft("", owner: uiOwner, origin: .chat)
+        try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('#composer').textContent.trim()")
+        print("PASS: WebKit command menu completes an ACP command without sending")
         let chatBridge = web.controller!
         let nativeDirectoryPanel = chatBridge.presentDirectoryPanel
         var presentedDirectory = false
@@ -534,7 +565,10 @@ enum ACPIntegrationCheck {
             "!!document.querySelector('[data-agent-connection=\"failed\"]')")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const row=document.querySelector('[data-agent-connection="failed"]');
-              return row.classList.contains('error') && getComputedStyle(row).color==='rgb(183, 61, 54)' &&
+              const swatch=document.createElement('span');
+              swatch.style.color='var(--perch-danger)'; row.after(swatch);
+              const danger=getComputedStyle(swatch).color; swatch.remove();
+              return row.classList.contains('error') && getComputedStyle(row).color===danger &&
                 row.textContent.includes('重试') && !document.getElementById('models').hidden;})()
             """, "后台连接失败未在菜单原位标红")
         let retry = AIChatPageSelfCheck.BridgeRecorder(web)

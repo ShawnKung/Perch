@@ -26,15 +26,16 @@ struct AIQuote: Codable, Equatable {
         (messageID != nil || page?.url.flatMap(AIController.pageURL) != nil) &&
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.count <= 12000
     }
-    func content(question: String) -> String {
+    func content(question: String?) -> String {
         let escaped = text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let suffix = question.map { "\n\n用户本次问题：\($0)" } ?? ""
         if let page {
             let url = page.url.flatMap(AIController.pageURL)?.absoluteString ?? ""
             let source = url.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
-            return "用户选中了网页中的以下片段，作为本次问题的讨论对象：\n<quoted_webpage url=\"\(source)\">\n\(escaped)\n</quoted_webpage>\n\n用户本次问题：\(question)"
+            return "用户选中了网页中的以下片段，作为本次问题的讨论对象：\n<quoted_webpage url=\"\(source)\">\n\(escaped)\n</quoted_webpage>\(suffix)"
         }
-        return "用户选中了先前助手回复的以下片段，作为本次问题的讨论对象：\n<quoted_response message_id=\"\(messageID?.uuidString ?? "")\">\n\(escaped)\n</quoted_response>\n\n用户本次问题：\(question)"
+        return "用户选中了先前助手回复的以下片段，作为本次问题的讨论对象：\n<quoted_response message_id=\"\(messageID?.uuidString ?? "")\">\n\(escaped)\n</quoted_response>\(suffix)"
     }
 }
 
