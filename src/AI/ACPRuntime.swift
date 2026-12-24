@@ -207,6 +207,10 @@ final class ACPRuntime {
             } else if let historicalPageContext = input.historicalPageContext {
                 prompt.append(["type": "text", "text": historicalPageContext])
             }
+            if let goal = input.goal {
+                prompt.append(["type": "text", "text": "用户通过 /goal 设置了长期目标（会话内持续生效，直到完成或清除）：\n<goal>\n\(goal)\n</goal>\n请围绕该目标推进当前回答；如果本轮无法完成，说明已完成的部分、当前卡点和下一步。"])
+            }
+            if input.goalRun { prompt.append(["type": "text", "text": AIGoal.reportingInstructions]) }
             prompt.append(["type": "text", "text": input.content])
             for file in input.attachments { try append(file, to: &prompt) }
             if httpTools && input.pages.canNavigate {

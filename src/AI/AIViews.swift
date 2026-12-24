@@ -624,7 +624,7 @@ final class AIComposerTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if showsPlaceholder {
-            NSAttributedString(string: "输入问题，@ 引用标签页", attributes: [
+            NSAttributedString(string: "输入问题，/ 调用指令，@ 引用标签页或图片", attributes: [
                 .font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(Style.muted)
             ]).draw(at: NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 5),
                                y: textContainerInset.height))

@@ -126,6 +126,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var savedFiles: [UUID: URL] = [:]
     private var attachmentFiles: [UUID: URL] = [:]
     private var referencePreparation: Task<Void, Never>?
+    private var referencePreparationID: UUID?
     private func thumbnail(for file: AIAttachment) -> String? {
         if let cached = thumbnails[file.id] { return cached }
         guard file.isImage, let image = NSImage(data: file.data), image.size.width > 0, image.size.height > 0,
@@ -165,6 +166,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     func bind(store: Store, ai: AIController, owner: UUID, fullPage: Bool) {
         if self.owner != owner {
             cancelFiles(); fileError = nil
+            referencePreparation?.cancel(); referencePreparation = nil; referencePreparationID = nil
             draftRevision = 0; focusRequest = nil
             childID = nil; childParent = nil
         }
@@ -284,6 +286,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             result["agentPlan"] = encoded(message.agentPlan ?? [])
             result["agentNotice"] = message.agentNotice ?? ""
             result["agentStopReason"] = message.agentStopReason ?? ""
+            result["command"] = message.command ?? ""
+            result["goalPrompt"] = message.goalPrompt == true
+            result["visibleInTranscript"] = message.isVisibleInTranscript
             if let name = message.providerName, name.hasSuffix(" · Agent 默认") {
                 result["providerName"] = String(name.dropLast(" · Agent 默认".count))
             }
@@ -356,7 +361,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentConnection"] = connection.status
         state["agentConnectionError"] = connection.error ?? ""
         state["agentConfiguring"] = ai.isConfiguringAgent(for: owner)
-        state["newConversation"] = value.messages.isEmpty
+        state["newConversation"] = !value.hasContent
         if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
             state["reasoningLevels"] = options.levels.map { ["value": $0, "name": $0] }
             state["reasoningEffort"] = ai.reasoningEffort(for: owner) ?? ""
@@ -364,6 +369,25 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["permission"] = encoded(ai.permissions[owner])
         state["archived"] = value.isArchived == true
         state["messages"] = messages
+        if let goal = value.goal {
+            state["goal"] = ["text": goal.text, "phase": goal.phase.rawValue, "rounds": goal.rounds,
+                             "running": ai.goalIsRunning(owner) || (goal.phase == .active && referencePreparation != nil && goal.rounds == 0),
+                             "detail": goal.detail ?? "", "messageID": value.goalMessageID?.uuidString ?? ""] as [String: Any]
+        } else {
+            state["goal"] = NSNull()
+        }
+        var recentImages: [[String: Any]] = []
+        var recentNames = Set<String>()
+        for message in value.messages.reversed() where message.command == nil {
+            for attachment in message.attachments.reversed() where attachment.isImage {
+                guard recentImages.count < 12, recentNames.insert(attachment.name).inserted else { continue }
+                var item: [String: Any] = ["id": attachment.id.uuidString, "name": attachment.name,
+                                           "messageID": message.id.uuidString]
+                if let image = thumbnail(for: attachment) { item["thumbnail"] = image }
+                recentImages.append(item)
+            }
+        }
+        state["recentImages"] = recentImages
         state["error"] = value.error ?? ""
         state["retryConnection"] = provider.agent != nil && value.error != nil &&
             value.requestID == nil && connection != .ready
@@ -418,7 +442,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["automaticSearchTitle"] = ai.automaticSearchTitle(for: owner)
         state["colors"] = PerchTheme.shared.selection.webColors
         state["parentConversation"] = parent.id.uuidString
-        state["parentTitle"] = parent.messages.isEmpty ? "" : parent.title
+        state["parentTitle"] = parent.hasHistory ? parent.title : ""
         let tasks = childID.map { id in
             parent.messages.first { $0.researchTasks?.contains { $0.thread?.id == id } == true }?.researchTasks ?? []
         } ?? parent.messages.flatMap { $0.researchTasks ?? [] }
@@ -567,7 +591,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: provider.agent!.directory, isDirectory: true)
         panel.prompt = "选择"
-        panel.message = session.messages.isEmpty ? "选择当前对话的工作目录" : "选择工作目录后，将保留原对话并创建副本"
+        panel.message = session.hasContent ? "选择工作目录后，将保留原对话并创建副本" : "选择当前对话的工作目录"
         presentDirectoryPanel(panel, web.window) { [weak self] url in
             guard let self, let url, self.web.window != nil,
                   self.owner == originalOwner, self.ai.sessions[originalOwner]?.id == originalSession,
@@ -622,9 +646,21 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
         }
     }
-    private func send() {
-        guard let store, canEdit, ai.ready(for: owner), fileTask == nil, referencePreparation == nil else { return }
-        let text = ai.drafts[owner] ?? "", files = ai.draftFiles[owner] ?? []
+    private func send(goalID: UUID? = nil) {
+        var handedOff = false
+        defer {
+            if let goalID, !handedOff {
+                ai.blockGoal(owner, id: goalID, reason: fileError ?? session.error ?? "目标无法开始，请检查模型或附件后继续。")
+            }
+        }
+        guard let store, canEdit else { return }
+        guard ai.ready(for: owner) else { fail(PerchError("当前模型或 Agent 未就绪，请检查配置。")); return }
+        guard fileTask == nil, referencePreparation == nil else {
+            fail(PerchError("正在准备附件或网页引用，请稍候。")); return
+        }
+        if let goalID { guard session.goal?.id == goalID, session.goal?.phase == .active else { return } }
+        let text = goalID == nil ? (ai.drafts[owner] ?? "") : (session.goal?.text ?? "")
+        let files = ai.draftFiles[owner] ?? []
         guard text.count <= 8000, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         let references = ai.draftReferences[owner] ?? []
         var pages = references.compactMap { store.referenceBrowser($0) }
@@ -637,7 +673,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         let ready: (Browser) -> Bool = { $0.webView.url != nil && !$0.webView.isLoading && $0.pageFrames.mainToken != nil }
         if pages.contains(where: { !ready($0) }) {
-            let owner = owner, conversation = session.id
+            handedOff = true
+            let owner = owner, conversation = session.id, preparationID = UUID()
+            referencePreparationID = preparationID
             referencePreparation = Task { @MainActor [weak self] in
                 guard let self else { return }
                 var hosts: [(Browser, NSWindow)] = []
@@ -661,20 +699,26 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                     if browser.pageContainer?.window?.isVisible != true { browser.agentCaptureHost = nil; browser.mountWebView() }
                     window.orderOut(nil)
                 }
-                self.referencePreparation = nil
+                guard self.referencePreparationID == preparationID else { return }
+                self.referencePreparation = nil; self.referencePreparationID = nil
                 guard !Task.isCancelled, self.owner == owner, self.session.id == conversation else { return }
-                if pages.allSatisfy({ ready($0) }) { self.send() }
-                else { self.fail(PerchError("引用的网页加载超时，请稍后重试或在原标签页查看后再引用。")) }
+                if pages.allSatisfy({ ready($0) }) { self.send(goalID: goalID) }
+                else {
+                    let reason = "引用的网页加载超时，请稍后重试或在原标签页查看后再引用。"
+                    if let goalID { self.ai.blockGoal(owner, id: goalID, reason: reason) }
+                    self.fail(PerchError(reason))
+                }
             }
             return
         }
         if ai.send(text, tab: owner, browser: nil, usePage: false, attachments: files, pages: pages,
                    availablePageProvider: { [weak store] in store?.loadedReferencePages ?? [] },
                    origin: !fullPage && store.browser != nil ? .web : .chat,
-                   sidebarURL: fullPage ? nil : store.currentPageURL, quote: ai.draftQuotes[owner]) {
+                   sidebarURL: fullPage ? nil : store.currentPageURL, quote: ai.draftQuotes[owner], goalID: goalID) {
+            handedOff = true
             ai.drafts[owner] = ""; ai.draftFiles[owner] = []; ai.draftReferences[owner] = []
             ai.draftClosedReferences[owner] = []; ai.draftQuotes[owner] = nil; fileError = nil
-        }
+        } else { fail(PerchError(session.error ?? "消息未能发送，草稿已保留。请检查模型、附件和当前会话状态。")) }
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard InternalPage.accepts(message, web: web, matches: Self.matchesChatURL),
@@ -739,7 +783,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
             return
         }
-        guard body["conversation"] as? String == (child?.id ?? session.id).uuidString else { return }
+        guard body["conversation"] as? String == (child?.id ?? session.id).uuidString else {
+            if action == "send" { fail(PerchError("会话刚刚切换，请确认输入框内容后重新发送。")) }
+            return
+        }
         if let child {
             switch action {
             case "reading":
@@ -789,12 +836,46 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 ai.answerPermission(option, permissionID: id, tab: owner)
             }
         case "draft", "send":
-            guard canEdit, let text = body["text"] as? String, let revision = body["revision"] as? Int,
-                  revision >= draftRevision else { return }
+            guard canEdit, let text = body["text"] as? String, let revision = body["revision"] as? Int else { return }
+            guard revision >= draftRevision else {
+                if action == "send" { fail(PerchError("草稿状态刚刚更新，请确认内容后重新发送。")) }
+                return
+            }
             draftRevision = revision
             ai.updateUserDraft(text, owner: owner, origin: !fullPage && store.browser != nil ? .web : .chat)
             if action == "send" { send() }
         case "stop": ai.stop(owner)
+        case "goal":
+            guard canEdit, let op = body["op"] as? String else { return }
+            switch op {
+            case "set", "edit":
+                guard let revision = body["revision"] as? Int, revision >= draftRevision,
+                      let text = body["text"] as? String else { return }
+                draftRevision = revision
+                let origin: AIConversationOrigin = !fullPage && store.browser != nil ? .web : .chat
+                guard let id = ai.setGoal(text, tab: owner, edit: op == "edit", origin: origin,
+                                          sidebarURL: fullPage ? nil : store.currentPageURL) else {
+                    fail(PerchError("无法设置目标：请检查目标长度、现有目标和待发送消息。"))
+                    return
+                }
+                ai.updateUserDraft("", owner: owner, origin: origin)
+                send(goalID: id)
+            case "pause": ai.pauseGoal(owner)
+            case "resume":
+                guard referencePreparation == nil else { return }
+                ai.resumeGoal(owner) { send(goalID: $0) }
+            case "clear": ai.clearGoal(tab: owner)
+            default: break
+            }
+        case "newChat": newChat()
+        case "attachAttachment":
+            guard canEdit, let id,
+                  let messageID = (body["messageID"] as? String).flatMap(UUID.init(uuidString:)),
+                  let message = session.messages.first(where: { $0.id == messageID }),
+                  let file = message.attachments.first(where: { $0.id == id && $0.isImage }) else { return }
+            do {
+                try addFiles([AIAttachment(name: file.name, data: file.data, text: nil, mime: file.mime)], owner: owner)
+            } catch { fail(error) }
         case "attach": attach()
         case "agentDirectory": chooseAgentDirectory()
         case "dropFiles": dropFiles(body)

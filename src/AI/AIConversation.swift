@@ -38,10 +38,44 @@ struct AIQuote: Codable, Equatable {
     }
 }
 
+enum AIGoalPhase: String, Codable {
+    case active
+    case paused
+    case blocked
+    case complete
+}
+
+struct AIGoal: Codable, Equatable {
+    var text: String
+    var phase: AIGoalPhase = .active
+    var rounds: Int = 0
+    var id: UUID?
+    var detail: String?
+    var messageID: UUID?
+
+    static let roundLimit = 8
+    static let reportingInstructions = """
+    本轮由用户的目标任务启动。完成本轮工作后，在最终回答的最后一行单独写状态：<goal-status>complete</goal-status> 表示目标已经验证完成；<goal-status>continue</goal-status> 表示还有明确、可执行的下一步；<goal-status>blocked</goal-status> 表示需要用户输入或无法继续。受阻时在正文说明原因。只选一个状态。
+    """
+
+    static func status(in text: String) -> (status: String, body: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for status in ["complete", "continue", "blocked"] {
+            let marker = "<goal-status>\(status)</goal-status>"
+            guard trimmed == marker || trimmed.hasSuffix("\n" + marker) else { continue }
+            return (status, String(trimmed.dropLast(marker.count)).trimmingCharacters(in: .newlines))
+        }
+        return nil
+    }
+}
+
 struct AIMessage: Identifiable, Codable {
     var id = UUID()
     let role: String
     var text: String
+    /// Slash command echoed in the transcript (e.g. "goal"); command messages are visible history, not model input.
+    var command: String?
+    var goalPrompt: Bool?
     var tableWidths: [String: [Double]]?
     var quote: AIQuote?
     var source: String?
@@ -69,6 +103,10 @@ struct AIMessage: Identifiable, Codable {
     var agentBlocks: [AIAgentBlock]?
     var acpMessageID: String?
     var acpDirected: ACPSessionMessage?
+
+    var isVisibleInTranscript: Bool {
+        goalPrompt != true || !attachments.isEmpty || !references.isEmpty || source != nil || quote != nil
+    }
 
     var displayedResearchTasks: [AIResearchTaskSummary] {
         if let researchTasks { return researchTasks }
@@ -224,16 +262,27 @@ struct AISession: Codable, Identifiable {
     var agentBinding: ACPSessionBinding?
     var agentDirectory: String?
     var acpChildren: [ACPChildSession]?
+    var goal: AIGoal?
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
-    var title: String { summaryTitle ?? String(messages.first?.text.prefix(20) ?? "新对话") }
+    var hasContent: Bool { messages.contains { $0.command == nil } }
+    var hasHistory: Bool { !messages.isEmpty }
+    var goalMessageID: UUID? {
+        guard let goal else { return nil }
+        if let id = goal.messageID { return messages.contains { $0.id == id && $0.command == "goal" } ? id : nil }
+        return messages.last { $0.command == "goal" && $0.text == "/goal \(goal.text)" }?.id
+    }
+    var title: String {
+        summaryTitle ?? String((messages.first(where: { $0.command == nil })?.text ??
+            goal?.text ?? messages.first?.text ?? "新对话").prefix(20))
+    }
     var isExecuting: Bool {
         isArchived != true && (requestID != nil || acpChildren?.contains {
             $0.status == "running" || $0.status == "requires_action"
         } == true)
     }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren, goal }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, let tasks = messages[index].researchTasks {
@@ -272,12 +321,12 @@ struct AISession: Codable, Identifiable {
         }
         var sections = ["# " + (title.isEmpty ? "附件对话" : title).replacingOccurrences(of: "\n", with: " ")]
         if !unplacedSubagentLinks.isEmpty { sections.append(index(unplacedSubagentLinks)) }
-        for message in messages {
+        for message in messages where message.isVisibleInTranscript {
             sections.append("## " + (message.acpDirected?.label ??
-                (message.role == "user" ? "你" : message.providerName ?? "AI")))
+                (message.goalPrompt == true ? "目标资料" : message.role == "user" ? "你" : message.providerName ?? "AI")))
             if let reasoning = message.reasoning, !reasoning.isEmpty { sections.append("### 思考过程\n\n" + reasoning) }
             if let links = subagentLinks[message.id] { sections.append(index(links)) }
-            sections.append(message.text)
+            if message.goalPrompt != true { sections.append(message.text) }
             if includeAgentActivity {
                 for entry in (message.agentBlocks ?? []).compactMap(\.sessionMessage) {
                     sections.append("### \(entry.label ?? "会话间消息")\n\n" + entry.text)
