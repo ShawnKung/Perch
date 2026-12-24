@@ -306,19 +306,26 @@ final class AIHistoryRow: TabSelectionRow {
 }
 
 final class AIHistoryTable: NSTableView {
-    static let directoryDragType = NSPasteboard.PasteboardType("dev.perch.history.directory")
+    private final class DragImage: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
     var conversationIDs: [UUID?] = []
     var rowIdentities: [String] = []
     var activateRow: ((Int) -> Void)?
     var makeMenu: ((Int) -> NSMenu?)?
     var draggableHeaders = IndexSet()
-    private var pressedHeader: Int?
-    var beginDirectoryDrag: ((Int) -> Void)?
+    var interactive = true {
+        didSet { if !interactive { finishHeaderDrag(commit: false) } }
+    }
+    // 排序只在当前列表内进行，由收到按下事件的表格处理整次拖动。
+    private var pressedHeader: (identity: String, point: NSPoint)?
+    private var dragImage: DragImage?
+    private var dragOffset = NSPoint.zero
+    private var lastDragPoint: NSPoint?
+    var beginDirectoryDrag: ((Int) -> Bool)?
     var directoryDragRows: ((Int) -> Range<Int>)?
-    var endDirectoryDrag: ((NSDragOperation) -> Void)?
-    var updateDirectoryDrag: ((NSDraggingInfo) -> NSDragOperation)?
-    var acceptDirectoryDrag: ((NSDraggingInfo) -> Bool)?
-    var exitDirectoryDrag: (() -> Void)?
+    var endDirectoryDrag: ((Bool) -> Void)?
+    var updateDirectoryDrag: ((NSPoint?) -> Void)?
     private var dragSelection: Set<String>?
     func restoreDragSelection() {
         guard let dragSelection else { return }
@@ -344,36 +351,77 @@ final class AIHistoryTable: NSTableView {
             anchor = identity; activateRow?(row)
         }
     }
-    var isPressingHeader: Bool { pressedHeader != nil }
-    func consumePressedHeader() -> Int? {
-        defer { pressedHeader = nil }
-        return pressedHeader
-    }
-    func beginHeaderDrag(_ row: Int) {
+    private func finishHeaderDrag(commit: Bool) {
         pressedHeader = nil
-        dragSelection = Set(selectedRowIndexes.compactMap { rowIdentities.indices.contains($0) ? rowIdentities[$0] : nil })
-    }
-    func finishHeaderDrag() {
+        guard let dragImage else { return }
+        dragImage.removeFromSuperview()
+        self.dragImage = nil
+        lastDragPoint = nil
+        endDirectoryDrag?(commit)
         restoreDragSelection()
         dragSelection = nil
-        pressedHeader = nil
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard hit != nil, !(hit is NSButton) else { return hit }
+        // 预览换位会移动行视图，因此标题的按下和松手都由不移动的表格接收。
+        return draggableHeaders.contains(row(at: convert(point, from: superview))) ? self : hit
     }
     override func mouseDown(with event: NSEvent) {
+        guard interactive else { return }
+        finishHeaderDrag(commit: false)
         window?.makeFirstResponder(self)
         let row = row(at: convert(event.locationInWindow, from: nil))
-        pressedHeader = nil
-        if draggableHeaders.contains(row) {
-            pressedHeader = row
-            // Use NSTableView's native drag tracking; it drives draggingSession delegate callbacks.
-            super.mouseDown(with: event)
+        if draggableHeaders.contains(row), rowIdentities.indices.contains(row) {
+            pressedHeader = (rowIdentities[row], event.locationInWindow)
         } else { choose(row, modifiers: event.modifierFlags) }
     }
+    override func mouseDragged(with event: NSEvent) {
+        if let press = pressedHeader {
+            let location = event.locationInWindow
+            guard hypot(location.x - press.point.x, location.y - press.point.y) >= 4 else { return }
+            pressedHeader = nil
+            guard let row = rowIdentities.firstIndex(of: press.identity), draggableHeaders.contains(row),
+                  let preview = directoryDragPreview(row), beginDirectoryDrag?(row) == true else { return }
+            dragSelection = Set(selectedRowIndexes.compactMap { rowIdentities.indices.contains($0) ? rowIdentities[$0] : nil })
+            let image = DragImage(frame: preview.frame)
+            image.image = preview.image
+            image.imageScaling = .scaleNone
+            image.wantsLayer = true
+            image.layer?.zPosition = 100
+            addSubview(image, positioned: .above, relativeTo: nil)
+            let start = convert(press.point, from: nil)
+            dragOffset = NSPoint(x: start.x - preview.frame.minX, y: start.y - preview.frame.minY)
+            dragImage = image
+        }
+        guard dragImage != nil else { return }
+        autoscroll(with: event)
+        updateHeaderDrag(at: convert(event.locationInWindow, from: nil))
+    }
+    private func updateHeaderDrag(at point: NSPoint) {
+        dragImage?.setFrameOrigin(NSPoint(x: point.x - dragOffset.x, y: point.y - dragOffset.y))
+        guard lastDragPoint != point else { return }
+        lastDragPoint = point
+        updateDirectoryDrag?(visibleRect.contains(point) ? point : nil)
+    }
     override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
-        // NSTableView's action callback consumes the press first; handle the click here if it did not.
-        guard let row = consumePressedHeader(),
-              row == self.row(at: convert(event.locationInWindow, from: nil)) else { return }
-        activateRow?(row)
+        let point = convert(event.locationInWindow, from: nil)
+        if dragImage != nil {
+            updateHeaderDrag(at: point)
+            finishHeaderDrag(commit: visibleRect.contains(point))
+        } else if let press = pressedHeader {
+            pressedHeader = nil
+            let row = row(at: point)
+            if rowIdentities.indices.contains(row), rowIdentities[row] == press.identity { activateRow?(row) }
+        }
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if dragImage != nil || pressedHeader != nil { finishHeaderDrag(commit: false) }
+        else { super.cancelOperation(sender) }
+    }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { finishHeaderDrag(commit: false) }
+        super.viewWillMove(toWindow: newWindow)
     }
     func directoryDragPreview(_ row: Int) -> (frame: NSRect, image: NSImage)? {
         layoutSubtreeIfNeeded()
@@ -403,26 +451,6 @@ final class AIHistoryTable: NSTableView {
             return true
         }
         return (frame, card.roundedDragPreview(radius: 8, flipped: true))
-    }
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) ?? [] }
-        return super.draggingEntered(sender)
-    }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) ?? [] }
-        return super.draggingUpdated(sender)
-    }
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if sender.draggingSource as? AIHistoryTable === self { return updateDirectoryDrag?(sender) == .move }
-        return super.prepareForDragOperation(sender)
-    }
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if sender.draggingSource as? AIHistoryTable === self { return acceptDirectoryDrag?(sender) ?? false }
-        return super.performDragOperation(sender)
-    }
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        super.draggingExited(sender)
-        exitDirectoryDrag?()
     }
     func contextMenu(at row: Int) -> NSMenu? {
         guard conversationIDs.indices.contains(row) else { return nil }
@@ -552,22 +580,15 @@ struct AIHistoryList: NSViewRepresentable {
         table.floatsGroupRows = true
         table.allowsMultipleSelection = true; table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = context.coordinator; table.delegate = context.coordinator
-        table.target = context.coordinator; table.action = #selector(Coordinator.headerClicked(_:))
-        table.registerForDraggedTypes([AIHistoryTable.directoryDragType])
-        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.interactive = interactive
         table.activateRow = { [weak coordinator = context.coordinator] in coordinator?.activate($0) }
         table.makeMenu = { [weak coordinator = context.coordinator] in coordinator?.menu($0) }
-        table.beginDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.beginDirectoryDrag($0) }
+        table.beginDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.beginDirectoryDrag($0) ?? false }
         table.directoryDragRows = { [weak coordinator = context.coordinator] in
             coordinator?.directoryDragRows($0) ?? $0..<($0 + 1)
         }
         table.endDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.endDirectoryDrag($0) }
-        table.updateDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.updateDirectoryDrag($0) ?? [] }
-        table.acceptDirectoryDrag = { [weak coordinator = context.coordinator, weak table] info in
-            guard let coordinator, let table else { return false }
-            return coordinator.tableView(table, acceptDrop: info, row: -1, dropOperation: .above)
-        }
-        table.exitDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.resetDirectoryPreview() }
+        table.updateDirectoryDrag = { [weak coordinator = context.coordinator] in coordinator?.updateDirectoryDrag(at: $0) }
         table.setAccessibilityLabel("历史对话，Ctrl 或 Shift 多选")
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         scroll.useTransientScrollers()
@@ -586,7 +607,8 @@ struct AIHistoryList: NSViewRepresentable {
             scroll.window?.makeFirstResponder(nil)
         }
         (scroll as? AIHistoryScrollView)?.interactive = interactive
-        if let table = scroll.documentView as? NSTableView {
+        if let table = scroll.documentView as? AIHistoryTable {
+            table.interactive = interactive
             table.backgroundColor = NSColor(Style.sidebar)
         }
         context.coordinator.parent = self
@@ -894,12 +916,7 @@ struct AIHistoryList: NSViewRepresentable {
         }
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-            if let table = tableView as? AIHistoryTable, table.isPressingHeader { return false }
             return rows[row].session != nil || (rows[row].isHeader && rows[row].origin.depth == 1)
-        }
-        @objc func headerClicked(_ sender: AIHistoryTable) {
-            guard let row = sender.consumePressedHeader(), rows.indices.contains(row), rows[row].isHeader else { return }
-            activate(row)
         }
         func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].isHeader && rows[row].origin.depth == 0 }
         private func updateHeights() -> IndexSet {
@@ -1379,40 +1396,16 @@ struct AIHistoryList: NSViewRepresentable {
         @objc func removeDirectory(_ sender: NSMenuItem) {
             if let group = sender.representedObject as? AIHistoryGroup { parent.removeDirectory(group) }
         }
-        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-            guard animations.isEmpty, rows.indices.contains(row), rows[row].isHeader else { return nil }
-            let item = NSPasteboardItem()
-            item.setString(rows[row].origin.rawValue, forType: AIHistoryTable.directoryDragType)
-            return item
-        }
-        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
-                       willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
-            guard let history = tableView as? AIHistoryTable, let row = rowIndexes.first,
-                  rows.indices.contains(row), rows[row].isHeader else { return }
-            history.beginHeaderDrag(row)
-            let preview = history.directoryDragPreview(row)
-            beginDirectoryDrag(row)
-            session.animatesToStartingPositionsOnCancelOrFail = true
-            guard let preview else { return }
-            session.enumerateDraggingItems(options: [], for: history, classes: [NSPasteboardItem.self], searchOptions: [:]) {
-                item, _, _ in
-                item.setDraggingFrame(preview.frame, contents: preview.image)
-            }
-        }
-        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
-                       endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-            endDirectoryDrag(operation)
-            (tableView as? AIHistoryTable)?.finishHeaderDrag()
-        }
-        func beginDirectoryDrag(_ row: Int) {
+        func beginDirectoryDrag(_ row: Int) -> Bool {
             guard rows.indices.contains(row), rows[row].isHeader,
-                  let drop = directoryDrop(rows[row].origin, at: row) else { return }
+                  let order = directoryOrder(rows[row].origin, at: row) else { return false }
             draggingGroup = rows[row].origin
-            originalDirectoryOrder = drop.order
-            previewDirectoryOrder = drop.order
+            originalDirectoryOrder = order
+            previewDirectoryOrder = order
             directoryDropCommitted = false
             validDirectoryDrop = true
             updateDirectoryPlaceholder()
+            return true
         }
         func directoryDragRows(_ row: Int) -> Range<Int> {
             row..<(groupRanges[rows[row].origin]?.upperBound ?? row + 1)
@@ -1442,13 +1435,19 @@ struct AIHistoryList: NSViewRepresentable {
                 }
             }
         }
-        func resetDirectoryPreview() {
+        private func resetDirectoryPreview() {
             guard draggingGroup != nil, !directoryDropCommitted else { return }
             validDirectoryDrop = false
+            guard previewDirectoryOrder != originalDirectoryOrder else { return }
             previewDirectoryOrder = originalDirectoryOrder
             refresh()
         }
-        func endDirectoryDrag(_ operation: NSDragOperation) {
+        func endDirectoryDrag(_ commit: Bool) {
+            if commit, validDirectoryDrop, let group = draggingGroup, previewDirectoryOrder != originalDirectoryOrder {
+                directoryDropCommitted = true
+                if group.depth == 0 { parent.reorderSections(previewDirectoryOrder) }
+                else { parent.reorderDirectories(previewDirectoryOrder) }
+            }
             if !directoryDropCommitted { resetDirectoryPreview() }
             draggingGroup = nil
             updateDirectoryPlaceholder()
@@ -1460,20 +1459,19 @@ struct AIHistoryList: NSViewRepresentable {
             renderedRows = []
             refresh()
         }
-        func updateDirectoryDrag(_ info: NSDraggingInfo) -> NSDragOperation {
-            guard let table, let group = draggedGroup(info) else { return [] }
-            let point = table.convert(info.draggingLocation, from: nil)
+        func updateDirectoryDrag(at point: NSPoint?) {
+            guard let table, let group = draggingGroup else { return }
+            guard let point else { resetDirectoryPreview(); return }
             var row = table.row(at: point)
             if row < 0 { row = point.y < 0 ? 0 : rows.count }
             else if point.y > table.rect(ofRow: row).midY { row += 1 }
-            guard let drop = directoryDrop(group, at: row) else { resetDirectoryPreview(); return [] }
-            previewDirectoryOrder = drop.order
+            guard let order = directoryOrder(group, at: row) else { resetDirectoryPreview(); return }
             validDirectoryDrop = true
+            guard previewDirectoryOrder != order else { return }
+            previewDirectoryOrder = order
             refresh()
-            table.setDropRow(-1, dropOperation: .above)
-            return .move
         }
-        func directoryDrop(_ group: AIHistoryGroup, at row: Int) -> (row: Int, order: [AIHistoryGroup])? {
+        private func directoryOrder(_ group: AIHistoryGroup, at row: Int) -> [AIHistoryGroup]? {
             guard animations.isEmpty else { return nil }
             let pinned = parent.directoryPreferences.contains { $0.group == group && $0.pinned }
             let headers = rows.indices.filter { row in
@@ -1494,34 +1492,7 @@ struct AIHistoryList: NSViewRepresentable {
             let source = order.firstIndex(of: group)!
             order.remove(at: source)
             order.insert(group, at: target > source ? target - 1 : target)
-            return (insertion, order)
-        }
-        private func draggedGroup(_ info: NSDraggingInfo) -> AIHistoryGroup? {
-            guard info.draggingSource as? AIHistoryTable === table,
-                  let identity = info.draggingPasteboard.string(forType: AIHistoryTable.directoryDragType) else { return nil }
-            return rows.first { $0.isHeader && $0.origin.rawValue == identity }?.origin
-        }
-        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
-                       proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-            guard let group = draggedGroup(info), let drop = directoryDrop(group, at: row) else { return [] }
-            tableView.setDropRow(drop.row, dropOperation: .above)
-            return .move
-        }
-        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
-                       dropOperation operation: NSTableView.DropOperation) -> Bool {
-            guard let group = draggedGroup(info) else { return false }
-            let order: [AIHistoryGroup]
-            if draggingGroup == group {
-                guard validDirectoryDrop else { return false }
-                order = previewDirectoryOrder
-            } else {
-                guard let drop = directoryDrop(group, at: row) else { return false }
-                order = drop.order
-            }
-            directoryDropCommitted = true
-            if group.depth == 0 { parent.reorderSections(order) }
-            else { parent.reorderDirectories(order) }
-            return true
+            return order
         }
         @objc func copyConversation() { if let forkID { parent.fork(forkID) } }
         @objc func exportConversation() { if let forkID { parent.export(forkID) } }
