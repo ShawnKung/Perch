@@ -4,6 +4,54 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 
+@MainActor
+private final class AIFilePreviewWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
+    static let policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';"
+    private static var windows: [AIFilePreviewWindow] = []
+    private let window: NSWindow
+    private let web: WKWebView
+
+    static func open(name: String, source: String, from parent: NSWindow?) {
+        let preview = AIFilePreviewWindow(name: name, source: source)
+        windows.append(preview)
+        preview.window.level = parent?.level ?? .normal
+        preview.window.center()
+        preview.window.makeKeyAndOrderFront(nil)
+    }
+
+    private init(name: String, source: String) {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let frame = NSRect(x: 0, y: 0, width: 900, height: 650)
+        web = WKWebView(frame: frame, configuration: configuration)
+        window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = name; window.isReleasedWhenClosed = false; window.delegate = self
+        window.contentView = web; web.navigationDelegate = self
+        let document = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Self.policy)\">" + source
+        let srcdoc = document.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
+        web.loadHTMLString("""
+        <!doctype html><meta charset="utf-8"><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}</style>
+        <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="\(srcdoc)"></iframe>
+        """, baseURL: nil)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let frame = action.targetFrame, action.navigationType == .other else { decisionHandler(.cancel); return }
+        let allowed = frame.isMainFrame ? "about:blank" : "about:srcdoc"
+        decisionHandler(action.request.url?.absoluteString == allowed ? .allow : .cancel)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        web.stopLoading()
+        Self.windows.removeAll { $0 === self }
+    }
+}
+
 private final class AIChatScheme: NSObject, WKURLSchemeHandler {
     static let url = URL(string: "perch-chat://conversation/")!
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
@@ -294,6 +342,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         var state: [String: Any] = ["owner": owner.uuidString, "conversation": value.id.uuidString]
         state["fullPage"] = fullPage
+        state["filePreviewPolicy"] = AIFilePreviewWindow.policy
         state["ready"] = ai.ready(for: owner)
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
@@ -983,6 +1032,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             self.web.callAsyncJavaScript("window.perchFileResult?.(state)", arguments: ["state": state], in: nil, in: .defaultClient, completionHandler: nil)
         }
         switch body["operation"] as? String {
+        case "openPreview":
+            guard ["html", "htm", "svg"].contains((file.name as NSString).pathExtension.lowercased()) else { return }
+            AIFilePreviewWindow.open(name: file.name, source: file.content, from: web.window)
         case "download":
             do {
                 let directory = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

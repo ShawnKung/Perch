@@ -63,7 +63,8 @@
     quoteBubble:'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h3v4H7v-1m7-3h3v4h-3v-1',
     removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
     spark:'M10 3c1 4.5 3.5 7 8 8-4.5 1-7 3.5-8 8-1-4.5-3.5-7-8-8 4.5-1 7-3.5 8-8Zm10 0v5m-2.5-2.5h5',
-    pencil:'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM14 7l3 3'
+    pencil:'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM14 7l3 3',
+    more:'M12 5h.01M12 12h.01M12 19h.01', external:'M12 4h8v8m0-8-9 9m7 1v6H4V6h6'
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -1052,7 +1053,10 @@
   }
   function updateMessageExtras(card,value,last) {
     preserve('signature',card.files,signature([value.generatedFiles,value.versions]),() => {
-      for (const file of Array.from(fileCards)) if (card.files.contains(file.root)) fileCards.delete(file);
+      for (const file of Array.from(fileCards)) if (card.files.contains(file.root)) {
+        if (openFileMenu && file.root.contains(openFileMenu.scope)) closeFileMenu();
+        fileCards.delete(file);
+      }
       card.files.replaceChildren(...(value.generatedFiles || []).map(file => makeFile(file,value.versions[file.id] || [file],value.id)));
     });
     preserve('signature',card.interactions,signature([value.clarification,value.followups,!state.archived && !state.busy && !state.edit && last]),() => {
@@ -1137,33 +1141,87 @@
     }
     validate(); return root;
   }
+  let openFileMenu = null;
+  function closeFileMenu(restoreFocus = false) {
+    if (!openFileMenu) return;
+    const {trigger,menu} = openFileMenu;
+    openFileMenu = null;
+    trigger.setAttribute('aria-expanded','false');
+    fadePopup(menu,false);
+    if (restoreFocus && trigger.isConnected) trigger.focus();
+  }
+  document.addEventListener('pointerdown',event => {
+    if (openFileMenu && !openFileMenu.scope.contains(event.target)) closeFileMenu();
+  });
+  document.addEventListener('keydown',event => {
+    if (event.key !== 'Escape' || !openFileMenu?.scope.contains(event.target)) return;
+    event.preventDefault(); event.stopPropagation(); closeFileMenu(true);
+  },true);
+
   function makeFile(current,versions,message) {
-    const root = node('section','file'), header = node('div','row'), label = node('div','grow');
-    const title = node('strong','detail',current.name), size = node('div','small muted'), controls = node('div','file-controls'), content = node('div'), result = node('div','file-result');
-    let selected = current, mode = /\.(html?|svg)$/i.test(current.name) ? 'preview' : 'closed';
+    const root = node('section','file'), header = node('div','row file-header'), label = node('div','grow');
+    const title = node('strong','detail truncate',current.name), size = node('div','small muted');
+    const controls = node('div','file-controls'), views = node('div','file-views');
+    const content = node('div','file-content'), result = node('div','file-result');
+    const previewable = /\.(html?|svg)$/i.test(current.name);
+    let selected = current, mode = previewable ? 'preview' : 'closed';
     const record = {root,id:current.id,result,content}; fileCards.add(record);
     const action = operation => send('file',{id:selected.id,card:current.id,message,operation});
-    label.append(title,size); header.append(label,button('下载',() => action('download')),button('另存为…',() => action('save')),button('复制源码',() => action('copy')));
+    const scope = node('div','file-actions'), menu = node('div','file-save-menu');
+    menu.hidden = true;
+    const download = button('下载',() => {closeFileMenu(true);action('download');});
+    menu.append(download,button('另存为…',() => {closeFileMenu(true);action('save');}));
+    const trigger = iconButton('more','更多文件操作',() => {
+      if (openFileMenu?.trigger === trigger) { closeFileMenu(); return; }
+      closeFileMenu();
+      openFileMenu = {trigger,menu,scope};
+      trigger.setAttribute('aria-expanded','true');
+      fadePopup(menu,true);
+      download.focus({preventScroll:true});
+    });
+    trigger.setAttribute('aria-expanded','false');
+    scope.append(trigger,menu);
+    label.append(title,size); header.append(label,scope);
     root.append(header,controls,content,result);
+    controls.append(views);
     if (versions.length > 1) {
       const select = node('select'); select.setAttribute('aria-label','文件版本');
       versions.forEach((v,i) => {const option = node('option','',`v${i+1}${v.id === current.id ? ' · 此轮' : ''}`);option.value=v.id;select.append(option);});
       select.value = current.id; select.onchange = () => {selected = versions.find(v => v.id === select.value);result.replaceChildren();render();}; controls.append(select);
     }
-    const preview = button('预览',() => {mode='preview';render();}), source = button('查看源码',() => {mode=mode === 'source' ? 'closed' : 'source';render();});
-    if (/\.(html?|svg)$/i.test(current.name)) controls.append(preview);
-    controls.append(source);
-    const diff = button('显示变更',() => {mode=mode === 'diff' ? 'source' : 'diff';render();});
-    if (versions.length > 1) controls.append(diff);
+    const preview = button('预览',() => {if (mode !== 'preview') {mode='preview';render();}});
+    const source = button(previewable ? '源码' : '查看源码',() => {
+      if (previewable && mode === 'source') return;
+      mode=mode === 'source' ? 'closed' : 'source';render();
+    });
+    const diff = button('变更',() => {if (mode !== 'diff') {mode='diff';render();}});
+    if (previewable) views.append(preview);
+    views.append(source);
+    if (versions.length > 1) views.append(diff);
+    const open = iconButton('external','在窗口中打开',() => action('openPreview'));
+    controls.append(open);
     function render() {
       record.id = selected.id; content.replaceChildren(); diff.disabled = selected.id === versions[0].id;
+      if (mode === 'diff' && diff.disabled) mode='source';
+      for (const [key, control] of [['preview',preview],['source',source],['diff',diff]]) {
+        control.setAttribute('aria-pressed', String(mode===key));
+      }
+      open.hidden = mode !== 'preview';
       text(size,new TextEncoder().encode(selected.content).length.toLocaleString()+' 字节');
       if (mode === 'preview') {
         const frame = node('iframe'); frame.title = selected.name+' 文件预览'; frame.setAttribute('sandbox','allow-scripts'); frame.referrerPolicy='no-referrer';
-        frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';">`+selected.content;
+        frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${state.filePreviewPolicy}">`+selected.content;
         content.append(frame,node('div','small muted','本地沙箱 · 不加载外部资源'));
-      } else if (mode === 'source') content.append(node('pre','',selected.content));
-      else if (mode === 'diff') { if (selected.id === versions[0].id) {mode='source';render();} else action('diff'); }
+      } else if (mode === 'source') {
+        const panel = node('div','file-source'), bar = node('div','file-source-bar');
+        const copy = button('复制源码',() => {
+          action('copy');
+          text(copy,'已复制');
+        });
+        bar.append(copy);
+        panel.append(bar,node('pre','',selected.content));
+        content.append(panel);
+      } else if (mode === 'diff') action('diff');
     }
     record.showDiff = value => {
       if (mode !== 'diff') return;
