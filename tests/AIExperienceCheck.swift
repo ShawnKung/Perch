@@ -59,7 +59,6 @@ extension AISelfCheck {
     static func clickHistoryRow(_ index: Int, table: AIHistoryTable, waitForTransition: Bool = true,
                                 scrollToVisible: Bool = true) async throws {
         guard let window = table.window else { throw PerchError("History fixture window missing") }
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         let coordinator = table.delegate as! AIHistoryList.Coordinator
         let identity = coordinator.rows[index].identity
         var row = index
@@ -67,7 +66,7 @@ extension AISelfCheck {
             table.layoutSubtreeIfNeeded()
             guard let current = coordinator.rows.firstIndex(where: { $0.identity == identity }) else { return false }
             row = current
-            return window.isKeyWindow && (!waitForTransition || !coordinator.isAnimatingDisclosure) &&
+            return (!waitForTransition || !coordinator.isAnimatingDisclosure) &&
                 abs(table.rect(ofRow: row).height - coordinator.rows[row].height) < 0.1
         } } catch {
             throw PerchError("History click not ready: row=\(row), key=\(window.isKeyWindow), animation=\(coordinator.isAnimatingDisclosure), actualHeight=\(table.rect(ofRow: row).height), expectedHeight=\(coordinator.rows[row].height)")
@@ -83,12 +82,17 @@ extension AISelfCheck {
               table.row(at: table.convert(point, from: nil)) == row else {
             throw PerchError("History row missed its native event path: row=\(row), frame=\(rect), hitRow=\(table.row(at: table.convert(point, from: nil)))")
         }
-        SelfTests.click(point, in: window)
-        // Nontracking table clicks leave the queued synthetic release for the event loop.
-        while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-            NSApp.sendEvent(release)
+        let more = coordinator.rows[row].more
+        // Hit-test through the native window, then use the control's own event path without
+        // relying on frontmost-app changes in the desktop session.
+        if let button = hit as? NSButton {
+            button.performClick(nil)
+        } else {
+            let events = historyClickEvents(at: point, in: window)
+            table.mouseDown(with: events[0])
+            table.mouseUp(with: events[1])
         }
-        if coordinator.rows[row].more {
+        if more {
             let cell = hitCell(at: point, window: window)
             print("History click routed: row=\(row), cell=\(cell?.textField?.stringValue ?? "none")")
         }
