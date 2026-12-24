@@ -6,7 +6,7 @@
   let droppingFiles = false;
   let modelPane = 'root', pendingModelChoice = null, paneAnimation;
   const popupOpen = window.perchPopupOpen, fadePopup = window.perchFadePopup;
-  let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '', renderID = 0;
+  let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '';
   let restoredLayout = '';
   const layoutSize = () => [scroll.clientWidth,scroll.clientHeight,messages.scrollHeight].join(':');
   const cards = new Map(), selections = new Map(), fileCards = new Set();
@@ -535,11 +535,10 @@
       const source = code.textContent, prior = diagramStates.get(source);
       if (prior) { code.parentElement.replaceWith(prior); continue; }
       try {
-        const result = await mermaid.render('chatDiagram'+(++renderID),source);
+        const svg = await renderDiagramSVG(source);
         if (revision !== card.revision || !code.isConnected) return;
-        const diagram = makeDiagram(result.svg,source); diagram.dataset.source = source; code.parentElement.replaceWith(diagram);
-      } catch (_) { /* A partial streamed diagram remains copyable source. */ }
-      finally { document.getElementById('dchatDiagram'+renderID)?.remove(); }
+        const diagram = makeDiagram(svg,source); diagram.dataset.source = source; code.parentElement.replaceWith(diagram);
+      } catch (_) { if (revision === card.revision && code.isConnected) showDiagramError(code); }
     }
     updateQuotedText();restore();
   }
