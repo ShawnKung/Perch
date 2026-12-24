@@ -230,7 +230,7 @@
   window.answerRootForSelection = selection => {
     const element = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
     const answer=element?.closest('.markdown');
-    return answer?.closest('.message-timeline') || answer;
+    return answer?.closest('.message') || answer;
   };
   window.perchMarkdown = payload => {
     if (payload.quote) {
@@ -2394,7 +2394,7 @@
     selectionFrame = requestAnimationFrame(() => { selectionFrame = 0; if (document.activeElement === composer) saveSelection(); });
   });
   const updateQuotedText = () => window.updateQuotedText?.(
-    Array.from(cards,([id,card])=>({id,root:card.timeline.hidden?card.body:card.timeline})),state?.quote);
+    Array.from(cards,([id,card])=>({id,root:card.root})),state?.quote);
   window.perchSuspend = () => {executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
