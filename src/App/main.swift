@@ -1145,6 +1145,7 @@ final class Store: ObservableObject {
     var changeWindow: (() -> Void)?
     var restoreWindowPlacement: (() -> Void)?
     var hideWindow: (() -> Void)?
+    var applyDockVisibility: ((Bool) -> Void)?
     var applyHotkeys: ((BrowserSettings) throws -> Void)?
     var shortcutRecording: ((Bool) -> Void)?
     var prepareTabSelection: (() -> Void)?
@@ -1856,11 +1857,13 @@ final class Store: ObservableObject {
 
     private func applySettings(_ value: BrowserSettings) {
         let changed = settings.userAgent != value.userAgent
+        let dockChanged = settings.showInDock != value.showInDock
         settings = value
         PerchTheme.shared.selection = value.theme
         PerchTheme.shared.chatFontSize = value.chatFontSize
         linkPreview.settingsChanged()
         persist(value, key: "settings")
+        if dockChanged { applyDockVisibility?(value.showInDock) }
         if changed {
             for browser in browsers.values {
                 browser.webView.customUserAgent = value.userAgent
@@ -3788,7 +3791,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        applyDockVisibility(store.settings.showInDock)
+        store.applyDockVisibility = { [weak self] show in self?.applyDockVisibility(show) }
         installMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = Self.statusImage()
@@ -3841,6 +3845,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if store.defaults === UserDefaults.standard {
             store.startUpdateScheduling()
         }
+    }
+
+    private func applyDockVisibility(_ show: Bool) {
+        NSApp.setActivationPolicy(show ? .regular : .accessory)
     }
 
     func installMenu() {

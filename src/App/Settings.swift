@@ -166,7 +166,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
         PerchTheme.shared.update(web)
         var state: [String: Any] = [
             "route": route.rawValue, "error": error, "values": [
-                "showWindowOnLaunch": settings.showWindowOnLaunch, "followMouseOnShow": settings.followMouseOnShow,
+                "showWindowOnLaunch": settings.showWindowOnLaunch, "showInDock": settings.showInDock,
+                "followMouseOnShow": settings.followMouseOnShow,
                 "login": login == .enabled || login == .requiresApproval, "savePasswords": settings.savePasswords,
                 "linkPreviewEnabled": settings.linkPreviewEnabled, "linkPreviewDelay": settings.linkPreviewDelay,
                 "searchEngine": settings.searchEngine, "customSearchURL": settings.customSearchURL,
@@ -246,6 +247,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 var next = store.settings
                 switch (route, key, value) {
                 case (.general, "showWindowOnLaunch", let v as Bool): next.showWindowOnLaunch = v
+                case (.general, "showInDock", let v as Bool): next.showInDock = v
                 case (.general, "followMouseOnShow", let v as Bool): next.followMouseOnShow = v
                 case (.general, "login", let v as Bool): try LaunchAtLogin.set(v); update(); return
                 case (.general, "linkPreviewEnabled", let v as Bool): next.linkPreviewEnabled = v
@@ -565,6 +567,7 @@ struct BrowserSettings: Codable, Equatable {
     var aiRevealWidth = 600
     var theme: ThemeColor = .blue
     var showWindowOnLaunch = false
+    var showInDock = false
     var followMouseOnShow = false
     var historyRecordingEnabled = true
     private var shortcutDefaultsVersion = 1
@@ -572,7 +575,7 @@ struct BrowserSettings: Codable, Equatable {
     init() {}
     enum CodingKeys: String, CodingKey {
         case uaMode, customUA, openKey, closeKey, toggleKey, searchEngine, customSearchURL, savePasswords
-        case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch
+        case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch, showInDock
         case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
         case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents, aiExpandTaskProcess
     }
@@ -611,6 +614,7 @@ struct BrowserSettings: Codable, Equatable {
         }
         theme = try c.decodeIfPresent(ThemeColor.self, forKey: .theme) ?? .blue
         showWindowOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showWindowOnLaunch) ?? false
+        showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
         followMouseOnShow = try c.decodeIfPresent(Bool.self, forKey: .followMouseOnShow) ?? false
         historyRecordingEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyRecordingEnabled) ?? true
         chatFontSize = try c.decodeIfPresent(Double.self, forKey: .chatFontSize) ?? Self.defaultChatFontSize

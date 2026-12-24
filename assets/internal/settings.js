@@ -1178,6 +1178,7 @@
       const launch = section('启动与窗口');
       launch('登录 Mac 时启动 Perch', input('login','checkbox'), s => s.loginNote);
       launch('启动 Perch 时打开主窗口', input('showWindowOnLaunch','checkbox'));
+      launch('在 Dock 栏里展示 Perch', input('showInDock','checkbox'), '开启后同时在 Dock 栏和切换器中显示');
       launch('主窗口跟随鼠标显示', input('followMouseOnShow','checkbox'), '在鼠标所在的屏幕附近打开窗口');
       launch('系统登录项', button('打开系统设置','loginItems'));
       const search = section('搜索引擎');
