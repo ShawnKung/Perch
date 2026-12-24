@@ -133,10 +133,11 @@ enum HistoryPageSelfCheck {
         try await AISelfCheck.wait { web.url == HistoryPage.url && !web.isLoading }
         try await wait("document.getElementById('search').value==='needle' && document.querySelectorAll('.row.selected').length===1")
         try await fixture.click("#select-all", web: web)
-        try await wait("document.querySelectorAll('.row.selected').length===2")
+        try await wait("document.querySelectorAll('.row.selected').length===2 && !document.getElementById('delete').disabled")
         try await fixture.click("#delete", web: web)
         try await wait("document.getElementById('confirmation').open")
         try await fixture.click("#cancel-delete", web: web)
+        try await wait("!document.getElementById('confirmation').open && !document.getElementById('delete').disabled")
         precondition(store.history.count == 3)
         try await fixture.click("#delete", web: web)
         try await fixture.click("#confirm-delete", web: web)

@@ -397,7 +397,7 @@ enum DownloadSelfCheck {
             for(const type of ['mousedown','mouseup','mousemove'])
               document.addEventListener(type,e=>pointerEvents.push([type,e.clientX,e.clientY,e.target.className]));
             """)
-        func trackedMove(_ location: NSPoint) async throws {
+        func trackedMove(_ location: NSPoint, opacity: String) async throws {
             guard let hit = root.hitTest(root.superview?.convert(location, from: nil) ?? location),
                   hit === web || hit.isDescendant(of: web) else { throw PerchError("HTML hover missed WebKit") }
             let event = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
@@ -410,22 +410,19 @@ enum DownloadSelfCheck {
                 let selector = #selector(NSResponder.mouseMoved(with:))
                 if owner.responds(to: selector) { owner.perform(selector, with: event) }
             }
-            try await Task.sleep(nanoseconds: 200_000_000)
+            do {
+                try await AIChatPageSelfCheck.waitFor(web, "getComputedStyle(document.querySelector('.actions')).opacity===opacity",
+                                                    arguments: ["opacity": opacity])
+            } catch {
+                let trace = try await web.evaluateJavaScript("JSON.stringify({pointerEvents,hover:[...document.querySelectorAll(':hover')].map(e=>e.className)})")
+                throw PerchError("Tracked mouse move did not settle actions at opacity \(opacity): \(String(describing: trace))")
+            }
         }
         let headingPoint = try await point("h1")
-        try await trackedMove(headingPoint)
-        let hidden = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.actions')).opacity") as? String
-        guard hidden == "0" else { throw PerchError("HTML actions did not hide outside the row") }
-        try await trackedMove(hoverPoint)
-        let visible = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.actions')).opacity") as? String
-        guard visible == "1" else {
-            let trace = try await web.evaluateJavaScript("JSON.stringify({pointerEvents,hover:[...document.querySelectorAll(':hover')].map(e=>e.className)})")
-            throw PerchError("Native tracked mouse entry did not reveal HTML row actions: \(String(describing: trace))")
-        }
-        try await trackedMove(headingPoint)
-        let exited = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.actions')).opacity") as? String
-        guard exited == "0" else { throw PerchError("HTML actions did not hide after tracked mouse exit") }
-        try await trackedMove(hoverPoint)
+        try await trackedMove(headingPoint, opacity: "0")
+        try await trackedMove(hoverPoint, opacity: "1")
+        try await trackedMove(headingPoint, opacity: "0")
+        try await trackedMove(hoverPoint, opacity: "1")
         print("PASS: native WebKit tracking events reveal and hide HTML row actions without clicking or moving the system pointer")
         let missingDisabled = try await web.evaluateJavaScript("document.querySelectorAll('.file')[1].disabled") as? Bool
         guard missingDisabled == true else { throw PerchError("Missing file can still be opened from HTML") }
@@ -440,7 +437,7 @@ enum DownloadSelfCheck {
                 preview)
             print("Download UI preview: \(preview.path)")
         }
-        try await trackedMove(hoverPoint)
+        try await trackedMove(hoverPoint, opacity: "1")
         try await clickHTML(".row button[data-action='remove']")
         guard store.downloads.records.count == 1 && store.downloads.records[0].id == missing.id && record.available else {
             throw PerchError("Hovered delete button did not remove only its record")

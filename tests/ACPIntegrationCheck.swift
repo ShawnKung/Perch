@@ -60,7 +60,8 @@ enum ACPIntegrationCheck {
         try check(ai.send("fork directory fixture", tab: fork, browser: nil, usePage: false), "fork send")
         try await AISelfCheck.wait { ai.sessions[fork]?.requestID == nil }
         try check(ai.sessions[fork]?.error == nil && ai.sessions[fork]?.agentBinding?.configuration.directory == root.path, ai.sessions[fork]?.error ?? "fork cwd")
-        try check(ai.editMessage(original.messages.first!.id, tab: owner) != nil, "enter edit")
+        try check(ai.editMessage(original.messages.first!.id, tab: owner) == nil, "no native edit without a cursor")
+        try check(ai.editMessage(original.messages.first!.id, tab: owner, fork: true) != nil, "enter fork edit")
         try check(!ai.canChangeAgentDirectory(for: owner), "edit guard")
         ai.cancelEditing(owner)
         try check(ai.send("permission fixture", tab: owner, browser: nil, usePage: false), "permission send")
@@ -275,7 +276,10 @@ enum ACPIntegrationCheck {
         precondition(fork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         let editIDs = Set(restored.conversations.keys)
         let editTitle = fork.title
-        let laterMessage = fork.messages[2]
+        precondition(restored.editMessage(fork.messages[2].id, tab: forkOwner) == nil)
+        let laterMessage = fork.messages[fork.messages.count - 2]
+        let prefix = fork.messages.dropLast(2)
+        precondition(laterMessage.acpRewindPoint?.sessionID == fork.agentBinding?.sessionID)
         precondition(restored.editMessage(laterMessage.id, tab: forkOwner) != nil)
         precondition(!restored.send("", tab: forkOwner, browser: nil, usePage: false))
         precondition(restored.sessions[forkOwner]?.agentBinding == fork.agentBinding)
@@ -285,32 +289,23 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
         restored.configureAgent(tab: forkOwner, option: "effort", value: "high")
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: forkOwner) }
+        try await restored.rewindAgentForPendingEdit(forkOwner)
         let laterEdit = try await send(restored, "later edited fixture", owner: forkOwner)
         precondition(laterEdit.error == nil, laterEdit.error ?? "")
         precondition(laterEdit.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         precondition(laterEdit.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
         precondition(laterEdit.messages.last?.providerName == "Fixture Agent · Fixture provider · Smart")
         precondition(laterEdit.id == forkID && laterEdit.title == editTitle)
-        precondition(laterEdit.messages.count == 4 && laterEdit.messages.last?.text == "Agent turn 1 verified · copied context")
-        precondition(laterEdit.messages.prefix(2).map(\.id) == fork.messages.prefix(2).map(\.id))
-        precondition(laterEdit.agentBinding != fork.agentBinding && Set(restored.conversations.keys) == editIDs)
-        let editMessage = fork.messages.first(where: { $0.role == "user" })!
-        precondition(restored.editMessage(editMessage.id, tab: forkOwner) != nil)
-        let edited = try await send(restored, "edited fixture", owner: forkOwner)
-        precondition(edited.error == nil, edited.error ?? "")
-        precondition(edited.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
-        precondition(edited.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
-        precondition(edited.messages.count == 2 && edited.messages.last?.text == "Agent turn 1 verified")
-        precondition(edited.agentBinding != fork.agentBinding)
-        precondition(edited.id == forkID && edited.title == editTitle && edited.agentBinding != laterEdit.agentBinding)
-        precondition(Set(restored.conversations.keys) == editIDs)
-        precondition(restored.editMessage(edited.messages[0].id, tab: forkOwner, fork: true) != nil)
+        precondition(laterEdit.messages.count == fork.messages.count && laterEdit.messages.last?.text == "Agent turn 1 verified")
+        precondition(laterEdit.messages.dropLast(2).map(\.id) == prefix.map(\.id))
+        precondition(laterEdit.agentBinding == fork.agentBinding && Set(restored.conversations.keys) == editIDs)
+        precondition(restored.editMessage(laterEdit.messages[0].id, tab: forkOwner, fork: true) != nil)
         let explicitFork = try await send(restored, "explicit fork options fixture", owner: forkOwner)
         precondition(explicitFork.error == nil && explicitFork.id != forkID)
         precondition(explicitFork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
         precondition(explicitFork.agentOptions.first(where: { $0.id == "effort" })?.currentValue == "high")
-        precondition(restored.conversations[forkID]?.messages.first?.text == "edited fixture")
-        precondition(restored.editMessage(explicitFork.messages[0].id, tab: forkOwner) != nil)
+        precondition(restored.conversations[forkID]?.messages.dropLast().last?.text == "later edited fixture")
+        precondition(restored.editMessage(explicitFork.messages[0].id, tab: forkOwner, fork: true) != nil)
         let rejectionMarker = directory.appendingPathComponent(".reject-model-restore")
         try Data().write(to: rejectionMarker)
         let rejectedEdit = try await send(restored, "rejected restore fixture", owner: forkOwner)
@@ -330,11 +325,11 @@ enum ACPIntegrationCheck {
         let editedReload = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
         defer { editedReload.shutdown() }
         precondition(Set(editedReload.conversations.keys) == savedIDs)
-        precondition(editedReload.conversations[forkID]?.messages.first?.text == "edited fixture")
+        precondition(editedReload.conversations[forkID]?.messages.dropLast().last?.text == "later edited fixture")
         precondition(editedReload.conversations[forkID]?.title == editTitle)
         precondition(restored.conversations[continued.id]?.messages.map(\.id) == continued.messages.map(\.id))
-        print("PASS: repeated ACP return edits preserve conversation ID/title/count and prefix IDs, rebuild Agent context, reject empty send and persist without copies; explicit Fork remains independent")
-        print("PASS: later/first-message edits and explicit Fork restore selected model and reasoning before prompting")
+        print("PASS: ACP rejects edits without a cursor, rewinds in place with conversation and prefix IDs intact, and keeps explicit forks independent")
+        print("PASS: rewind and explicit Fork preserve selected model and reasoning before prompting")
         print("PASS: rejected restoration sends no prompt, retains requested selection and permits explicit correction")
         print("PASS: ACP framing, isolated sessions, reasoning/tools/plan, load replay suppression, persistence, fork and edit")
 
@@ -687,7 +682,7 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.id == disconnected.id &&
                      store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding)
         precondition(Set(store.ai.conversations.keys) == retryIDs && store.ai.drafts[uiOwner] == "Unsent retry draft")
-        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && !document.getElementById('composer').readOnly")
+        try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && document.getElementById('composer').isContentEditable")
         print("PASS: aligned error status and native archived restore/retry connection preserve session, history, binding and unsent draft")
 
         let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
@@ -697,30 +692,32 @@ enum ACPIntegrationCheck {
         precondition(ordered.agentTools?.map(\.status) == ["completed", "completed"])
         precondition(ordered.agentTools?.first?.input?.contains("fixture.txt") == true)
         precondition(ordered.agentBlocks?[1].end == "我先检查 👩🏽‍💻。\n\n".utf16.count)
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .message-timeline')?.textContent.includes('最终回答。')")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .task-answer')?.textContent.includes('最终回答。')")
         try await AIChatPageSelfCheck.check(web, """
-            [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool,text'
+            [...document.querySelector('.assistant:last-of-type .message-timeline').children].map(e=>e.dataset.block).join(',')==='thought,text,tool,text,thought,tool'
             """, "工具调用顺序未保留")
         try await AIChatPageSelfCheck.check(web, """
-            [...document.querySelectorAll('.assistant:last-of-type .message-timeline [data-block="thought"]')].every(e=>!e.open)
-            """, "思考结束后未自动收起")
-        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"]').scrollIntoView({block:'center'})")
-        try await fixture.click(".assistant:last-of-type [data-tool='read'] summary", web: web)
+            document.querySelector('.assistant:last-of-type .task-process-header').getAttribute('aria-expanded')==='false'
+            """, "执行结束后未自动收起过程")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type .task-process-header').click()")
+        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.assistant:last-of-type .task-process-header').getAttribute('aria-expanded')==='true'")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant:last-of-type [data-tool=\"read\"] summary').click()")
         _ = try await web.callAsyncJavaScript(
             "window.keptTool=document.querySelector('.assistant:last-of-type [data-tool=\"read\"]');return true",
             arguments: [:], in: nil, contentWorld: .defaultClient)
         store.ai.drafts[uiOwner] = "保留草稿"
-        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('composer').value==='保留草稿'")
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('composer').textContent==='保留草稿'")
         try await AIChatPageSelfCheck.check(web, "keptTool===document.querySelector('.assistant:last-of-type [data-tool=\"read\"]') && keptTool.open", "工具展开节点在重绘时丢失")
         _ = try await web.callAsyncJavaScript("""
-            const answer=document.querySelector('.assistant:last-of-type .timeline-block:last-child');
+            const answer=document.querySelector('.assistant:last-of-type .task-answer .markdown');
+            answer.scrollIntoView({block:'center'});
             const range=document.createRange();range.selectNodeContents(answer);getSelection().removeAllRanges();getSelection().addRange(range);
             window.quoteTimeline=window.answerRootForSelection(getSelection());
             return true;
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await AIChatPageSelfCheck.check(web, "quoteTimeline.classList.contains('message-timeline') && !!document.getElementById('quote-selection')", "时间线回答引用未使用完整回答范围")
+        try await AIChatPageSelfCheck.check(web, "quoteTimeline.matches('.message.assistant') && !!document.getElementById('quote-selection')", "时间线回答引用未使用完整回答范围")
         try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('quote-selection').hidden")
-        try await fixture.click("#quote-selection", web: web)
+        _ = try await web.evaluateJavaScript("document.getElementById('quote-selection').click()")
         try await AISelfCheck.wait { store.ai.draftQuotes[uiOwner]?.text == "最终回答。" }
         try await AIChatPageSelfCheck.waitFor(web,
             "[...document.querySelectorAll('.assistant:last-of-type .quoted-text')].map(e=>e.textContent).join('')==='最终回答。'")
@@ -987,7 +984,7 @@ enum ACPIntegrationCheck {
         store.openChat(owner: directOwner)
         let directWeb = try await AIChatPageSelfCheck.ready(panel)
         try await AIChatPageSelfCheck.type("保留直接草稿", fixture: fixture, web: directWeb)
-        _ = try await directWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
+        try await AIChatPageSelfCheck.selectComposer(directWeb, start: 2, end: 4)
         try await fixture.click("#model-button", web: directWeb)
         _ = try await directWeb.callAsyncJavaScript("""
             window.modelResizeEvents=[];
@@ -1046,8 +1043,8 @@ enum ACPIntegrationCheck {
         precondition(store.ai.reasoningEffort(for: directOwner) == "high")
         try await AIChatPageSelfCheck.check(directWeb, """
             document.getElementById('model-button').textContent.includes('high') &&
-                document.getElementById('composer').value==='保留直接草稿' &&
-                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
+                document.getElementById('composer').textContent==='保留直接草稿' &&
+                composerOffsets().join(',')==='2,4'
             """, "选择推理等级丢失草稿/选区或没有更新摘要")
         try await fixture.click("#model-button", web: directWeb)
         try await AIChatPageSelfCheck.waitFor(directWeb, "document.getElementById('models').hidden")
@@ -1080,7 +1077,7 @@ enum ACPIntegrationCheck {
         store.openChat(owner: uiOwner)
         let directoryWeb = try await AIChatPageSelfCheck.ready(panel)
         try await AIChatPageSelfCheck.type("换目录保留草稿", fixture: fixture, web: directoryWeb)
-        _ = try await directoryWeb.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,4)")
+        try await AIChatPageSelfCheck.selectComposer(directoryWeb, start: 2, end: 4)
         let beforeDirectory = store.ai.sessions[uiOwner]!
         store.ai.draftQuotes[uiOwner] = AIQuote(messageID: beforeDirectory.messages.last!.id, text: "Synthetic quoted answer")
         directoryWeb.controller!.presentDirectoryPanel = { picker, _, done in
@@ -1096,8 +1093,8 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.id == beforeDirectory.id && directoryFork.id != beforeDirectory.id)
         precondition(store.ai.draftQuotes[directoryForkOwner]?.messageID == directoryFork.messages.last!.id)
         try await AIChatPageSelfCheck.waitFor(directoryWeb, """
-            document.getElementById('composer').value==='换目录保留草稿' &&
-                document.getElementById('composer').selectionStart===2 && document.getElementById('composer').selectionEnd===4
+            document.getElementById('composer').textContent==='换目录保留草稿' &&
+                composerOffsets().join(',')==='2,4'
             """)
         panel.setContentSize(NSSize(width: 1440, height: 760))
         store.newTab(address: pageURL)

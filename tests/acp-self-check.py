@@ -27,6 +27,7 @@ def agent():
     config_file = pathlib.Path("agent-config")
     config_file.mkdir(exist_ok=True)
     efforts = {}
+    cursors = {}
 
     def options():
         if mode == "no-options":
@@ -71,7 +72,9 @@ def agent():
         method, params = request.get("method"), request.get("params", {})
         if method == "initialize":
             assert request["params"]["protocolVersion"] == 1
-            assert request["params"]["clientCapabilities"] == {"subagents": {}}
+            assert request["params"]["clientCapabilities"] == {
+                "subagents": {}, "session": {"cursors": {}, "rewind": {}}
+            }
             if mode == "handshake-hang":
                 continue
             if mode == "slow":
@@ -123,13 +126,24 @@ def agent():
                 (config_file / current).write_text(params["value"])
             update("config_option_update", configOptions=options())
             answer(request, {"configOptions": options()})
+        elif method == "session/rewind":
+            assert params["sessionId"] == current
+            turns = cursors.pop((current, params["cursorId"]))
+            (saved / current).write_text(str(turns))
+            answer(request, {})
         elif method == "session/prompt":
             assert params["sessionId"] == current
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if any(content.get("text") == "fork followup" for content in params["prompt"]):
+                message_id, cursor_id = f"prompt-{turns}", f"before-{turns}"
+                cursors[current, cursor_id] = turns - 1
+                update("user_message_chunk", messageId=message_id, content={"type": "text", "text": "fork followup"})
+                update("cursor_update", cursorId=cursor_id, capabilities={"rewind": {}},
+                       anchor={"type": "user_message", "position": "before", "messageId": message_id})
             if any(content.get("text", "").startswith(value) for content in params["prompt"] for value in (
-                    "later edited fixture", "edited fixture", "explicit fork options fixture")):
+                    "later edited fixture", "explicit fork options fixture")):
                 assert (config_file / current).read_text() == "smart", "prompt used default model after edit"
                 assert efforts.get(current) == "high", "prompt lost reasoning after edit"
             if "standard subagents fixture" in prompt:

@@ -2567,7 +2567,7 @@ enum AISelfCheck {
             do {
                 try await wait { AIChatPageSelfCheck.find(host)?.controller?.ready == true }
                 try await AIChatPageSelfCheck.waitFor(AIChatPageSelfCheck.find(host)!,
-                    "!document.getElementById('send').hidden && document.getElementById('composer').value==='native queue start fixture'")
+                    "!document.getElementById('send').hidden && document.getElementById('composer').textContent==='native queue start fixture'")
             } catch {
                 try snapshot("missing-controls")
                 throw PerchError("Composer controls unavailable: ready=\(store.ai.ready(for: owner)), busy=\(store.ai.sessions[owner]?.requestID != nil), error=\(store.ai.sessions[owner]?.error ?? "none")")
@@ -2577,7 +2577,7 @@ enum AISelfCheck {
             let labels = ["添加附件", "联网搜索", "选择模型"]
             let before = try await frames(labels)
             let send = try await frame("发送")
-            let inputRect = try await frame("向 AI 提问，输入 @ 引用标签页")
+            let inputRect = try await frame("向 AI 提问，输入 @ 引用图片或标签页，输入 / 调用指令")
             for rect in before + [send] {
                 precondition(!inputRect.contains(NSPoint(x: rect.midX, y: rect.midY)),
                              "Icon controls must remain outside the text input")
@@ -2591,7 +2591,7 @@ enum AISelfCheck {
                            NSPoint(x: -15, y: 15), NSPoint(x: 15, y: 15)] {
                 store.ai.drafts[owner] = "button hit fixture"
                 try await AIChatPageSelfCheck.waitFor(AIChatPageSelfCheck.find(host)!,
-                    "!document.getElementById('send').hidden && !document.getElementById('send').disabled && document.getElementById('stop').hidden && document.getElementById('composer').value==='button hit fixture'")
+                    "!document.getElementById('send').hidden && !document.getElementById('send').disabled && document.getElementById('stop').hidden && document.getElementById('composer').textContent==='button hit fixture'")
                 host.layoutSubtreeIfNeeded()
                 let rect = try await frame("发送")
                 precondition(abs(rect.width - 34) < 1 && abs(rect.height - 34) < 1,
@@ -2624,7 +2624,7 @@ enum AISelfCheck {
                         (store.ai.sessions[owner]?.messages.count ?? 0) > count && store.ai.drafts[owner] == ""
                     }
                 } catch {
-                    let events = try? await web.callAsyncJavaScript("return JSON.stringify({events:composerHitEvents,disabled:document.getElementById('send').disabled,draft:document.getElementById('composer').value})",
+                    let events = try? await web.callAsyncJavaScript("return JSON.stringify({events:composerHitEvents,disabled:document.getElementById('send').disabled,draft:document.getElementById('composer').textContent})",
                         arguments: [:], in: nil, contentWorld: .defaultClient)
                     throw PerchError("\(prefix) send click missed at \(offset): \(error.localizedDescription), events=\(events ?? "")")
                 }
@@ -2809,7 +2809,7 @@ enum AISelfCheck {
         window.contentView = NSHostingView(rootView: RootView(store: store).defaultAppStorage(defaults))
         let fullInput = try await AIChatPageSelfCheck.ready(window)
         let fixture = HomePageFixture(store: store, panel: window)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='Continue here'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='Continue here'")
         precondition(store.chatOwner == AIController.homeID)
         func composers(in view: NSView) -> Int {
             (view is AIChatWebView ? 1 : 0) + view.subviews.reduce(0) { $0 + composers(in: $1) }
@@ -3001,29 +3001,29 @@ enum AISelfCheck {
         store.chatHistoryVisible = false
         print("PASS: Chat defaults open, footer collapse aligns with archive, expand keeps its height and clears the composer, and the top settings shortcut is absent")
         store.ai.drafts[store.chatOwner] = ""
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         try await fixture.click("#composer", web: fullInput)
         let nativeInput = window.firstResponder as! NSTextInputClient
         nativeInput.setMarkedText("a", selectedRange: NSRange(location: 1, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
-        try await AIChatPageSelfCheck.waitFor(fullInput, "!document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "!document.getElementById('composer').matches(':empty')")
         guard store.ai.drafts[store.chatOwner]?.isEmpty == true else { throw PerchError("First IME letter prematurely changed the draft") }
         store.ai.draftFiles[store.chatOwner] = []
         try await Task.sleep(nanoseconds: 150_000_000)
-        try await AIChatPageSelfCheck.check(fullInput, "document.getElementById('composer').value==='a'", "刷新丢失未提交的组合输入")
+        try await AIChatPageSelfCheck.check(fullInput, "document.getElementById('composer').textContent==='a'", "刷新丢失未提交的组合输入")
         nativeInput.setMarkedText("adai", selectedRange: NSRange(location: 4, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
-        try await AIChatPageSelfCheck.check(fullInput, "!document.getElementById('composer').matches(':placeholder-shown')", "组合输入期间显示占位符")
+        try await AIChatPageSelfCheck.check(fullInput, "!document.getElementById('composer').matches(':empty')", "组合输入期间显示占位符")
         nativeInput.insertText("阿黛", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await wait { store.ai.drafts[store.chatOwner] == "阿黛" }
         try await AIChatPageSelfCheck.type("", fixture: fixture, web: fullInput)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         nativeInput.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
         nativeInput.setMarkedText("", selectedRange: NSRange(location: 0, length: 0),
                                 replacementRange: NSRange(location: NSNotFound, length: 0))
         nativeInput.unmarkText()
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':placeholder-shown')")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').matches(':empty')")
         print("PASS: placeholder hides on the first IME letter, survives redraw, and returns after deletion or composition cancellation")
         store.ai.seedPreview()
         store.ai.saveConversations()
@@ -3033,14 +3033,14 @@ enum AISelfCheck {
         let preservedIDs = store.ai.sessions[editOwner]!.messages.map(\.id)
         let priorDraft = store.ai.drafts[editOwner]
         _ = store.ai.editMessage(editMessage.id, tab: editOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===text && document.getElementById('scroll').scrollTop<30",
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===text && document.getElementById('scroll').scrollTop<30",
                                             arguments: ["text": editMessage.text])
         try await fixture.click("#composer", web: fullInput)
         try await fixture.key(53, "\u{1b}")
         try await wait { store.ai.pendingEdits[editOwner] == nil && store.ai.drafts[editOwner] == priorDraft }
         precondition(store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         _ = store.ai.editMessage(editMessage.id, tab: editOwner, fork: true)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===text", arguments: ["text": editMessage.text])
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===text", arguments: ["text": editMessage.text])
         precondition(store.ai.pendingEdits[editOwner]?.fork == true && store.ai.sessions[editOwner]!.messages.map(\.id) == preservedIDs)
         try await fixture.click("#composer", web: fullInput)
         try await fixture.key(53, "\u{1b}")
@@ -3247,7 +3247,7 @@ enum AISelfCheck {
         var newOwner = store.chatOwner
         precondition(newOwner != forkOwner && store.tabs.count == tabCountBeforeNew && store.selected == tabBeforeNew)
         precondition((store.ai.drafts[newOwner] ?? "").isEmpty && store.ai.pendingEdits[newOwner] == nil)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.activeElement.id==='composer' && document.getElementById('composer').value===''", timeout: 8)
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.activeElement.id==='composer' && document.getElementById('composer').textContent===''", timeout: 8)
         try await AIChatPageSelfCheck.type("加号未发送的草稿 🙂", fixture: fixture, web: fullInput)
         try await wait { store.ai.drafts[newOwner] == "加号未发送的草稿 🙂" }
         let draftFile = AIAttachment(name: "unsent.txt", data: Data("FILE-4729".utf8), text: "FILE-4729", mime: nil)
@@ -3268,7 +3268,7 @@ enum AISelfCheck {
         }
         try await clickPlus()
         try await wait { store.chatOwner == newOwner }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='加号未发送的草稿 🙂'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='加号未发送的草稿 🙂'")
         precondition(store.ai.draftFiles[newOwner]?.first?.id == draftFile.id && store.ai.model(for: newOwner) == "alternate")
         try await clickPlus()
         precondition(store.chatOwner == newOwner && store.ai.drafts[newOwner] == "加号未发送的草稿 🙂")
@@ -3299,14 +3299,14 @@ enum AISelfCheck {
         store.ai.draftClosedReferences[sentOwner] = [carriedPage]
         store.ai.draftQuotes[sentOwner] = carriedQuote
         store.openChat(owner: sentOwner)
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='新会话继续这份输入 🙂'")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='新会话继续这份输入 🙂'")
         let countBeforeReturn = store.ai.conversations.count
         try await clickPlus()
         let carriedOwner = store.chatOwner
         guard carriedOwner == newOwner && store.ai.conversations.count == countBeforeReturn else {
             throw PerchError("Draft return changed its owner or history: ownerMatches=\(carriedOwner == newOwner), stayedOnSource=\(carriedOwner == sentOwner), messages=\(store.ai.sessions[carriedOwner]?.messages.count ?? -1), group=\(table.rowIdentities.first ?? ""), count=\(store.ai.conversations.count), before=\(countBeforeReturn)")
         }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value===''")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent===''")
         guard store.ai.sessions[carriedOwner]?.messages.isEmpty == true &&
                      store.ai.sessions[carriedOwner]?.requestID == nil &&
                      (store.ai.draftFiles[carriedOwner] ?? []).isEmpty &&
@@ -3375,7 +3375,7 @@ enum AISelfCheck {
         try await AIChatPageSelfCheck.type("queued fixture native", fixture: fixture, web: fullInput)
         try await fixture.key(36, "\r")
         try await wait { store.ai.queuedMessages[queueOwner]?.count == 1 && store.ai.drafts[queueOwner]?.isEmpty == true }
-        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').value==='' && !document.getElementById('queue').hidden")
+        try await AIChatPageSelfCheck.waitFor(fullInput, "document.getElementById('composer').textContent==='' && !document.getElementById('queue').hidden")
         if let directory = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             try await Task.sleep(nanoseconds: 100_000_000)
             let root = window.contentView!

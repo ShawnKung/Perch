@@ -2727,7 +2727,7 @@ final class LayoutSelfCheck {
               store.ai.draftFiles[newOwner]?.first?.data == attachment.data && store.ai.draftReferences[newOwner] == [id] &&
               store.ai.draftQuotes[newOwner] == repeatedSnapshot,
               "The new conversation must retain the visible text, attachment, webpage and selection references")
-        let chatInput = try? await AIChatPageSelfCheck.find(panel.contentView!)?.evaluateJavaScript("document.getElementById('composer').value")
+        let chatInput = try? await AIChatPageSelfCheck.find(panel.contentView!)?.evaluateJavaScript("document.getElementById('composer').textContent")
         check(chatInput as? String == store.ai.drafts[newOwner],
               "The new native composer must display the preserved input")
         check(store.ai.sessions[owner]?.messages.map(\.id) == oldMessages &&

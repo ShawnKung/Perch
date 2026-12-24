@@ -52,9 +52,31 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         return web
     }
+    static let composerSelectionJS = """
+    function composerOffsets() {
+      const editor=document.getElementById('composer'), selection=getSelection();
+      if (!editor || !selection?.rangeCount) return [];
+      const range=selection.getRangeAt(0);
+      if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return [];
+      const prefix=document.createRange(); prefix.selectNodeContents(editor);
+      prefix.setEnd(range.startContainer,range.startOffset); const start=prefix.toString().length;
+      prefix.setEnd(range.endContainer,range.endOffset); return [start,prefix.toString().length];
+    }
+    """ + "\n"
+    static func selectComposer(_ web: WKWebView, start: Int = 0, end: Int? = nil) async throws {
+        _ = try await web.callAsyncJavaScript("""
+        const editor=document.getElementById('composer'), range=document.createRange();
+        range.selectNodeContents(editor);
+        if (end !== null) {
+          const text=editor.firstChild;
+          range.setStart(text,start); range.setEnd(text,end);
+        }
+        const selection=getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        """, arguments: ["start": start, "end": end.map { $0 as Any } ?? NSNull()], in: nil, contentWorld: .page)
+    }
     static func check(_ web: WKWebView, _ expression: String, _ message: String,
                       arguments: [String: Any] = [:], line: UInt = #line) async throws {
-        guard try await web.callAsyncJavaScript("return (" + expression + ");", arguments: arguments,
+        guard try await web.callAsyncJavaScript(composerSelectionJS + "return (" + expression + ");", arguments: arguments,
                                                 in: nil, contentWorld: .defaultClient) as? Bool == true else {
             let focus = try? await web.evaluateJavaScript("""
                 JSON.stringify({active:document.activeElement.id,focused:document.hasFocus(),
@@ -67,7 +89,7 @@ enum AIChatPageSelfCheck {
                         timeout: TimeInterval = 8, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if (try? await web.callAsyncJavaScript("return (" + expression + ");", arguments: arguments,
+            if (try? await web.callAsyncJavaScript(composerSelectionJS + "return (" + expression + ");", arguments: arguments,
                                                   in: nil, contentWorld: .defaultClient)) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 30_000_000)
         }
@@ -75,10 +97,10 @@ enum AIChatPageSelfCheck {
     }
     static func type(_ value: String, fixture: HomePageFixture, web: WKWebView) async throws {
         try await fixture.click("#composer", web: web)
-        _ = try await web.evaluateJavaScript("document.getElementById('composer').select()")
+        try await selectComposer(web)
         guard let input = fixture.panel.firstResponder as? NSTextInputClient else { throw PerchError("Chat input lost native focus") }
         input.insertText(value, replacementRange: NSRange(location: NSNotFound, length: 0))
-        try await waitFor(web, "document.getElementById('composer').value===value", arguments: ["value": value])
+        try await waitFor(web, "document.getElementById('composer').textContent===value", arguments: ["value": value])
     }
     static func resizeTable(_ web: WKWebView, world: WKContentWorld) async throws {
         guard let window = web.window else { throw PerchError("Table resize window missing") }
@@ -683,7 +705,8 @@ enum AIChatPageSelfCheck {
         }
         print("PASS: home and new-tab Chat opening leave the address unfocused; explicit address shortcut selects its URL")
         try await type("跨标签共享草稿", fixture: fixture, web: web)
-        _ = try await web.evaluateJavaScript("document.getElementById('composer').setSelectionRange(1,4);document.documentElement.dataset.fixtureShared='true'")
+        try await selectComposer(web, start: 1, end: 4)
+        _ = try await web.evaluateJavaScript("document.documentElement.dataset.fixtureShared='true'")
         store.chatHistoryVisible = false
         for id in [firstChat, secondChat, firstChat, secondChat] {
             store.activate(id)
@@ -691,8 +714,8 @@ enum AIChatPageSelfCheck {
                 throw PerchError("Switching Chat tabs replaced shared presentation state")
             }
             try await check(web, """
-                document.documentElement.dataset.fixtureShared==='true' && document.getElementById('composer').value==='跨标签共享草稿' &&
-                document.getElementById('composer').selectionStart===1 && document.getElementById('composer').selectionEnd===4
+                document.documentElement.dataset.fixtureShared==='true' && document.getElementById('composer').textContent==='跨标签共享草稿' &&
+                composerOffsets().join(',')==='1,4'
                 """, "切换 Chat 标签丢失 DOM、草稿或选区", arguments: [:])
         }
         let routeBrowser = store.cachedBrowser(for: secondChat)!
@@ -714,7 +737,7 @@ enum AIChatPageSelfCheck {
             routeBrowser.goBack()
             try await AISelfCheck.wait { store.isChatPage && !routeBrowser.loading }
             guard try await ready(panel) === web else { throw PerchError("Back navigation replaced shared Chat") }
-            try await waitFor(web, "document.getElementById('composer').value==='后台更新的共享草稿'")
+            try await waitFor(web, "document.getElementById('composer').textContent==='后台更新的共享草稿'")
             try await type("跨标签共享草稿", fixture: fixture, web: web)
         }
         store.close(firstChat)
@@ -756,7 +779,7 @@ enum AIChatPageSelfCheck {
             }
             store.ai.drafts[owner] = "保留这份问题草稿"
             web.controller?.update()
-            try await waitFor(web, "document.getElementById('composer').value==='保留这份问题草稿'")
+            try await waitFor(web, "document.getElementById('composer').textContent==='保留这份问题草稿'")
             try await fixture.click(".quoted-text", web: web)
             try await waitFor(web, "!document.getElementById('quote-selection').hidden && document.getElementById('quote-selection').textContent==='取消引用'")
             try await check(web, """
@@ -1142,8 +1165,8 @@ enum AIChatPageSelfCheck {
         guard let client = panel.firstResponder as? NSTextInputClient else { throw PerchError("Chat lacks native text input client") }
         client.insertText("草稿 fixture", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await AISelfCheck.wait { store.ai.drafts[owner] == "草稿 fixture" }
+        try await selectComposer(web, start: 2, end: 4)
         _ = try await web.evaluateJavaScript("""
-            document.getElementById('composer').setSelectionRange(2,4);
             document.documentElement.dataset.composing='false';
             document.getElementById('composer').addEventListener('compositionstart',()=>document.documentElement.dataset.composing='true');
             document.getElementById('composer').addEventListener('compositionend',()=>document.documentElement.dataset.composing='false');
@@ -1153,7 +1176,7 @@ enum AIChatPageSelfCheck {
         let draft = store.ai.drafts[owner]
         web.controller?.update()
         try await Task.sleep(nanoseconds: 100_000_000)
-        try await check(web,"document.documentElement.dataset.composing==='true' && document.getElementById('composer').value.includes('ni')","刷新丢失组合输入")
+        try await check(web,"document.documentElement.dataset.composing==='true' && document.getElementById('composer').textContent.includes('ni')","刷新丢失组合输入")
         guard store.ai.drafts[owner] == draft else { throw PerchError("Uncommitted composition leaked into draft") }
         let messageCount = store.ai.sessions[owner]!.messages.count
         try await fixture.key(36, "\r")
@@ -1165,7 +1188,7 @@ enum AIChatPageSelfCheck {
         try await check(web,"document.documentElement.dataset.composing==='false'","原生组合输入未提交")
         print("PASS: HTML Chat native insertion/IME, isolated bridge, sanitized Markdown, code and table controls")
 
-        _ = try await web.evaluateJavaScript("document.getElementById('composer').select()")
+        try await selectComposer(web)
         client.insertText("换行", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await fixture.key(36, "\r", flags: .shift)
         try await AISelfCheck.wait { store.ai.drafts[owner] == "换行\n" }
@@ -1174,19 +1197,19 @@ enum AIChatPageSelfCheck {
         try await fixture.key(36, "\r")
         try await AISelfCheck.wait { store.ai.drafts[owner] == "换行\n\n" }
         settings.aiSendWithCommand = false; try store.saveSettings(settings)
-        _ = try await web.evaluateJavaScript("document.getElementById('composer').setSelectionRange(0,2)")
+        try await selectComposer(web, start: 0, end: 2)
         let chatTab = store.selected!
         store.newTab()
         _ = try await fixture.home()
         store.activate(chatTab)
         let returned = try await ready(panel)
         guard returned === web else { throw PerchError("Tab switch recreated Chat WebView") }
-        try await check(web,"document.getElementById('composer').selectionStart===0 && document.getElementById('composer').selectionEnd===2",
+        try await check(web,"composerOffsets().join(',')==='0,2'",
                         "切页丢失输入选区")
         let originalFont = store.settings.chatFontSize
         settings = store.settings; settings.chatFontSize = 22; try store.saveSettings(settings)
         try await Task.sleep(nanoseconds: 150_000_000)
-        try await check(web,"parseFloat(getComputedStyle(document.getElementById('composer')).fontSize)===22 && document.getElementById('composer').selectionEnd===2",
+        try await check(web,"parseFloat(getComputedStyle(document.getElementById('composer')).fontSize)===22 && composerOffsets()[1]===2",
                         "字号变化必须保留输入选区")
         settings.chatFontSize = originalFont; try store.saveSettings(settings)
         print("PASS: native Shift/Return shortcuts, retained Chat WebView, draft selection and font changes")
@@ -1280,7 +1303,7 @@ enum AIChatPageSelfCheck {
                     """)
                 throw PerchError("Edit click \(action): \(diagnostic ?? "none"), events=\(nativeHoverEvents), bridge=\(recorder.actions)")
             }
-            try await waitFor(web, "document.getElementById('composer').value===text && !!document.querySelector('.message.editing')",
+            try await waitFor(web, "document.getElementById('composer').textContent===text && !!document.querySelector('.message.editing')",
                               arguments: ["text": originalMessages[0].text])
             guard store.ai.pendingEdits[owner]?.fork == action.contains("Fork") else { throw PerchError("Wrong edit mode") }
             try await fixture.click("#composer", web: web)
@@ -1350,7 +1373,7 @@ enum AIChatPageSelfCheck {
                 """, "File drop must suppress WebKit path insertion", arguments: ["files": files])
         }
         try await type("保留拖入前的草稿", fixture: fixture, web: web)
-        _ = try await web.evaluateJavaScript("document.getElementById('composer').setSelectionRange(2,5)")
+        try await selectComposer(web, start: 2, end: 5)
         let droppedText = Data("合成文件正文\n".utf8)
         let droppedPNG = bitmap.representation(using: .png, properties: [:])!
         try await dropFiles([
@@ -1362,9 +1385,8 @@ enum AIChatPageSelfCheck {
         precondition(attached[0].text == "合成文件正文\n" && attached[0].data == droppedText)
         precondition(attached[1].mime == "image/jpeg" && attached[1].name == "drop-fixture.png")
         try await check(web, """
-            document.getElementById('composer').value==='保留拖入前的草稿' &&
-            document.getElementById('composer').selectionStart===2 &&
-            document.getElementById('composer').selectionEnd===5
+            document.getElementById('composer').textContent==='保留拖入前的草稿' &&
+            composerOffsets().join(',')==='2,5'
             """, "Dropping attachments must retain composer text and selection")
         try await dropFiles(Array(repeating: ["name": "extra.txt", "type": "text/plain",
             "data": droppedText.base64EncodedString()], count: 4))
@@ -1471,7 +1493,7 @@ enum AIChatPageSelfCheck {
 
         try await type(String(repeating: "字", count: 8001), fixture: fixture, web: web)
         try await fixture.key(36, "\r")
-        try await check(web, "document.getElementById('send').disabled && document.getElementById('composer').value.length===8001",
+        try await check(web, "document.getElementById('send').disabled && document.getElementById('composer').textContent.length===8001",
                         "超长输入必须保留草稿并拒绝发送")
         guard store.ai.sessions[owner]!.messages.count == originalMessages.count else { throw PerchError("Oversized draft was sent") }
         try await type("保留草稿", fixture: fixture, web: web)
@@ -1481,13 +1503,13 @@ enum AIChatPageSelfCheck {
             _ = baseURL
             var settings = store.settings; settings.aiSendWithCommand = true; try store.saveSettings(settings)
             try await fixture.click("#composer", web: web)
-            _ = try await web.evaluateJavaScript("document.getElementById('composer').select()")
+            try await selectComposer(web)
             guard let input = panel.firstResponder as? NSTextInputClient else { throw PerchError("Chat input lost focus") }
             input.insertText("HTML send fixture", replacementRange: NSRange(location: NSNotFound, length: 0))
             try await fixture.key(36, "\r", flags: .command)
             try await AISelfCheck.wait { store.ai.sessions[owner]?.messages.contains(where: { $0.role == "user" && $0.text == "HTML send fixture" }) == true }
             try await AISelfCheck.wait { store.ai.sessions[owner]?.requestID == nil }
-            try await check(web,"document.getElementById('composer').value===''", "受理发送后没有清空输入")
+            try await check(web,"document.getElementById('composer').textContent===''", "受理发送后没有清空输入")
             guard store.ai.sessions[owner]?.error == nil else { throw PerchError(store.ai.sessions[owner]!.error!) }
             print("PASS: native HTML composer Command-Return reaches synthetic API and clears only accepted drafts")
         }
@@ -1597,7 +1619,7 @@ enum AIChatPageSelfCheck {
             getSelection().removeAllRanges();getSelection().addRange(range);
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         ai.drafts[owner] = "保留草稿并刷新"
-        try await waitFor(web, "document.getElementById('composer').value==='保留草稿并刷新'")
+        try await waitFor(web, "document.getElementById('composer').textContent==='保留草稿并刷新'")
         try await check(web, "reasoningFixture===document.querySelector('.reasoning-text') && reasoningFixture.parentElement.open && getSelection().toString()==='合成思考步骤'",
                         "草稿刷新丢失思考展开状态或选区")
         _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
@@ -1649,17 +1671,17 @@ enum AIChatPageSelfCheck {
         print("PASS: native table sort/copy, code/diagram copy, file versions/diff, sandbox and child-frame bridge rejection, followup fill")
 
         ai.archiveConversations([original.id])
-        try await waitFor(web, "document.getElementById('composer').readOnly && !document.getElementById('archive').hidden")
+        try await waitFor(web, "!document.getElementById('composer').isContentEditable && !document.getElementById('archive').hidden")
         try await fixture.click("#restore", web: web)
         try await AISelfCheck.wait { ai.sessions[owner]?.isArchived != true }
         let draft = ai.drafts[owner]
         web.controller?.webViewWebContentProcessDidTerminate(web)
         _ = try await ready(fixture.panel)
-        try await waitFor(web, "document.getElementById('composer').value===draft", arguments: ["draft": draft ?? ""])
+        try await waitFor(web, "document.getElementById('composer').textContent===draft", arguments: ["draft": draft ?? ""])
         print("PASS: archive read-only/restore, oversized draft rejection and WebKit process recovery retain controller state")
 
         ai.drafts[owner] = "独立未发送草稿"
-        try await waitFor(web, "document.getElementById('composer').value==='独立未发送草稿'")
+        try await waitFor(web, "document.getElementById('composer').textContent==='独立未发送草稿'")
         _ = try await web.evaluateJavaScript("document.querySelector('.followup').scrollIntoView({block:'center'})")
         try await fixture.click(".followup-send svg", web: web)
         try await AISelfCheck.wait { ai.sessions[owner]?.messages.contains(where: { $0.role == "user" && $0.text == "继续解释" }) == true }
@@ -1679,7 +1701,7 @@ enum AIChatPageSelfCheck {
         guard let editor = panel.firstResponder as? NSTextInputClient else { throw PerchError("Clarification input lost native focus") }
         editor.insertText("详细说明", replacementRange: NSRange(location: NSNotFound, length: 0))
         ai.drafts[clarificationOwner] = "保持独立草稿"
-        try await waitFor(web, "document.getElementById('composer').value==='保持独立草稿'")
+        try await waitFor(web, "document.getElementById('composer').textContent==='保持独立草稿'")
         try await check(web, "document.querySelector('.clarification input[type=text]').value==='详细说明'", "刷新丢失澄清答案")
         try await click("提交并继续", within: ".clarification", fixture: fixture, web: web)
         try await AISelfCheck.wait { ai.sessions[clarificationOwner]?.messages.first?.clarification?.answers == ["详细说明"] }
