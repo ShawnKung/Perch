@@ -675,7 +675,7 @@ enum ACPIntegrationCheck {
             "document.getElementById('retry-connection')?.textContent==='恢复并重试连接'")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const message=document.querySelector('.assistant:last-of-type header>span').getBoundingClientRect();
-              const error=document.querySelector('#chat-status-detail>span').getBoundingClientRect();
+              const error=document.querySelector('#chat-status-detail').getBoundingClientRect();
               return Math.abs(error.left-message.left)<1;})()
             """, "错误提示未与助手正文左侧对齐")
         try await fixture.click("#retry-connection", web: web)

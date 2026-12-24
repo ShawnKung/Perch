@@ -182,7 +182,12 @@ struct AIGeneratedFileCard: View {
                 Button("已保存 · 在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([savedURL]) }
                     .buttonStyle(.plain).font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(Style.accent)
             }
-            if let error { Text(error).font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(.red).textSelection(.enabled) }
+            if let error {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(error).textSelection(.enabled)
+                }.font(.system(size: theme.chatFontSize(relativeTo: 10))).foregroundStyle(Style.danger)
+            }
         }.buttonStyle(.plain).font(.system(size: theme.chatFontSize)).padding(10).background(Style.mint, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Style.line))
             .onChange(of: file.content) { _ in savedURL = nil; error = nil }
@@ -239,7 +244,7 @@ enum AIFileDifference {
         }
         while left < before.count || right < after.count {
             if removed.contains(left), left < before.count {
-                append(before[left], prefix: "− ", color: .red); left += 1
+                append(before[left], prefix: "− ", color: Style.danger); left += 1
             } else if inserted.contains(right), right < after.count {
                 append(after[right], prefix: "+ ", color: Style.accent); right += 1
             } else if right < after.count {

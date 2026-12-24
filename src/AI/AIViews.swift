@@ -525,7 +525,7 @@ struct AIChatSidebar: View {
                             .frame(width: 25, height: 25)
                     }) { dismiss in
                         PerchDropdownRow(action: { dismiss(); confirmClearArchive = true }) {
-                            Label("清空归档", systemImage: "trash").foregroundStyle(.red)
+                            Label("清空归档", systemImage: "trash").foregroundStyle(Style.danger)
                         }
                     }.accessibilityLabel("归档管理").toolbarHint("归档管理")
                         .disabled(ai.archivedConversations.isEmpty)

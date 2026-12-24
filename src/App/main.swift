@@ -14,6 +14,10 @@ enum Style {
     static var sidebar: Color { Color(PerchTheme.shared.selection.sidebar) }
     static var line: Color { Color(PerchTheme.shared.selection.line) }
     static var windowBody: Color { Color(PerchTheme.shared.selection.windowBody) }
+    static let danger = Color(red: 207 / 255, green: 34 / 255, blue: 46 / 255)
+    static let dangerSurface = Color(red: 255 / 255, green: 242 / 255, blue: 240 / 255)
+    static let dangerBorder = Color(red: 255 / 255, green: 206 / 255, blue: 203 / 255)
+    static let dangerHover = Color(red: 255 / 255, green: 221 / 255, blue: 217 / 255)
     static let chromeRadius: CGFloat = 8
 }
 

@@ -464,7 +464,12 @@ struct PasswordPrompt: View {
                 Text("这个网站使用未加密的 HTTP 连接。").font(.caption).foregroundStyle(.secondary)
             }
             Text("保存到本机钥匙串；下次点击登录输入框即可选择账号填入。").font(.caption)
-            if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
+            if !error.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(error)
+                }.font(.caption).foregroundStyle(Style.danger)
+            }
             HStack {
                 Spacer()
                 Button("暂不保存") { store.pendingPassword = nil }.keyboardShortcut(.cancelAction)

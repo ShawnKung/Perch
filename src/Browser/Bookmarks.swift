@@ -121,7 +121,12 @@ struct BookmarkEditorView: View {
             }
             Toggle("展示在首页", isOn: $draft.showOnHome)
                 .toggleStyle(.checkbox).accessibilityIdentifier("bookmark-editor-home")
-            if let error = draft.error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let error = draft.error {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                }.font(.caption).foregroundStyle(Style.danger)
+            }
             HStack {
                 Button("移除") { if draft.remove() { close() } }
                 Spacer()

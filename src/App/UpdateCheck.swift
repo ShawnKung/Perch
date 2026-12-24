@@ -415,7 +415,7 @@ private struct UpdateDialogButton: View {
     private var foreground: Color {
         switch kind {
         case .primary: return .white
-        case .destructive: return Color(red: 161 / 255, green: 62 / 255, blue: 62 / 255)
+        case .destructive: return Style.danger
         }
     }
     private var background: Color {
@@ -424,16 +424,14 @@ private struct UpdateDialogButton: View {
             let accent = theme.selection.accent
             return Color(nsColor: hovered ? accent.blended(withFraction: 0.14, of: .black) ?? accent : accent)
         case .destructive:
-            return hovered ? Color(red: 248 / 255, green: 237 / 255, blue: 237 / 255)
-                : Color(red: 244 / 255, green: 246 / 255, blue: 250 / 255)
+            return hovered ? Style.dangerHover : Style.dangerSurface
         }
     }
     private var border: Color {
         switch kind {
         case .primary: return .clear
         case .destructive:
-            return hovered ? Color(red: 226 / 255, green: 195 / 255, blue: 195 / 255)
-                : Color(nsColor: theme.selection.line)
+            return hovered ? Style.danger : Style.dangerBorder
         }
     }
 }

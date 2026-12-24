@@ -7,7 +7,7 @@
 <title>设置</title>
 <style>
 /* internal.css */
-:root{--settings-background:var(--paper);--settings-panel:#f4f6fa;--settings-control:#e7ecf5;--settings-danger:#9b3030;--settings-danger-background:#fceced;--settings-danger-hover:#f8dcdc;--settings-nav:208px;--settings-width:900px;--settings-gutter:24px;background:var(--settings-background)}
+:root{--settings-background:var(--paper);--settings-panel:#f4f6fa;--settings-control:#e7ecf5;--settings-danger:var(--perch-danger);--settings-danger-background:var(--perch-danger-surface);--settings-danger-hover:var(--perch-danger-hover);--settings-nav:208px;--settings-width:900px;--settings-gutter:24px;background:var(--settings-background)}
 @supports(background:color-mix(in srgb,white,black)){
 :root{--settings-panel:color-mix(in srgb,var(--perch-line) 22%,var(--paper));--settings-control:color-mix(in srgb,var(--perch-line) 48%,var(--paper))}
 }
@@ -124,8 +124,8 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .ai-panel .action,.ai-editor .action{min-height:30px;padding:5px 11px;font-weight:550}
 .action.action-primary{background:var(--perch-accent);color:white}
 .action.action-primary:not(:disabled):is(:hover,:focus-visible){background:var(--perch-accent);filter:brightness(.88)}
-.action.action-danger{background:var(--settings-danger-background);color:var(--settings-danger)}
-.action.action-danger:not(:disabled):is(:hover,:focus-visible){background:var(--settings-danger-hover)}
+.action.action-danger{background:var(--settings-danger-background);color:var(--settings-danger);box-shadow:inset 0 0 0 1px var(--perch-danger-border)}
+.action.action-danger:not(:disabled):is(:hover,:focus-visible){background:var(--settings-danger-hover);box-shadow:inset 0 0 0 1px var(--settings-danger)}
 .action:disabled{opacity:1;background:#edeff2;color:#646874;filter:none;cursor:default}
 .ai-editor{display:grid;gap:16px}
 .ai-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -208,8 +208,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .settings-menu>button{display:block;padding:4px 8px;border-radius:5px;min-height:24px;background:var(--settings-control)}
 .settings-menu-items{position:fixed;z-index:2;display:grid;gap:2px;min-width:max-content;max-height:calc(100dvh - 16px);overflow:auto;padding:5px;border:1px solid var(--perch-line,#d3d8e0);border-radius:7px;background:#fff;box-shadow:0 3px 12px #0002}
 .settings-menu-items .action,.ai-add .controls .action{border:0;text-align:left;white-space:nowrap;background:transparent}
-.settings-menu-items .action-danger,.ai-add .controls .action-danger{color:var(--settings-danger)}
+.settings-menu-items .action-danger,.ai-add .controls .action-danger{color:var(--settings-danger);box-shadow:none}
 .settings-menu-items .action:not(:disabled):is(:hover,:focus-visible),.ai-add .controls .action:not(:disabled):is(:hover,:focus-visible){background:var(--perch-hover)}
+.settings-menu-items .action.action-danger:not(:disabled):is(:hover,:focus-visible),.ai-add .controls .action.action-danger:not(:disabled):is(:hover,:focus-visible){background:var(--settings-danger-background)}
 .password-account{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:7px 0;border-bottom:1px solid #0000000c}
 .password-account>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .password-list-row>div:first-child{display:none}
@@ -221,7 +222,9 @@ main[data-route=bookmarks] #content{display:flex;flex:1;min-height:0}
 .swatch[aria-pressed=true]::after{content:"✓";color:white;font-weight:700}
 a:focus-visible{outline:none;background-color:var(--perch-hover)}
 input:focus,textarea:focus,select:focus{outline:none;box-shadow:none}
-#status{color:#9b3030;margin:0 0 14px}
+#status{margin:0 0 14px}
+#status:not([hidden]){display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border:1px solid var(--perch-danger-border);border-radius:10px;background:var(--settings-danger-background);color:var(--settings-danger);font-size:12.5px;font-weight:500;line-height:1.5;white-space:pre-wrap}
+#status::before{content:"";flex:none;width:16px;height:16px;margin-top:1px;background:center/16px 16px no-repeat var(--perch-danger-icon)}
 @media(max-width:780px){
 .bookmark-panes{grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);gap:8px}
 .bookmark-sidebar{display:flex;align-items:center;gap:4px;padding:3px 6px;overflow-x:auto;overflow-y:hidden}
