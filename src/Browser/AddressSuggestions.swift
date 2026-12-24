@@ -331,7 +331,7 @@ struct AddressEntry: View {
     let visible: Bool
     private let ownerTab: UUID?
     private let focusRequest: UUID?
-    private let suggestionRevision: Int
+    @State private var suggestionRevision: Int
     private let onFocusChange: (Bool) -> Void
     @State private var text = ""
     @State private var focused = false
@@ -357,7 +357,7 @@ struct AddressEntry: View {
         self.visible = visible
         self.ownerTab = ownerTab ?? homeTab ?? store.selected
         focusRequest = visible && focusShortcut && self.ownerTab == store.selected ? store.pendingAddressFocus : nil
-        suggestionRevision = store.suggestionRevision
+        _suggestionRevision = State(initialValue: store.suggestionRevision)
         self.onFocusChange = onFocusChange
     }
     private var request: Request { Request(text: text, revision: suggestionRevision, active: focused && editing) }
@@ -417,6 +417,7 @@ struct AddressEntry: View {
                 onFocusChange(value)
                 if !value { dismissSuggestions() }
             }
+            .onReceive(store.$suggestionRevision) { suggestionRevision = $0 }
             .task(id: request) {
                 let pending = request
                 selected = -1; hovered = -1
