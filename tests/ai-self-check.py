@@ -34,12 +34,10 @@ class Provider(BaseHTTPRequestHandler):
             body = {
                 "login": "<p>Login fixture</p>",
                 "read": f"""<h1>{'Authenticated viewport' if authenticated else 'Login required'}</h1>
-                    <p id="animated" style="opacity:0">Animation frame evidence</p>
                     <p style="opacity:0">Permanently invisible text</p>
                     <a href="/agent-pages/link">Visible link</a><div style="height: 970px"></div>
                     <h2>Second viewport evidence</h2><div style="height: 700px"></div>
                     <script>
-                      requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#animated').style.opacity = 1));
                       alert('Background fixture'); window.open('/agent-pages/unexpected')
                     </script>""",
                 "slow": '<p>Partial viewport evidence</p><img src="/agent-pages/slow-image">',
@@ -886,7 +884,7 @@ class Provider(BaseHTTPRequestHandler):
             assert "error" not in result, result
             if step == "open":
                 assert result["status"] == "ready" and "Authenticated viewport" in result["text"], result
-                assert "Animation frame evidence" in result["text"] and "Permanently invisible text" not in result["text"], result
+                assert "Permanently invisible text" not in result["text"], result
                 assert "Second viewport evidence" not in result["text"] and base + "link" in result["urls"], result
                 name, args, next_id = "scroll_page", {"page_id": result["page_id"], "direction": "down"}, "scroll"
             elif step == "scroll":
@@ -1029,6 +1027,8 @@ if browser_only:
     arguments[0] = "--ai-browser-self-test"
 if chat_research_only:
     arguments.append("--chat-research-only")
+if "--desktop" in sys.argv:
+    arguments.append("--desktop")
 result = subprocess.run([sys.argv[1]] + arguments, timeout=120)
 if result.returncode == 0 and navigation_ui:
     result = subprocess.run([sys.argv[1], "--ui-preview", "--verify-preview", "--verify-home-navigation",

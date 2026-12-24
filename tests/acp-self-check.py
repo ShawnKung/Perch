@@ -315,7 +315,7 @@ if __name__ == "__main__":
         try:
             result = subprocess.run([sys.argv[1], "--acp-self-test", sys.executable,
                                      str(pathlib.Path(__file__).resolve()),
-                                     f"http://127.0.0.1:{server.server_port}"], timeout=180)
+                                     f"http://127.0.0.1:{server.server_port}"] + sys.argv[2:], timeout=180)
             sys.exit(result.returncode)
         finally:
             server.shutdown()

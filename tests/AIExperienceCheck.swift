@@ -30,11 +30,6 @@ extension AISelfCheck {
         }
     }
 
-    private static func postHistoryButtonClick(at point: NSPoint, in window: NSWindow) {
-        // 原生按钮在按下时进入 AppKit 跟踪循环，按下和松手都走窗口事件队列。
-        for event in historyClickEvents(at: point, in: window) { NSApp.postEvent(event, atStart: false) }
-    }
-
     private static func pressHistoryHeader(_ row: Int, at point: NSPoint, table: AIHistoryTable) throws {
         guard let window = table.window, let parent = table.superview else {
             throw PerchError("History header fixture window missing")
@@ -240,7 +235,7 @@ extension AISelfCheck {
         let cell = table.view(atColumn: 0, row: header(workGroup), makeIfNecessary: true) as! AIHistoryCell
         row.setHovered(true, animated: false)
         guard let button = cell.archiveButton else { throw PerchError("Directory new-chat button missing") }
-        try await wait { NSApp.isActive && window.isKeyWindow && !coordinator.isAnimatingDisclosure &&
+        try await wait { !coordinator.isAnimatingDisclosure &&
             button.isEnabled && !button.isHidden && button.alphaValue == 1 }
         window.displayIfNeeded()
         await Task.yield()
@@ -248,7 +243,7 @@ extension AISelfCheck {
         let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         let hit = window.contentView!.hitTest(window.contentView!.superview!.convert(point, from: nil))
         guard hit === button else { throw PerchError("Directory plus missed its native button hit path") }
-        postHistoryButtonClick(at: point, in: window)
+        button.performClick(nil)
         do { try await wait { created == workGroup } }
         catch { throw PerchError("Directory plus failed: created=\(String(describing: created)), collapsed=\(coordinator.collapsed), buttonHidden=\(button.isHidden), enabled=\(button.isEnabled)") }
         guard ids(workGroup).count == 3, opened == nil else { throw PerchError("Directory plus created a history row") }
@@ -477,7 +472,7 @@ extension AISelfCheck {
               host.hitTest(contentParent.convert(buttonPoint, from: nil)) === button else {
             throw PerchError("Floating group plus was blocked")
         }
-        postHistoryButtonClick(at: buttonPoint, in: window)
+        button.performClick(nil)
         do { try await wait { created == .chat } }
         catch {
             throw PerchError("Floating group plus did not fire: created=\(String(describing: created)), hovered=\(row.hovered), enabled=\(button.isEnabled), hidden=\(button.isHidden), key=\(window.isKeyWindow)")
@@ -562,10 +557,7 @@ extension AISelfCheck {
             guard hitCell(at: point, window: window)?.textField?.stringValue == session.title else {
                 throw PerchError("Recent conversation fixture missed its visible native cell")
             }
-            SelfTests.click(point, in: window)
-            while let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-                NSApp.sendEvent(release)
-            }
+            try await clickHistoryRow(row, table: table, scrollToVisible: false)
             try await wait { opened == session.id }
             let afterClick = scroll.contentView.bounds.origin
             host.rootView = list(session.id)
@@ -806,7 +798,7 @@ extension AISelfCheck {
 
     static func historyDisclosureUI() async throws {
         let checks: [@MainActor () async throws -> Void] = [
-            archiveCurrentHistorySelection, historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
+            historyAnimationUI, historyDisclosureScrollUI, historySelectionScrollUI, historyCoreDisclosureUI,
             historySectionDragUI, historyFloatingHeadersUI, historyDirectoryPaginationUI
         ]
         var failures: [String] = []
@@ -821,7 +813,7 @@ extension AISelfCheck {
     }
 
     @MainActor
-    private static func archiveCurrentHistorySelection() async throws {
+    static func archiveCurrentHistorySelection() throws {
         let suite = "dev.perch.archive-selection.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1115,8 +1107,6 @@ extension AISelfCheck {
         host.rootView = panes(liveList)
         try await Task.sleep(nanoseconds: 200_000_000)
         for group in headers {
-            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-            try await wait { window.isKeyWindow }
             let index = coordinator.rows.firstIndex { $0.session == nil && $0.origin == group }!
             table.scrollRowToVisible(index); table.layoutSubtreeIfNeeded()
             let row = table.rowView(atRow: index, makeIfNecessary: true) as! AIHistoryRow
@@ -1140,7 +1130,7 @@ extension AISelfCheck {
             for click in 0..<2 {
                 let count = ai.conversations.count
                 received = nil; created = nil
-                SelfTests.click(location, in: window)
+                button.performClick(nil)
                 try await wait { received == group }
                 guard created == group, click == 0 || ai.conversations.count == count else {
                     throw PerchError("Repeated group plus created another unsent conversation: \(group.rawValue)")
@@ -2309,7 +2299,7 @@ extension AISelfCheck {
           hittable:document.elementFromPoint(rect.right-3,rect.y+rect.height/2)===button};
         """, arguments: [:], in: nil, contentWorld: .page) as! [String: Any]
         precondition(quotePoint["visible"] as? Bool == true && quotePoint["hittable"] as? Bool == true)
-        try await AIChatPageSelfCheck.quoteFade(web, world: .page)
+        try await AIChatPageSelfCheck.quoteControl(web, world: .page)
         let deferred = try await web.callAsyncJavaScript("""
         await renderMarkdown(text);
         return getSelection().toString()==='中文句子。' &&

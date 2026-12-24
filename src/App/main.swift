@@ -4102,7 +4102,8 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     Task { @MainActor in
         do {
             try await ACPIntegrationCheck.run(python: CommandLine.arguments[index + 1],
-                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3])
+                script: CommandLine.arguments[index + 2], pageURL: CommandLine.arguments[index + 3],
+                desktop: CommandLine.arguments.contains("--desktop"))
             exit(0)
         } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
@@ -4314,7 +4315,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     app.setActivationPolicy(.regular)
     Task { @MainActor in
         app.activate(ignoringOtherApps: true)
-        do { try await AISelfCheck.run(baseURL: CommandLine.arguments[index + 1]); exit(0) }
+        do {
+            try await AISelfCheck.run(baseURL: CommandLine.arguments[index + 1],
+                                       desktop: CommandLine.arguments.contains("--desktop"))
+            exit(0)
+        }
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()

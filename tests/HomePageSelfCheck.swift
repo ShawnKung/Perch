@@ -62,13 +62,17 @@ struct HomePageFixture {
     }
     func click(_ selector: String, web: WKWebView) async throws {
         try await focus()
-        try await AIChatPageSelfCheck.waitFor(web, """
-            (()=>{const element=document.querySelector(selector);
-                if(!element || element.closest('[inert]'))return false;
-                const rect=element.getBoundingClientRect();
-                return rect.width>0 && rect.height>0;
-            })()
-            """, arguments: ["selector": selector])
+        do {
+            try await AIChatPageSelfCheck.waitFor(web, """
+                (()=>{const element=document.querySelector(selector);
+                    if(!element || element.closest('[inert]'))return false;
+                    const rect=element.getBoundingClientRect();
+                    return rect.width>0 && rect.height>0;
+                })()
+                """, arguments: ["selector": selector])
+        } catch {
+            throw PerchError("Click target \(selector) did not become visible and interactive: \(error)")
+        }
         _ = try await web.callAsyncJavaScript("""
             document.querySelector(selector)?.scrollIntoView({block:'nearest',inline:'nearest'});
             """, arguments: ["selector": selector], in: nil, contentWorld: .defaultClient)

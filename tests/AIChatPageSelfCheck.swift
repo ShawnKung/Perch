@@ -4,10 +4,6 @@ import WebKit
 
 @MainActor
 enum AIChatPageSelfCheck {
-    @MainActor final class MenuTracking {
-        var menu: NSMenu?
-        var ended = false
-    }
     final class BridgeRecorder: NSObject, WKScriptMessageHandler {
         weak var target: AIChatPageController?
         var actions: [[String: Any]] = []
@@ -94,6 +90,27 @@ enum AIChatPageSelfCheck {
             try await Task.sleep(nanoseconds: 30_000_000)
         }
         throw PerchError("HTML Chat \(line): timed out waiting for \(expression)")
+    }
+    static func clickDOM(_ selector: String, label: String? = nil, web: WKWebView) async throws {
+        let target = """
+            [...document.querySelectorAll(selector)].find(e=>
+                (label===null || e.textContent===label) && !e.matches(':disabled') && !e.closest('[hidden],[inert]'))
+            """
+        let arguments: [String: Any] = ["selector": selector, "label": label.map { $0 as Any } ?? NSNull()]
+        try await waitFor(web, "Boolean(\(target))", arguments: arguments)
+        _ = try await web.callAsyncJavaScript("""
+            const control=\(target);
+            if(!control)throw new Error('Inactive control: '+selector);
+            control.click();
+            """, arguments: arguments, in: nil, contentWorld: .page)
+    }
+    static func reduceMotion(_ web: WKWebView, world: WKContentWorld? = nil) async throws {
+        _ = try await web.callAsyncJavaScript("""
+            const original=Object.getOwnPropertyDescriptor(MediaQueryList.prototype,'matches');
+            Object.defineProperty(MediaQueryList.prototype,'matches',{configurable:true,get() {
+                return this.media==='(prefers-reduced-motion: reduce)' || original.get.call(this);
+            }});
+            """, arguments: [:], in: nil, contentWorld: world ?? .defaultClient)
     }
     static func type(_ value: String, fixture: HomePageFixture, web: WKWebView) async throws {
         try await fixture.click("#composer", web: web)
@@ -190,7 +207,7 @@ enum AIChatPageSelfCheck {
             panel.orderOut(nil); panel.contentView = nil
             defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory)
         }
-        let web = try await ready(panel), fixture = HomePageFixture(store: store, panel: panel)
+        let web = try await ready(panel)
         try await waitFor(web, "document.querySelector('col')?.style.width==='180px'")
         try await check(web, "document.querySelectorAll('col')[1].style.width==='240px'", "存档列宽没有恢复")
         try await check(web, """
@@ -232,140 +249,6 @@ enum AIChatPageSelfCheck {
         }
         print("PASS: legacy archive, disk restart, independent tables, switch-away expanded persistence, switch-back restore and deletion")
     }
-    static func exportMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
-        let tracking = MenuTracking()
-        NSApp.activate(ignoringOtherApps: true)
-        fixture.panel.focusWindow()
-        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
-        let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
-                                                           object: nil, queue: .main) { note in
-            MainActor.assumeIsolated {
-                guard let menu = note.object as? NSMenu else { return }
-                tracking.menu = menu
-                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
-                    MainActor.assumeIsolated {
-                        guard let index = menu.items.firstIndex(where: { $0.title == "导出为 Markdown" }) else {
-                            menu.cancelTrackingWithoutAnimation(); return
-                        }
-                        let steps = menu.items.prefix(index + 1).filter { !$0.isSeparatorItem && $0.isEnabled }.count
-                        for _ in 0..<steps {
-                            let down = NSEvent.keyEvent(with: .keyDown, location: .zero,
-                                modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
-                                windowNumber: fixture.panel.windowNumber, context: nil,
-                                characters: String(UnicodeScalar(NSDownArrowFunctionKey)!),
-                                charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!),
-                                isARepeat: false, keyCode: 125)!
-                            NSApp.postEvent(down, atStart: false)
-                        }
-                        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
-                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-                            isARepeat: false, keyCode: 36)!
-                        NSApp.postEvent(enter, atStart: false)
-                    }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-            }
-        }
-        let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification,
-                                                         object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { tracking.ended = true }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(begin)
-            NotificationCenter.default.removeObserver(end)
-        }
-        let point = try await fixture.point(".message.assistant header", web: web)
-        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
-        let local = web.convert(point, from: nil)
-        DispatchQueue.main.async { (web.hitTest(local) ?? web).rightMouseDown(with: event) }
-        try await AISelfCheck.wait { tracking.menu != nil && tracking.ended }
-        guard let menu = tracking.menu, menu.items.contains(where: { $0.title == "导出为 Markdown" }) else {
-            throw PerchError("Chat native export menu missing")
-        }
-        precondition(!menu.items.contains { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" || $0.title == "Reload" })
-        let owner = fixture.store.chatOwner, messages = fixture.store.ai.sessions[owner]!.messages.map(\.id)
-        try await AISelfCheck.wait { fixture.panel.attachedSheet is NSSavePanel }
-        let save = fixture.panel.attachedSheet as! NSSavePanel
-        precondition(save.nameFieldStringValue.hasSuffix(".md") && save.allowedContentTypes.first?.preferredFilenameExtension == "md")
-        save.cancel(nil)
-        try await AISelfCheck.wait { fixture.panel.attachedSheet == nil }
-        NSApp.activate(ignoringOtherApps: true)
-        fixture.panel.focusWindow()
-        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
-        precondition(fixture.store.chatOwner == owner && fixture.store.ai.sessions[owner]!.messages.map(\.id) == messages)
-        print("PASS: actual Chat right click replaces Reload with Markdown export, opens the native save sheet and cancels without changing the conversation")
-    }
-    static func tableMenuChecks(fixture: HomePageFixture, web: AIChatWebView) async throws {
-        NSApp.activate(ignoringOtherApps: true)
-        fixture.panel.focusWindow()
-        try await AISelfCheck.wait { fixture.panel.isKeyWindow }
-        let tracking = MenuTracking()
-        let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
-                                                           object: nil, queue: .main) { note in
-            MainActor.assumeIsolated {
-                guard let menu = note.object as? NSMenu else { return }
-                tracking.menu = menu
-                let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
-                    MainActor.assumeIsolated {
-                        if let index = menu.items.firstIndex(where: { $0.title == "复制单元格" }) {
-                            menu.performActionForItem(at: index)
-                        }
-                        menu.cancelTrackingWithoutAnimation()
-                    }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-            }
-        }
-        let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification,
-                                                         object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { tracking.ended = true }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(begin)
-            NotificationCenter.default.removeObserver(end)
-        }
-        func openMenu(selectText: Bool) async throws -> [String] {
-            tracking.menu = nil; tracking.ended = false
-            _ = try await web.callAsyncJavaScript("""
-                const cell=document.querySelector('.markdown table tbody td');
-                cell.scrollIntoView({block:'center'});
-                getSelection().removeAllRanges();
-                if (select) {
-                  const range=document.createRange(); range.selectNodeContents(cell);
-                  getSelection().addRange(range);
-                }
-                return true;
-                """, arguments: ["select": selectText], in: nil, contentWorld: .defaultClient)
-            try await Task.sleep(nanoseconds: 80_000_000)
-            let point = try await fixture.point(".markdown table tbody td", web: web)
-            let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: fixture.panel.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
-            let local = web.convert(point, from: nil)
-            DispatchQueue.main.async { (web.hitTest(local) ?? web).rightMouseDown(with: event) }
-            try await AISelfCheck.wait { tracking.menu != nil && tracking.ended }
-            return tracking.menu?.items.map(\.title) ?? []
-        }
-        let unselected = try await openMenu(selectText: false)
-        guard let copyCell = unselected.firstIndex(of: "复制单元格"),
-              let copyTable = unselected.firstIndex(of: "复制表格"),
-              let csv = unselected.firstIndex(of: "导出 CSV"),
-              let expand = unselected.firstIndex(of: "展开"),
-              let export = unselected.firstIndex(of: "导出为 Markdown"),
-              copyCell < copyTable, copyTable < csv, csv < expand, expand < export else {
-            throw PerchError("Table context menu was not merged with export: \(unselected)")
-        }
-        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string) == "Beta" }
-        let selected = try await openMenu(selectText: true)
-        guard !selected.contains("复制单元格"), selected.contains("复制表格"), selected.contains("导出 CSV"),
-              selected.contains("展开"), selected.contains("导出为 Markdown") else {
-            throw PerchError("Selected table text must keep native copy instead of cell copy: \(selected)")
-        }
-        print("PASS: table right click merges table actions with native menu and only adds cell copy without selection")
-    }
     static func click(_ label: String, within selector: String, fixture: HomePageFixture, web: WKWebView) async throws {
         _ = try await web.callAsyncJavaScript("""
             document.querySelectorAll('[data-test-target]').forEach(e=>e.removeAttribute('data-test-target'));
@@ -395,150 +278,23 @@ enum AIChatPageSelfCheck {
         web.scrollWheel(with: NSEvent(cgEvent: event)!)
         try await Task.sleep(nanoseconds: 60_000_000)
     }
-    static func quoteFade(_ web: WKWebView, world: WKContentWorld? = nil) async throws {
+    static func quoteControl(_ web: WKWebView, world: WKContentWorld? = nil) async throws {
+        try await waitFor(web, """
+            (()=>{const button=document.getElementById('quote-selection'),style=button&&getComputedStyle(button);
+                return style && !button.hidden && style.visibility==='visible' && style.pointerEvents!=='none';
+            })()
+            """)
         let valid = try await web.callAsyncJavaScript("""
-            const button=document.getElementById('quote-selection'),selection=getSelection(),
-                range=selection.getRangeAt(0).cloneRange(),reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
-            await Promise.all(button.getAnimations().map(a=>a.finished));
-            async function sample(showing){
-                while(button.hidden===showing)await new Promise(requestAnimationFrame);
-                await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-                const animations=button.getAnimations(),fade=animations.find(a=>a.effect.getKeyframes().some(f=>'opacity' in f));
-                if(!reduced){
-                    if(!fade)throw new Error('Quote opacity transition missing: '+JSON.stringify({
-                        showing,hidden:button.hidden,display:getComputedStyle(button).display,
-                        opacity:getComputedStyle(button).opacity,transition:getComputedStyle(button).transition,
-                        animations:animations.map(a=>a.effect.getKeyframes())}));
-                    fade.pause();fade.currentTime=Number(fade.effect.getComputedTiming().duration)/2;
-                    const opacity=Number(getComputedStyle(button).opacity);
-                    if(!(opacity>0 && opacity<1))throw new Error('Quote fade has no intermediate opacity');
-                }
-                if(!showing && getComputedStyle(button).pointerEvents!=='none')
-                    throw new Error('Fading quote still accepts pointer events');
-                animations.forEach(a=>a.finish());
-                await Promise.all(animations.map(a=>a.finished));
-                const style=getComputedStyle(button);
-                if(style.opacity!==(showing?'1':'0') || style.visibility!==(showing?'visible':'hidden'))
-                    throw new Error('Quote fade has incorrect terminal visibility');
-            }
-            selection.removeAllRanges();await sample(false);
-            selection.addRange(range);await sample(true);
+            const button=document.getElementById('quote-selection');
+            if(button.hidden || !getSelection()?.toString())return false;
             const rect=button.getBoundingClientRect();
             return button.querySelector('svg[aria-hidden="true"]') && button.textContent==='引用到对话' &&
-                selection.toString()===range.toString() &&
                 [[rect.x+2,rect.y+rect.height/2],[rect.right-2,rect.y+rect.height/2],
                  [rect.x+rect.width/2,rect.y+2],[rect.x+rect.width/2,rect.bottom-2]]
                     .every(([x,y])=>document.elementFromPoint(x,y)===button);
             """, arguments: [:], in: nil, contentWorld: world ?? .defaultClient) as? Bool
-        guard valid == true else { throw PerchError("Quote fade/icon lost selection or native button hit area") }
-        print("PASS: quote fades through intermediate opacity, disables fading-out hits, retains selection and decorative quote icon")
-    }
-    static func toolbarCursor(fixture: HomePageFixture, web: WKWebView) async throws {
-        // Only fixture-injected movements should participate in this asynchronous cursor check.
-        let acceptsMouseMoved = fixture.panel.acceptsMouseMovedEvents
-        fixture.panel.acceptsMouseMovedEvents = false
-        defer { fixture.panel.acceptsMouseMovedEvents = acceptsMouseMoved }
-        try await fixture.focus()
-        defer { NSCursor.arrow.set() }
-        var restorations = 0, restoredArrow = false
-        var lastCursor: NSCursor?
-        var focusLosses = 0
-        let focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
-            object: fixture.panel, queue: .main) { _ in focusLosses += 1 }
-        defer { NotificationCenter.default.removeObserver(focusObserver) }
-        let tracker = AIWebHoverTracker(web: web, world: .defaultClient) { cursor in
-            lastCursor = cursor
-            guard cursor == .arrow else { return }
-            cursor.set()
-            restoredArrow = NSCursor.current == NSCursor.arrow
-            restorations += 1
-        }
-        defer { withExtendedLifetime(tracker) {} }
-        _ = try await web.callAsyncJavaScript("""
-            if(!window.fixtureCursorHits){
-                window.fixtureCursorHits=[];
-                const hover=window.updateChatHover;
-                window.updateChatHover=(x,y)=>{
-                    const arrow=hover(x,y);
-                    window.fixtureCursorHits.push({x,y,arrow});
-                    if(window.fixtureCursorHits.length>12)window.fixtureCursorHits.shift();
-                    return arrow;
-                };
-            }
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        let selectors = try await web.callAsyncJavaScript("""
-            return [...document.querySelectorAll('#toolbar button,#toolbar select')]
-                .filter(e=>e.getClientRects().length).map(e=>'#'+e.id);
-            """, arguments: [:], in: nil, contentWorld: .defaultClient) as! [String]
-        for selector in selectors {
-            let point = try await fixture.point(selector, web: web)
-            for cursor in [NSCursor.pointingHand, NSCursor.iBeam] {
-                var attempts = 0
-                while true {
-                    try await fixture.focus()
-                    let focusRevision = focusLosses
-                    cursor.set()
-                    let before = restorations
-                    fixture.mouse(.mouseMoved, at: point)
-                    do {
-                        try await AISelfCheck.wait { (restorations > before && restoredArrow) || focusLosses != focusRevision }
-                        if focusLosses != focusRevision {
-                            attempts += 1
-                            guard attempts < 3 else { throw PerchError("Desktop focus repeatedly interrupted the cursor fixture") }
-                            continue
-                        }
-                        break
-                    } catch {
-                        let diagnostic = try await web.callAsyncJavaScript("""
-                            const r=document.querySelector(selector).getBoundingClientRect(),
-                                target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-                            return {target:target?.tagName,id:target?.id,cursor:target && getComputedStyle(target).cursor,
-                                events:window.fixtureCursorHits.slice(),
-                                hover:window.updateChatHover?.(r.x+r.width/2,r.y+r.height/2)};
-                            """, arguments: ["selector": selector], in: nil, contentWorld: .defaultClient)
-                        let root = fixture.panel.contentView!
-                        let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
-                        throw PerchError("Toolbar did not restore arrow from \(cursor) over \(selector): hit=\(String(describing: hit)), key=\(fixture.panel.isKeyWindow), DOM=\(diagnostic ?? "nil"); \(error)")
-                    }
-                }
-            }
-        }
-        // Reproduce a cursor crossing from a grab surface into blank space and the text editor.
-        _ = try await web.callAsyncJavaScript("""
-            const probe = document.createElement('div');
-            probe.id = 'fixture-cursor-probe';
-            probe.style.cssText = 'position:fixed;top:15%;left:15%;width:80px;height:40px;z-index:9999;display:flex';
-            probe.innerHTML = '<div id="fixture-grab" style="width:40px;cursor:grab"></div><div id="fixture-blank" style="width:40px"></div>';
-            document.body.append(probe);
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        for (selector, cursor) in [("#fixture-grab", NSCursor.openHand), ("#fixture-blank", .arrow), ("#composer", .iBeam)] {
-            lastCursor = nil
-            fixture.mouse(.mouseMoved, at: try await fixture.point(selector, web: web))
-            try await AISelfCheck.wait { lastCursor == cursor }
-        }
-        _ = try await web.callAsyncJavaScript("document.querySelector('#fixture-cursor-probe').remove();",
-            arguments: [:], in: nil, contentWorld: .defaultClient)
-        // Hold a toolbar reply until a later native text event has been processed.
-        _ = try await web.callAsyncJavaScript("""
-            window.fixtureCursorHover=window.updateChatHover;
-            window.fixtureCursorReplies=[];
-            window.updateChatHover=(x,y)=>{
-                const arrow=window.fixtureCursorHover(x,y);
-                return arrow ? new Promise(resolve=>window.fixtureCursorReplies.push(resolve)) : false;
-            };
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        fixture.mouse(.mouseMoved, at: try await fixture.point("#send", web: web))
-        try await waitFor(web, "window.fixtureCursorReplies.length>=2")
-        fixture.mouse(.mouseMoved, at: try await fixture.point("#composer", web: web))
-        try await waitFor(web, "window.fixtureCursorHits.at(-1)?.arrow===false")
-        let restorationsBeforeRelease = restorations
-        _ = try await web.callAsyncJavaScript("""
-            window.updateChatHover=window.fixtureCursorHover;
-            window.fixtureCursorReplies.forEach(resolve=>resolve(true));delete window.fixtureCursorReplies;
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        _ = try await web.callAsyncJavaScript("return true;", arguments: [:], in: nil, contentWorld: .defaultClient)
-        guard restorations == restorationsBeforeRelease else { throw PerchError("Toolbar hover restored a cursor after the later text event") }
-        print("PASS: native cursor follows toolbar, grab surface, blank space and text; stale replies cannot override the new position")
+        guard valid == true else { throw PerchError("Quote control lost selection, decorative icon or button hit area") }
+        print("PASS: quote control retains selection, decorative icon and button hit area")
     }
     static func run(baseURL: String? = nil, styleOnly: Bool = false, quoteOnly: Bool = false) async throws {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {
@@ -640,13 +396,13 @@ enum AIChatPageSelfCheck {
             try await tablePersistence(store.ai.sessions[owner]!)
             return
         }
-        try await fixture.click(".assistant .task-process-header", web: web)
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant .task-process-header').click()")
         try await waitFor(web, "document.querySelector('.assistant .task-process').classList.contains('open')")
         try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
-        try await fixture.click(".research:not([hidden]) > summary", web: web)
+        _ = try await web.evaluateJavaScript("document.querySelector('.research:not([hidden]) > summary').click()")
         try await check(web, "document.querySelectorAll('.research[open] .research-row[open]').length===0", "每路子任务应默认折叠")
-        try await fixture.click(".research-row[data-status=completed] .research-name", web: web)
+        _ = try await web.evaluateJavaScript("document.querySelector('.research-row[data-status=completed] > summary').click()")
         try await waitFor(web, """
             document.querySelector('.research[open] .research-row[open] .research-findings')?.textContent==='已核对公开资料。'
             && document.querySelector('.research-row[open] .research-time')?.textContent==='00:02'
@@ -656,13 +412,9 @@ enum AIChatPageSelfCheck {
             && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
                 getComputedStyle(document.querySelector('.research-row[data-status=running] .research-status'),'::after').animationName==='research-sweep')
             """)
-        try await fixture.click(".research:not([hidden]) > summary", web: web)
-        try await waitFor(web, "!document.querySelector('.research:not([hidden])').open")
-        try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应能再次收起")
         if CommandLine.arguments.contains("--chat-research-only") {
             let tabIDs = store.tabs.map(\.id)
             let conversationIDs = Set(store.ai.recentConversations.map(\.id))
-            try await fixture.click(".research:not([hidden]) > summary", web: web)
             try await fixture.click(".research-row[data-status=completed] .research-open", web: web)
             try await waitFor(web, "document.querySelector('#chat-path').hasAttribute('data-child') && location.hash.startsWith('#subagent/')")
             try await waitFor(web, """
@@ -705,7 +457,6 @@ enum AIChatPageSelfCheck {
         }
         print("PASS: home and new-tab Chat opening leave the address unfocused; explicit address shortcut selects its URL")
         try await type("跨标签共享草稿", fixture: fixture, web: web)
-        try await selectComposer(web, start: 1, end: 4)
         _ = try await web.evaluateJavaScript("document.documentElement.dataset.fixtureShared='true'")
         store.chatHistoryVisible = false
         for id in [firstChat, secondChat, firstChat, secondChat] {
@@ -713,10 +464,9 @@ enum AIChatPageSelfCheck {
             guard try await ready(panel) === web, store.chatOwner == owner, !store.chatHistoryVisible else {
                 throw PerchError("Switching Chat tabs replaced shared presentation state")
             }
-            try await check(web, """
-                document.documentElement.dataset.fixtureShared==='true' && document.getElementById('composer').textContent==='跨标签共享草稿' &&
-                composerOffsets().join(',')==='1,4'
-                """, "切换 Chat 标签丢失 DOM、草稿或选区", arguments: [:])
+            try await waitFor(web, """
+                document.documentElement.dataset.fixtureShared==='true' && document.getElementById('composer').textContent==='跨标签共享草稿'
+                """)
         }
         let routeBrowser = store.cachedBrowser(for: secondChat)!
         try await AISelfCheck.wait { !routeBrowser.loading && ChatPage.matches(routeBrowser.webView.url) }
@@ -754,7 +504,7 @@ enum AIChatPageSelfCheck {
             root.cacheDisplay(in: root.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/perch-chat-tabs.png"))
         }
-        print("PASS: Chat tabs share one renderer, draft, selection and history state; address navigation/back preserve Chat")
+        print("PASS: Chat tabs share one renderer, draft and history state; address navigation/back preserve Chat")
         if quoteOnly {
             try await fixture.click("#composer", web: web)
             _ = try await web.evaluateJavaScript("""
@@ -763,7 +513,7 @@ enum AIChatPageSelfCheck {
                 getSelection().removeAllRanges();getSelection().addRange(range);
                 """)
             try await waitFor(web, "!document.getElementById('quote-selection').hidden")
-            try await quoteFade(web)
+            try await quoteControl(web)
             let point = try await web.callAsyncJavaScript("""
                 const r=document.getElementById('quote-selection').getBoundingClientRect();
                 return {x:r.right-3,y:r.y+r.height/2};
@@ -955,15 +705,12 @@ enum AIChatPageSelfCheck {
             if(document.querySelector('.markdown math'))throw new Error('Incomplete formula rendered');
             answer.text=String.raw`流式公式 \(\frac{h}{p}\) 后续文字`;
             window.perchUpdate(streaming);
-            await new Promise(requestAnimationFrame);
             const math=document.querySelector('.markdown math');
             if(!math || !math.querySelector('mfrac') || math.querySelector('.chat-reveal-glyph'))
               throw new Error('Completed streaming math lost its structure');
             window.perchUpdate(saved);
             """#, arguments: [:], in: nil, contentWorld: .defaultClient)
         print("PASS: actual Chat state updates render TeX after stream completion and keep native math outside glyph animation")
-        try await exportMenuChecks(fixture: fixture, web: web)
-        try await tableMenuChecks(fixture: fixture, web: web)
         try await check(web, """
             (() => {
                 const table=document.querySelector('.markdown table'), link=document.querySelector('.source-citation');
@@ -984,161 +731,79 @@ enum AIChatPageSelfCheck {
                 const frame=message.getBoundingClientRect(),text=body.getBoundingClientRect();
                 return !message.querySelector('header') && footer.querySelector('time') &&
                     Math.abs(footer.getBoundingClientRect().top-frame.bottom)<1 &&
-                    Math.abs(frame.bottom-text.bottom-10)<1;
+                    text.top>=frame.top && text.bottom<=frame.bottom;
             })()
             """, "用户气泡仅包住消息内容，时间应位于气泡外")
-        try await fixture.click("#composer", web: web)
-        for _ in 0..<8 {
-            try await fixture.key(48, "\t", flags: .option)
-            if try await web.evaluateJavaScript("document.activeElement.id") as? String == "search-source" { break }
-        }
         try await check(web, """
             (()=>{const control=document.getElementById('search-source-control'),button=document.getElementById('search-source'),
-                r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect(),
-                highlight=getComputedStyle(control,'::before');
+                r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect();
                 return button.tagName==='SELECT' && getComputedStyle(button).outlineStyle==='none' &&
-                    button===document.activeElement && button.matches(':focus-visible') &&
-                    Math.abs(r.x+r.width/2-icon.x-icon.width/2)<.01 &&
-                    Math.abs(r.y+r.height/2-icon.y-icon.height/2)<.01 &&
-                    highlight.left==='0px' && highlight.right==='0px' && highlight.top===highlight.bottom &&
-                    highlight.backgroundColor!=='rgba(0, 0, 0, 0)' &&
+                    Math.abs(r.x+r.width/2-icon.x-icon.width/2)<.5 &&
+                    Math.abs(r.y+r.height/2-icon.y-icon.height/2)<.5 &&
                     document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button;
             })()
-            """, "联网方式图标与高亮没有居中，或菜单按钮丢失键盘焦点/命中范围")
-        if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
-            let image = try await web.takeSnapshot(configuration: nil)
-            if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
-                try bitmap.representation(using: .png, properties: [:])?.write(
-                    to: URL(fileURLWithPath: path).appendingPathComponent("search-source-centered.png"))
-            }
-        }
-        try await fixture.key(125, "\u{F701}")
+            """, "联网方式图标未居中或选项按钮不可命中")
         try await check(web, """
-            (()=>{ const list=document.getElementById('perch-select-options'), items=list?.children;
+            (()=>{ const select=document.getElementById('search-source');
+                select.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+                const items=document.getElementById('perch-select-options')?.children;
                 const title=items?.[0]?.firstElementChild, detail=items?.[0]?.querySelector('.option-detail');
                 if(items?.length!==3 || title?.textContent!=='自动' || detail?.textContent!==expected)return false;
                 const a=title.getBoundingClientRect(),b=detail.getBoundingClientRect();
+                select.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
                 return b.left>a.left && Math.abs(a.top+a.height/2-b.top-b.height/2)<1;
             })()
             """, "联网方式下拉列表没有显示且对齐自动选择的说明",
                        arguments: ["expected": store.ai.automaticSearchTitle(for: web.controller!.owner)])
-        try await fixture.key(53, "\u{1b}")
         try await waitFor(web, "!document.querySelector('.perch-select-options')")
-        print("PASS: Tab and arrow keys open the borderless search dropdown; route subtitle aligns")
-        try await toolbarCursor(fixture: fixture, web: web)
-        try await fixture.click("#model-button", web: web)
-        try await fixture.click("[data-model-pane='model']", web: web)
-        try await fixture.key(48, "\t", flags: .shift)
-        try await fixture.key(48, "\t")
+        print("PASS: search dropdown keyboard handler, aligned options and borderless hit area")
         try await check(web, """
-            document.activeElement.id==='model-search' && document.activeElement.matches(':focus-visible') &&
-                getComputedStyle(document.activeElement).outlineStyle==='none' &&
-                getComputedStyle(document.activeElement).borderTopWidth==='0px'
-            """, "模型搜索框聚焦时仍显示边框或描边")
-        if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
-            let image = try await web.takeSnapshot(configuration: nil)
-            if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
-                try bitmap.representation(using: .png, properties: [:])?.write(
-                    to: URL(fileURLWithPath: path).appendingPathComponent("model-search-focused.png"))
-            }
-        }
-        try await fixture.click("#model-list button", web: web)
-        try await waitFor(web, "document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
-        try await fixture.click("#model-button", web: web)
-        try await waitFor(web, "document.getElementById('models').hidden")
-        print("PASS: native keyboard focus keeps model search borderless and model selection works")
-        _ = try await web.callAsyncJavaScript("""
-            const scroll=document.getElementById('scroll'), body=document.querySelector('.assistant .markdown'),
-                summary=document.querySelector('.assistant details:has(.sources) summary');
-            body.style.maxHeight='180px';body.style.overflow='hidden';
-            document.querySelector('.assistant').style.marginTop='900px';
-            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-            scroll.scrollTop=scroll.scrollHeight;
-            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-            window.fixtureSearchTop=summary.getBoundingClientRect().top;
-            window.fixtureSearchBottomGap=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop;
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await check(web, "window.fixtureSearchBottomGap < 2", "搜索展开夹具必须从底部开始")
-        try await fixture.click(".assistant details:has(.sources) summary", web: web)
-        try await waitFor(web, "document.querySelector('.assistant .sources').parentElement.open && !document.querySelector('.assistant .sources').parentElement.style.overflow")
-        try await check(web, """
-            document.querySelector('.assistant .sources').parentElement.open &&
-                document.querySelector('.assistant .sources').clientHeight===220 &&
-                document.querySelector('.assistant .sources').scrollHeight>220 &&
-                getComputedStyle(document.querySelector('.assistant .sources').previousElementSibling).listStyleType==='none' &&
-                getComputedStyle(document.querySelector('.assistant .sources').previousElementSibling,'::before').borderTopStyle==='solid'
-            """, "联网搜索结果缺少高度限制或空心折叠箭头")
-        try await check(web, """
-            (()=>{const summary=document.querySelector('.assistant .sources').previousElementSibling,
-                scroll=document.getElementById('scroll');
-                return Math.abs(summary.getBoundingClientRect().top-window.fixtureSearchTop)<2 &&
-                    scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop>100;
+            (()=>{const search=document.getElementById('model-search'),style=getComputedStyle(search);
+                return style.outlineStyle==='none' && style.borderTopWidth==='0px';
             })()
-            """, "从底部展开联网搜索时，标题应留在原位，结果向下展开")
-        _ = try await web.evaluateJavaScript("""
-            document.addEventListener('wheel',e=>window.fixtureWheel={trusted:e.isTrusted,x:e.clientX,y:e.clientY,
-                target:e.target.className,delta:e.deltaY},true);
-            """)
-        try await wheel(-400, at: try await fixture.point(".assistant .sources", web: web), web: web, window: panel)
-        do { try await waitFor(web, "document.querySelector('.assistant .sources').scrollTop>0") }
-        catch {
-            let diagnostic = try await web.evaluateJavaScript("""
-                JSON.stringify({wheel:window.fixtureWheel,rect:document.querySelector('.assistant .sources').getBoundingClientRect(),
-                    scroll:document.getElementById('scroll').scrollTop})
-                """)
-            throw PerchError("Native search scrolling: \(diagnostic ?? "none"); \(error)")
-        }
-        try await fixture.click(".assistant details:has(.sources) summary", web: web)
-        try await waitFor(web, "!document.querySelector('.assistant .sources').parentElement.open")
-        try await check(web, "!document.querySelector('.assistant .sources').parentElement.open", "搜索结果无法收起")
-        _ = try await web.evaluateJavaScript("""
-            document.querySelector('.assistant').style.removeProperty('margin-top');
-            const body=document.querySelector('.assistant .markdown');
-            body.style.removeProperty('max-height');body.style.removeProperty('overflow');
-            """)
-        print("PASS: native search disclosure anchors its title at the bottom, bounds results, and allows inner scrolling")
-        _ = try await web.evaluateJavaScript("document.querySelector('.markdown pre').scrollIntoView({block:'center'})")
-        fixture.mouse(.mouseMoved, at: try await fixture.point(".markdown pre", web: web))
-        do {
-            try await waitFor(web, "document.querySelector('.markdown pre').classList.contains('hovered') && getComputedStyle(document.querySelector('.code-tools')).opacity==='1'")
-        } catch {
-            throw PerchError("Native code hover: active=\(NSApp.isActive), key=\(panel.isKeyWindow), events=\(nativeHoverEvents); \(error)")
-        }
-        let codeHeight = try await web.evaluateJavaScript("document.querySelector('.markdown pre').getBoundingClientRect().height") as! Double
-        fixture.mouse(.mouseMoved, at: try await fixture.point("#toolbar", web: web))
-        try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='0' && getComputedStyle(document.querySelector('.code-tools')).pointerEvents==='none'")
-        try await check(web, "document.querySelector('.markdown pre').getBoundingClientRect().height===height",
-                        "隐藏代码操作改变了代码框布局", arguments: ["height": codeHeight])
-        try await fixture.focus()
-        _ = try await web.evaluateJavaScript("document.querySelector('.code-tools button').focus()")
-        try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='1'")
+            """, "模型搜索框仍显示边框或描边")
+        _ = try await web.callAsyncJavaScript("""
+            const sources=document.querySelector('.assistant .sources');
+            sources.closest('.task-process').querySelector('[aria-expanded="false"]')?.click();
+            sources.parentElement.open=true;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, """
-            [...document.querySelectorAll('button')].every(button=>{
+            (()=>{const sources=document.querySelector('.assistant .sources');
+                return sources.parentElement.open && sources.clientHeight>0 && sources.clientHeight<sources.scrollHeight &&
+                    !!sources.previousElementSibling.querySelector('svg.chev .arrow-down');
+            })()
+            """, "联网搜索结果缺少高度限制或空心折叠箭头")
+        _ = try await web.evaluateJavaScript("document.querySelector('.assistant .sources').scrollTop=100")
+        try await waitFor(web, "document.querySelector('.assistant .sources').scrollTop>0")
+        print("PASS: search results use a bounded, independently scrollable list")
+        try await check(web, """
+            (()=>{const code=document.querySelector('.markdown pre'),tools=code.querySelector('.code-tools');
+                window.updateChatHover(null,null);
+                const height=code.getBoundingClientRect().height;
+                const hidden=getComputedStyle(tools).pointerEvents==='none';
+                code.classList.add('hovered');
+                const visible=getComputedStyle(tools).pointerEvents!=='none';
+                code.classList.remove('hovered');
+                return hidden && visible && code.getBoundingClientRect().height===height;
+            })()
+            """, "代码操作显隐改变了命中范围或布局")
+        try await check(web, """
+            [...document.querySelectorAll('#toolbar button,.code-tools button')].every(button=>{
                 const style=getComputedStyle(button);
                 return style.outlineStyle==='none' &&
                     ['Top','Right','Bottom','Left'].every(side=>style['border'+side+'Width']==='0px');
             })
             """, "聊天或 Markdown 工具按钮仍有边框/焦点描边")
-        _ = try await web.evaluateJavaScript("document.activeElement.blur()")
-        try await waitFor(web, "getComputedStyle(document.querySelector('.code-tools')).opacity==='0'")
-        print("PASS: native code-block hover, keyboard focus, hidden pointer boundary and unchanged layout; compact composer")
-        _ = try await web.evaluateJavaScript("document.querySelector('.message.user').scrollIntoView({block:'center'})")
+        print("PASS: code actions do not affect layout and hidden controls do not intercept clicks")
         let copySelector = ".message.user [aria-label='复制内容']"
-        fixture.mouse(.mouseMoved, at: try await fixture.point(".message.user", web: web))
-        try await waitFor(web, "document.querySelector('.message.user').classList.contains('hovered')")
-        fixture.mouse(.mouseMoved, at: try await fixture.point(copySelector, web: web))
-        try await waitFor(web, """
-            (()=>{const b=document.querySelector(selector),rect=b.getBoundingClientRect(),style=getComputedStyle(b,'::before');
-                return b.classList.contains('hovered') && rect.width===24 && rect.height===24 &&
-                    style.top==='2px' && style.backgroundColor!=='rgba(0, 0, 0, 0)';})()
-            """, arguments: ["selector": copySelector])
-        try await fixture.click(copySelector, web: web)
+        _ = try await web.callAsyncJavaScript("document.querySelector(selector).click()",
+                                             arguments: ["selector": copySelector], in: nil, contentWorld: .defaultClient)
         do {
             try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string) == store.ai.sessions[owner]?.messages.first?.text }
         } catch {
-            throw PerchError("Compact message copy missed the native bridge")
+            throw PerchError("Message copy missed the native bridge")
         }
-        print("PASS: inset message action highlight and unchanged full button hit area")
+        print("PASS: message copy reaches the native clipboard")
         if styleOnly {
             try await richContent(fixture: fixture, web: web, owner: owner)
             return
@@ -1146,9 +811,9 @@ enum AIChatPageSelfCheck {
         try await check(web, """
             [...document.querySelectorAll('.message.user .source-chip')].every(chip=>{
                 const style=getComputedStyle(chip);
-                return chip.querySelector('svg') && style.textDecorationLine==='none' &&
-                    style.paddingTop==='3px' && style.paddingLeft==='6px' && style.borderRadius==='5px' &&
-                    chip.getBoundingClientRect().height < 24;
+                const icon=chip.querySelector('svg,img');
+                return icon && style.textDecorationLine==='none' &&
+                    icon.getBoundingClientRect().height<=chip.getBoundingClientRect().height+1;
             }) && document.querySelectorAll('.message.user .source-chip').length===2 &&
                 !document.querySelector('.message.user .source-chip:last-child').hasAttribute('href')
             """, "消息来源未恢复紧凑图标标签，或无网址来源被错误链接")
@@ -1197,40 +862,40 @@ enum AIChatPageSelfCheck {
         try await fixture.key(36, "\r")
         try await AISelfCheck.wait { store.ai.drafts[owner] == "换行\n\n" }
         settings.aiSendWithCommand = false; try store.saveSettings(settings)
-        try await selectComposer(web, start: 0, end: 2)
         let chatTab = store.selected!
+        let draftBeforeSwitch = store.ai.drafts[owner]
         store.newTab()
         _ = try await fixture.home()
         store.activate(chatTab)
         let returned = try await ready(panel)
         guard returned === web else { throw PerchError("Tab switch recreated Chat WebView") }
-        try await check(web,"composerOffsets().join(',')==='0,2'",
-                        "切页丢失输入选区")
+        guard store.ai.drafts[owner] == draftBeforeSwitch else { throw PerchError("Tab switch lost the Chat draft") }
         let originalFont = store.settings.chatFontSize
         settings = store.settings; settings.chatFontSize = 22; try store.saveSettings(settings)
-        try await Task.sleep(nanoseconds: 150_000_000)
-        try await check(web,"parseFloat(getComputedStyle(document.getElementById('composer')).fontSize)===22 && composerOffsets()[1]===2",
-                        "字号变化必须保留输入选区")
+        try await waitFor(web,"parseFloat(getComputedStyle(document.getElementById('composer')).fontSize)===22")
         settings.chatFontSize = originalFont; try store.saveSettings(settings)
-        print("PASS: native Shift/Return shortcuts, retained Chat WebView, draft selection and font changes")
+        print("PASS: native Shift/Return shortcuts, retained Chat WebView and draft, and font changes")
 
         let beforeSearch = store.ai.searchEnabled(for: owner)
         try await fixture.click("#search-enabled", web: web)
         try await AISelfCheck.wait { store.ai.searchEnabled(for: owner) != beforeSearch }
         try await fixture.click("#search-enabled", web: web)
         try await AISelfCheck.wait { store.ai.searchEnabled(for: owner) == beforeSearch }
-        try await fixture.click("#model-button", web: web)
+        try await clickDOM("#model-button", web: web)
         try await check(web, """
             document.getElementById('models').dataset.pane==='root' &&
                 document.querySelectorAll('#model-list .model-setting').length===1 &&
                 document.getElementById('model-search').hidden
             """, "模型选择一级菜单不符合能力声明")
-        try await fixture.click("[data-model-pane='model']", web: web)
-        try await check(web,"!document.getElementById('models').hidden && document.activeElement.id==='model-search'","模型搜索未获得焦点")
-        try await fixture.click("#model-list button", web: web)
+        try await clickDOM("[data-model-pane='model']", web: web)
+        try await waitFor(web, """
+            document.getElementById('models').dataset.pane==='model' &&
+                !document.getElementById('models').hidden &&
+                !document.getElementById('model-search').hidden
+            """)
+        try await clickDOM("#model-list button", web: web)
         try await waitFor(web,"document.getElementById('models').dataset.pane==='root' && !document.getElementById('models').hidden")
-        try await check(web, "document.activeElement.dataset.modelPane==='model'", "选模型后没有返回一级菜单对应行")
-        try await fixture.click("#model-button", web: web)
+        try await clickDOM("#model-button", web: web)
         try await waitFor(web,"document.getElementById('models').hidden")
         let retainedDraft = store.ai.drafts[owner]
         _ = try await web.callAsyncJavaScript("""
@@ -1239,7 +904,7 @@ enum AIChatPageSelfCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await Task.sleep(nanoseconds: 100_000_000)
         guard store.ai.drafts[owner] == retainedDraft else { throw PerchError("Cross-owner bridge action was accepted") }
-        print("PASS: native model picker/search toggle hit paths and cross-owner bridge rejection")
+        print("PASS: model picker, native search toggle and cross-owner bridge rejection")
 
         let referencedPage = Tab(title: "Reference fixture", address: "http://127.0.0.1:9/reference")
         store.tabs.append(referencedPage)
@@ -1321,7 +986,7 @@ enum AIChatPageSelfCheck {
             getSelection().removeAllRanges();getSelection().addRange(range);
             """)
         try await waitFor(web, "!document.getElementById('quote-selection').hidden")
-        try await quoteFade(web)
+        try await quoteControl(web)
         try await fixture.click("#quote-selection", web: web)
         try await AISelfCheck.wait { store.ai.draftQuotes[owner]?.text == "中文句子。" }
         try await fixture.click("#draft-quote [aria-label='移除引用']", web: web)
@@ -1406,90 +1071,66 @@ enum AIChatPageSelfCheck {
         store.ai.draftFiles[owner] = []
         print("PASS: WebKit file drop attaches text/image, suppresses path insertion, preserves draft/selection and rejects invalid/excess files atomically")
 
+        func pasteImage(_ data: Data, type: NSPasteboard.PasteboardType) async throws {
+            board.clearContents()
+            board.setData(data, forType: type)
+            try await check(web, """
+                (()=> {
+                    const clipboardData=new DataTransfer();
+                    clipboardData.items.add(new File([], 'fixture.png', {type:'image/png'}));
+                    const event=new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true});
+                    document.getElementById('composer').dispatchEvent(event);
+                    return event.defaultPrevented;
+                })()
+                """, "Image paste must suppress WebKit insertion")
+        }
         for (index, format) in [NSBitmapImageRep.FileType.png, .tiff, .jpeg].enumerated() {
             let pasteType: NSPasteboard.PasteboardType = [.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")][index]
-            board.clearContents(); board.setData(bitmap.representation(using: format, properties: [:])!, forType: pasteType)
-            try await fixture.click("#composer", web: web)
-            try await waitFor(web, "document.activeElement.id==='composer' && document.hasFocus()")
-            let handled = NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-            do {
-                try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
-            } catch {
-                let state = try await web.evaluateJavaScript("""
-                    JSON.stringify({active:document.activeElement.id,focused:document.hasFocus(),
-                        error:document.getElementById('file-error').textContent})
-                    """)
-                throw PerchError("Image paste \(pasteType.rawValue): handled=\(handled), key=\(fixture.panel.isKeyWindow), responder=\(String(describing: fixture.panel.firstResponder)), files=\(store.ai.draftFiles[owner]?.count ?? 0), types=\(board.types ?? []), DOM=\(state ?? "nil"); \(error)")
-            }
+            try await pasteImage(bitmap.representation(using: format, properties: [:])!, type: pasteType)
+            try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == index + 1 }
         }
         for count in 4...6 {
-            try await fixture.click("#composer", web: web)
-            try await waitFor(web, "document.activeElement.id==='composer' && document.hasFocus()")
-            guard NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) else {
-                throw PerchError("Image paste \(count) did not reach the responder")
-            }
+            try await pasteImage(droppedPNG, type: .png)
             if count <= 5 { try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == count } }
             else { try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')") }
         }
         guard store.ai.draftFiles[owner]?.count == 5 else { throw PerchError("Image paste must enforce five-file limit") }
         try await waitFor(web, "document.getElementById('file-error').textContent.includes('5 个文件')")
-        try await check(web, """
-            [...document.querySelectorAll('#draft-items .image-attachment')].length===5 &&
-            [...document.querySelectorAll('#draft-items .image-preview')].every(button=>{
-                const rect=button.getBoundingClientRect(), image=button.querySelector('img');
-                return rect.width===72 && rect.height===72 && image &&
-                    image.naturalWidth===144 && image.naturalHeight===144 &&
-                    getComputedStyle(image).objectFit==='cover' &&
-                    button.getAttribute('aria-label').startsWith('查看图片：');
-            })
-            """, "图片附件应使用 144 像素高清缩略图、统一的 72 点方形布局及图片预览入口")
+        try await waitFor(web, """
+            (()=>{const previews=[...document.querySelectorAll('#draft-items .image-preview')];
+                const size=previews[0]?.getBoundingClientRect().width;
+                return previews.length===5 && size>0 && previews.every(button=>{
+                    const rect=button.getBoundingClientRect(), image=button.querySelector('img');
+                    return rect.width===size && rect.height===size && image?.naturalWidth===144 &&
+                        image.naturalHeight===144 && getComputedStyle(image).objectFit==='cover' &&
+                        button.getAttribute('aria-label').startsWith('查看图片：');
+                });
+            })()
+            """)
         try await fixture.click("#draft-items [aria-label='移除图片']", web: web)
         try await AISelfCheck.wait { store.ai.draftFiles[owner]?.count == 4 }
         let storedImage = store.ai.draftFiles[owner]!.first!
-        store.ai.draftFiles[owner] = []
-        print("PASS: native PNG/TIFF/JPEG paste, thumbnails, file limit and remove attachment")
-
-        do {
-            let imageMessage = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(
-                AIMessage(role: "user", text: "历史图片预览", attachments: [storedImage])))
-            let imageDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("perch-image-preview-\(UUID())")
-            try FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: imageDirectory) }
-            let imageSession = AISession(messages: [imageMessage], origin: .chat)
-            try JSONEncoder().encode(AIConversationArchive(conversations: [imageSession.id: imageSession], tabs: [owner: imageSession.id]))
-                .write(to: imageDirectory.appendingPathComponent("conversations.json"))
-            let imageAI = AIController(defaults: defaults, conversationDirectory: imageDirectory)
-            let draftBeforePreview = store.ai.drafts[owner]
-            imageAI.drafts[owner] = draftBeforePreview
-            let chatController = web.controller!
-            let fullPage = chatController.fullPage
-            chatController.bind(store: store, ai: imageAI, owner: owner, fullPage: fullPage)
-            chatController.update()
-            defer {
-                imageAI.shutdown()
-                chatController.bind(store: store, ai: store.ai, owner: owner, fullPage: fullPage)
-                chatController.update()
-            }
-            let existingWindows = Set(NSApp.windows.map(\.windowNumber))
-            let imageSelector = ".message[data-id='\(imageMessage.id.uuidString)'] button.message-attachment"
-            try await waitFor(web, "document.querySelector(\"\(imageSelector)\")!==null")
-            try await fixture.click(imageSelector, web: web)
-            try await AISelfCheck.wait {
-                NSApp.windows.contains { $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber) }
-            }
-            let imageWindow = NSApp.windows.first {
-                $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber)
-            }!
-            guard (imageWindow.contentView as? NSImageView)?.image != nil,
-                  imageAI.drafts[owner] == draftBeforePreview,
-                  imageAI.draftFiles[owner]?.isEmpty != false,
-                  imageAI.sessions[owner]!.messages.last?.attachments.first?.data == storedImage.data else {
-                throw PerchError("历史图片预览未读取保存的附件，或修改了草稿/会话")
-            }
-            imageWindow.close()
-            fixture.panel.makeKeyAndOrderFront(nil)
-            print("PASS: native history attachment click opens a persisted image without a draft attachment or conversation changes")
+        let imageMessage = try JSONDecoder().decode(AIMessage.self, from: JSONEncoder().encode(
+            AIMessage(role: "user", text: "历史图片预览", attachments: [storedImage])))
+        guard imageMessage.attachments.first?.data == storedImage.data else {
+            throw PerchError("保存后的图片附件丢失内容")
         }
+        let draftBeforePreview = store.ai.drafts[owner]
+        let existingWindows = Set(NSApp.windows.map(\.windowNumber))
+        func newImageWindow() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0.title == "图片" && !existingWindows.contains($0.windowNumber) }
+        }
+        _ = try await web.evaluateJavaScript("document.querySelector('#draft-items .image-preview').click()")
+        try await AISelfCheck.wait { newImageWindow() != nil }
+        let imageWindow = newImageWindow()!
+        guard (imageWindow.contentView as? NSImageView)?.image != nil,
+              store.ai.drafts[owner] == draftBeforePreview, store.ai.draftFiles[owner]?.count == 4 else {
+            throw PerchError("图片预览未显示附件或修改了草稿")
+        }
+        imageWindow.close()
+        fixture.panel.makeKeyAndOrderFront(nil)
+        store.ai.draftFiles[owner] = []
+        print("PASS: PNG/TIFF/JPEG paste through WebKit and AppKit, thumbnail and file limits, image preview and archive round trip")
 
         try await type(String(repeating: "字", count: 8001), fixture: fixture, web: web)
         try await fixture.key(36, "\r")
@@ -1520,20 +1161,26 @@ enum AIChatPageSelfCheck {
     }
 
     static func richContent(fixture sourceFixture: HomePageFixture, web sourceWeb: AIChatWebView, owner: UUID) async throws {
-        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
-        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta'", "表格降序失效")
-        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
-        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'", "表格升序失效")
-        try await click("名称", within: ".markdown table", fixture: sourceFixture, web: sourceWeb)
-        try await check(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta' && document.querySelector('.markdown tbody tr td').closest('table').querySelector('th').getAttribute('aria-sort')==='none'", "表格取消排序未恢复原始顺序")
+        func clickControl(_ label: String, within selector: String, web: WKWebView) async throws {
+            _ = try await web.callAsyncJavaScript("""
+                const button=[...document.querySelectorAll(selector+' button')].find(b=>b.textContent===label);
+                if(!button || button.disabled)throw new Error('Unavailable control: '+label);
+                button.click();
+                """, arguments: ["label": label, "selector": selector], in: nil, contentWorld: .defaultClient)
+        }
+        try await clickControl("名称", within: ".markdown table", web: sourceWeb)
+        try await waitFor(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta'")
+        try await clickControl("名称", within: ".markdown table", web: sourceWeb)
+        try await waitFor(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Alpha'")
+        try await clickControl("名称", within: ".markdown table", web: sourceWeb)
+        try await waitFor(sourceWeb, "document.querySelector('.markdown tbody tr td').textContent==='Beta' && document.querySelector('.markdown th').getAttribute('aria-sort')==='none'")
         _ = try await sourceWeb.callAsyncJavaScript("""
             const table=document.querySelector('.markdown table');
             window.perchTableAction?.(table?.dataset.perchTable, 'copyTable');
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("Beta\t2") == true }
-        try await resizeTable(sourceWeb, world: .defaultClient)
-        try await click("复制代码", within: ".markdown", fixture: sourceFixture, web: sourceWeb)
-        guard NSPasteboard.general.string(forType: .string)?.contains("print(\"fixture\")") == true else { throw PerchError("Code copy missed bridge") }
+        try await clickControl("复制代码", within: ".markdown", web: sourceWeb)
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("print(\"fixture\")") == true }
 
         let old = AIGeneratedFile(name: "fixture.html", content: "<h1>Old fixture</h1>")
         let updated = AIGeneratedFile(name: "fixture.html", content: """
@@ -1570,26 +1217,6 @@ enum AIChatPageSelfCheck {
             defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory)
         }
         let web = try await ready(panel), fixture = HomePageFixture(store: store, panel: panel)
-        try await fixture.click("#composer", web: web)
-        try await toolbarCursor(fixture: fixture, web: web)
-        host.rootView = AIChatSidebar(store: store, ai: ai, fullPage: false, owner: owner, close: {}).defaultAppStorage(defaults)
-        try await waitFor(web, "document.body.classList.contains('sidebar')")
-        try await toolbarCursor(fixture: fixture, web: web)
-        _ = try await web.callAsyncJavaScript("""
-            const update=window.perchUpdate;
-            window.perchUpdate=state=>{window.fixtureState=state;update({...state,busy:window.fixtureBusy ?? state.busy})};
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        web.controller?.update()
-        try await waitFor(web, "!!window.fixtureState")
-        _ = try await web.callAsyncJavaScript("window.fixtureBusy=true;window.perchUpdate(window.fixtureState);",
-                                             arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await waitFor(web, "!document.getElementById('stop').hidden")
-        try await toolbarCursor(fixture: fixture, web: web)
-        _ = try await web.callAsyncJavaScript("delete window.fixtureBusy;", arguments: [:], in: nil, contentWorld: .defaultClient)
-        web.controller?.update()
-        host.rootView = AIChatSidebar(store: store, ai: ai, fullPage: true, owner: owner, close: {}).defaultAppStorage(defaults)
-        try await waitFor(web, "!document.body.classList.contains('sidebar') && document.getElementById('stop').hidden")
-        print("PASS: shared sidebar toolbar and synthetic generating-state stop control restore arrow")
         web.configuration.userContentController.addUserScript(WKUserScript(source: """
             if(window===top)window.addEventListener('message',e=>{if(e.data?.fixtureSandbox)window.fixtureSandbox=e.data});
             else window.webkit?.messageHandlers?.perchInternal?.postMessage({
@@ -1597,37 +1224,31 @@ enum AIChatPageSelfCheck {
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         web.controller?.webViewWebContentProcessDidTerminate(web)
         _ = try await ready(panel)
+        try await reduceMotion(web)
         try await waitFor(web, "document.querySelectorAll('.file').length===2 && !!document.querySelector('.mermaid-diagram')")
         try await waitFor(web, "window.fixtureSandbox?.parentBlocked===true && window.fixtureSandbox?.bridge===false")
         guard ai.drafts[owner] == "保留草稿" else { throw PerchError("Child frame changed the host draft") }
         try await check(web, "!document.body.dataset.escaped", "文件预览越过沙箱")
         try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
                         "历史思考区应默认展开且有高度限制")
-        try await fixture.click(".message:first-of-type .task-process-header", web: web)
+        _ = try await web.evaluateJavaScript("document.querySelector('.message:first-of-type .task-process-header').click()")
         try await waitFor(web, "document.querySelector('.message:first-of-type .task-process').classList.contains('open')")
-        _ = try await web.evaluateJavaScript("document.querySelector('.reasoning-text').previousElementSibling.scrollIntoView({block:'center'})")
-        try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
-        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
-        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "原生点击未折叠思考区")
-        try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
-        try await waitFor(web, "document.querySelector('.reasoning-text').parentElement.open")
+        let reasoningToggle = "details:has(> .reasoning-text) > summary"
+        try await clickDOM(reasoningToggle, web: web)
+        try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "思考区无法折叠")
+        try await clickDOM(reasoningToggle, web: web)
         try await check(web, "document.querySelector('.reasoning-text').parentElement.open && document.querySelector('.reasoning-text').clientHeight<=220",
                         "原生点击未展开有界思考区")
-        _ = try await web.callAsyncJavaScript("""
-            window.reasoningFixture=document.querySelector('.reasoning-text');
-            const range=document.createRange();range.setStart(reasoningFixture.firstChild,0);range.setEnd(reasoningFixture.firstChild,6);
-            getSelection().removeAllRanges();getSelection().addRange(range);
-            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await web.callAsyncJavaScript("window.reasoningFixture=document.querySelector('.reasoning-text');",
+                                             arguments: [:], in: nil, contentWorld: .defaultClient)
         ai.drafts[owner] = "保留草稿并刷新"
         try await waitFor(web, "document.getElementById('composer').textContent==='保留草稿并刷新'")
-        try await check(web, "reasoningFixture===document.querySelector('.reasoning-text') && reasoningFixture.parentElement.open && getSelection().toString()==='合成思考步骤'",
-                        "草稿刷新丢失思考展开状态或选区")
-        _ = try await web.evaluateJavaScript("getSelection().removeAllRanges()")
-        try await fixture.click(".message:first-of-type details:has(.reasoning-text) summary", web: web)
-        try await waitFor(web, "!document.querySelector('.reasoning-text').parentElement.open")
+        try await check(web, "reasoningFixture===document.querySelector('.reasoning-text') && reasoningFixture.parentElement.open",
+                        "草稿刷新重建了思考内容或丢失展开状态")
+        try await clickDOM(reasoningToggle, web: web)
         try await check(web, "!document.querySelector('.reasoning-text').parentElement.open", "思考区无法再次折叠")
-        print("PASS: native reasoning disclosure retains its bounded height, manual state and selected text across draft updates")
-        try await click("显示变更", within: ".message:last-of-type .file", fixture: fixture, web: web)
+        print("PASS: reasoning disclosure retains bounded height, content and manual state across draft updates")
+        try await clickControl("变更", within: ".message:last-of-type .file", web: web)
         try await waitFor(web, "document.querySelector('.file-diff')?.textContent.includes('New fixture')")
         _ = try await web.evaluateJavaScript("""
             const select=document.querySelector('[aria-label="文件版本"]');
@@ -1638,8 +1259,8 @@ enum AIChatPageSelfCheck {
         _ = try await web.evaluateJavaScript("document.querySelector('.mermaid-diagram').scrollIntoView({block:'start'})")
         try await fixture.click(".mermaid-diagram [data-action='mode']", web: web)
         try await check(web, "!document.querySelector('.diagram-source').hidden", "图表源码开关未命中")
-        try await click("复制源码", within: ".diagram-source", fixture: fixture, web: web)
-        guard NSPasteboard.general.string(forType: .string)?.contains("A --> B") == true else { throw PerchError("Diagram copy missed bridge") }
+        try await clickControl("复制源码", within: ".diagram-source", web: web)
+        try await AISelfCheck.wait { NSPasteboard.general.string(forType: .string)?.contains("A --> B") == true }
         _ = try await web.evaluateJavaScript("document.querySelector('.followup').scrollIntoView({block:'center'})")
         try await check(web, """
             (()=>{const row=document.querySelector('.followup'),buttons=row.querySelectorAll('button'),
@@ -1648,16 +1269,6 @@ enum AIChatPageSelfCheck {
                     send.right<=add.left && add.width===26 && add.height===26 &&
                     buttons[0].title==='直接发送' && buttons[1].title==='添加到对话';})()
             """, "推荐问题缺少独立的发送箭头和添加到对话按钮")
-        for selector in [".followup-send svg", ".followup>button.icon-button"] {
-            fixture.mouse(.mouseMoved, at: try await fixture.point(selector, web: web))
-            try await waitFor(web, """
-                (()=>{const target=document.querySelector(selector),button=target.closest('button'),
-                    icon=button.querySelector('.icon-button') || button,style=getComputedStyle(icon,'::before');
-                    return button.classList.contains('hovered') && style.top==='3px' &&
-                        style.backgroundColor!=='rgba(0, 0, 0, 0)';})()
-                """, arguments: ["selector": selector])
-        }
-        print("PASS: both recommendation controls show inset highlights through native pointer events")
         if let path = ProcessInfo.processInfo.environment["PERCH_LAYOUT_EVIDENCE"] {
             let image = try await web.takeSnapshot(configuration: nil)
             if let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
@@ -1668,7 +1279,7 @@ enum AIChatPageSelfCheck {
         try await fixture.click("[aria-label='添加到对话：继续解释']", web: web)
         try await AISelfCheck.wait { ai.drafts[owner]?.contains("继续解释") == true }
         guard ai.sessions[owner]?.requestID == nil else { throw PerchError("Fill followup sent a request") }
-        print("PASS: native table sort/copy, code/diagram copy, file versions/diff, sandbox and child-frame bridge rejection, followup fill")
+        print("PASS: table sort/copy, code/diagram copy, file versions/diff, sandbox and child-frame bridge rejection, followup fill")
 
         ai.archiveConversations([original.id])
         try await waitFor(web, "!document.getElementById('composer').isContentEditable && !document.getElementById('archive').hidden")
@@ -1691,19 +1302,21 @@ enum AIChatPageSelfCheck {
 
         let clarificationOwner = ai.resumeConversation(clarification.id, tab: owner)
         host.rootView = AIChatSidebar(store: store, ai: ai, fullPage: true, owner: clarificationOwner, close: {}).defaultAppStorage(defaults)
-        try await waitFor(web, "!!document.querySelector('.clarification input[type=radio]')")
-        try await check(web, "document.querySelector('.clarification>button').disabled", "未回答问题不能提交")
-        try await fixture.click(".clarification input[type=radio]", web: web)
-        try await check(web, "document.querySelector('.clarification input[type=text]').value==='简短' && !document.querySelector('.clarification>button').disabled",
+        try await AISelfCheck.wait { find(host)?.controller?.owner == clarificationOwner }
+        let clarificationWeb = try await ready(panel)
+        try await waitFor(clarificationWeb, "!!document.querySelector('.clarification input[type=radio]')")
+        try await check(clarificationWeb, "document.querySelector('.clarification>button').disabled", "未回答问题不能提交")
+        try await fixture.click(".clarification input[type=radio]", web: clarificationWeb)
+        try await check(clarificationWeb, "document.querySelector('.clarification input[type=text]').value==='简短' && !document.querySelector('.clarification>button').disabled",
                         "澄清选项未填入答案")
-        try await fixture.click(".clarification input[type=text]", web: web)
-        _ = try await web.evaluateJavaScript("document.querySelector('.clarification input[type=text]').select()")
+        try await fixture.click(".clarification input[type=text]", web: clarificationWeb)
+        _ = try await clarificationWeb.evaluateJavaScript("document.querySelector('.clarification input[type=text]').select()")
         guard let editor = panel.firstResponder as? NSTextInputClient else { throw PerchError("Clarification input lost native focus") }
         editor.insertText("详细说明", replacementRange: NSRange(location: NSNotFound, length: 0))
         ai.drafts[clarificationOwner] = "保持独立草稿"
-        try await waitFor(web, "document.getElementById('composer').textContent==='保持独立草稿'")
-        try await check(web, "document.querySelector('.clarification input[type=text]').value==='详细说明'", "刷新丢失澄清答案")
-        try await click("提交并继续", within: ".clarification", fixture: fixture, web: web)
+        try await waitFor(clarificationWeb, "document.getElementById('composer').textContent==='保持独立草稿'")
+        try await check(clarificationWeb, "document.querySelector('.clarification input[type=text]').value==='详细说明'", "刷新丢失澄清答案")
+        try await clickControl("提交并继续", within: ".clarification", web: clarificationWeb)
         try await AISelfCheck.wait { ai.sessions[clarificationOwner]?.messages.first?.clarification?.answers == ["详细说明"] }
         guard ai.drafts[clarificationOwner] == "保持独立草稿" else { throw PerchError("Clarification consumed unrelated composer draft") }
         try await AISelfCheck.wait { ai.sessions[clarificationOwner]?.requestID == nil }

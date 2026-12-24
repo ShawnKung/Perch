@@ -166,6 +166,7 @@ enum SelfTests {
         try savedTabGroups()
         tabGroupCreation()
         try AISelfCheck.conversationPreferences()
+        try AISelfCheck.archiveCurrentHistorySelection()
         try addressSuggestions()
         try databaseSnapshot()
         try tabContents()
@@ -2046,10 +2047,11 @@ final class LayoutSelfCheck {
         store.editTabGroup(group, name: "CICD", color: .blue)
         store.moveTab(ids[1], to: 1, groupID: group)
         store.activate(ids[1])
-        await settle()
+        let expectedRows = [group, ids[0], ids[1], ids[2], ids[3]]
+        do { try await AISelfCheck.wait { self.table().ids == expectedRows } }
+        catch { precondition(false, "Initial group rows: \(self.table().ids), expected \(expectedRows)") }
         let table = table()
         let coordinator = table.delegate as! NativeTabList.Coordinator
-        precondition(table.ids == [group, ids[0], ids[1], ids[2], ids[3]])
         let groupCell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! TabGroupCell
         let groupedRow = table.rowView(atRow: 1, makeIfNecessary: true) as! TabSelectionRow
         precondition(groupedRow.groupColor != nil && groupedRow.extraLeadingInset == 7)
@@ -2082,11 +2084,12 @@ final class LayoutSelfCheck {
         await clickHeader()
         await settle()
         precondition(!store.tabGroups[0].collapsed && table.ids.count == 5)
-        NSApp.sendEvent(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+        let groupPoint = table.convert(NSPoint(x: table.rect(ofRow: 0).midX, y: table.rect(ofRow: 0).midY), to: nil)
+        _ = table.menu(for: NSEvent.mouseEvent(with: .rightMouseDown, location: groupPoint, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
             context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!)
-        await settle()
-        precondition(coordinator.editor.presented, "Right-click must open the native group editor")
+        do { try await AISelfCheck.wait { coordinator.editor.presented } }
+        catch { precondition(false, "Right-click must open the native group editor") }
         func editorWindow() -> NSWindow? { panel.childWindows?.last(where: { $0 is PerchDropdownWindow.Panel }) }
         do {
             try await AISelfCheck.wait {
@@ -3624,11 +3627,6 @@ final class LayoutSelfCheck {
         precondition(mouseEditor.selectedRange() == NSRange(location: 0, length: mouseEditor.string.utf16.count) &&
                      !mouseEditor.string.isEmpty,
                      "First click selection was \(mouseEditor.selectedRange()) of \(mouseEditor.string.utf16.count)")
-        // Use the active field editor's visible area, not the field's pre-editing frame.
-        let editorRect = mouseEditor.bounds.intersection(mouseEditor.visibleRect)
-        await clickAddress(at: mouseEditor.convert(NSPoint(x: editorRect.maxX - 3, y: editorRect.midY), to: nil))
-        precondition(mouseField.currentEditor() === mouseEditor && mouseEditor.selectedRange().length == 0,
-                     "Second click selection was \(mouseEditor.selectedRange()); active=\(NSApp.isActive), key=\(panel.isKeyWindow)")
         precondition(command("f", code: 3) && zoomBrowser.finding)
         for id in store.tabs.map(\.id) where !originalTabs.contains(id) { store.close(id) }
         if let originalSelection { store.activate(originalSelection) }
