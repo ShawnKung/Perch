@@ -9,6 +9,12 @@
   let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '';
   let restoredLayout = '';
   const layoutSize = () => [scroll.clientWidth,scroll.clientHeight,messages.scrollHeight].join(':');
+  const fadeTop = $('scroll-fade-top'), fadeBottom = $('scroll-fade-bottom');
+  const syncScrollFade = () => {
+    const remaining = Math.max(0, scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop);
+    fadeTop.style.opacity = Math.max(0, Math.min(1, scroll.scrollTop / 32)).toFixed(3);
+    fadeBottom.style.opacity = Math.max(0, Math.min(1, remaining / 32)).toFixed(3);
+  };
   const cards = new Map(), selections = new Map(), fileCards = new Set();
   window.nativeCitationHover = true;
   window.updateChatHover = (x,y) => {
@@ -270,6 +276,7 @@
       if (card) scroll.scrollTop += card.getBoundingClientRect().top-scroll.getBoundingClientRect().top+anchor.offset;
     }
     applying = false;
+    syncScrollFade();
   }
   let activeDisclosures = 0;
   const disclosureStates = new WeakMap(), manualDisclosures = new WeakSet();
@@ -333,7 +340,7 @@
   }
   let scrolling = false;
   scroll.addEventListener('scroll',() => {
-    $('chat-path').style.setProperty('--chat-scrolled',`${scroll.scrollTop}px`);
+    syncScrollFade();
     if (applying) return;
     window.updateCitationHover?.(null,null);
     window.perchMarkdown({citation:{action:'clear'}});
@@ -349,8 +356,9 @@
   document.addEventListener('mousemove',event => {
     if (event.buttons) window.perchMarkdown({citation:{action:'clear'}});
   });
-  new ResizeObserver(() => { restore(); window.quoteViewport = {top:0,bottom:scroll.getBoundingClientRect().bottom}; }).observe(messages);
-  new ResizeObserver(restore).observe(scroll);
+  new ResizeObserver(() => { restore(); syncScrollFade(); window.quoteViewport = {top:0,bottom:scroll.getBoundingClientRect().bottom}; }).observe(messages);
+  new ResizeObserver(() => { restore(); syncScrollFade(); }).observe(scroll);
+  syncScrollFade();
 
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const reveals = new Map(), glyphClass = 'chat-reveal-glyph';
