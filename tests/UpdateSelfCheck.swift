@@ -1177,7 +1177,7 @@ enum UpdateSelfCheck {
                 document.querySelector('.release-item.is-new') === null &&
                 document.querySelector('.release-notes-empty')?.textContent === '该版本未提供更新说明。' &&
                 document.querySelector('.release-foot-end')?.textContent === '没有更多' &&
-                document.querySelector('.release-foot')?.textContent.includes('已显示 1 个版本')
+                !document.querySelector('.release-foot')?.textContent.includes('已显示')
                 """)
             UpdateFixtureProtocol.status = 403
             store.checkForUpdates(manual: true, current: installed, session: session)
@@ -1258,14 +1258,14 @@ enum UpdateSelfCheck {
                         filled.querySelector('.release-badge.new')?.textContent === '可更新' &&
                         currentItem?.querySelector('.release-badge.current')?.textContent === '当前版本' &&
                         document.querySelector('#load-more-releases')?.textContent === '加载更多' &&
-                        document.querySelector('.release-foot')?.textContent.includes('已显示 2 个版本');
+                        document.querySelectorAll('.release-item').length === 2;
                 })()
                 """)
             try await fixture.click("#load-more-releases", web: web)
             try await AIChatPageSelfCheck.waitFor(web, """
                 document.querySelector('.release-item[data-version="\(older)"]') &&
                     document.querySelector('.release-foot-end')?.textContent === '没有更多' &&
-                    document.querySelector('.release-foot')?.textContent.includes('已显示 3 个版本') &&
+                    document.querySelectorAll('.release-item').length === 3 &&
                     !document.querySelector('#load-more-releases')
                 """)
             try await fixture.click(".release-item[data-version=\"\(older)\"] .release-head", web: web)

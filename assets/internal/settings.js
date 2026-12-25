@@ -1364,7 +1364,6 @@
         });
         if (data.error) releaseList.append(make('div', data.error, 'release-history-error'));
         const foot = make('div', '', 'release-foot');
-        foot.append(make('span', `已显示 ${releases.length} 个版本`));
         const actions = make('div', '', 'release-foot-actions');
         if (data.hasMore) {
           const more = make('button', data.loading ? '加载中…' : '加载更多', 'release-action');
