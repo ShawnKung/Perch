@@ -979,6 +979,7 @@ private struct TabGroupEditor: View {
     @FocusState private var editingName: Bool
     let id: UUID
     let dismiss: () -> Void
+    let chooseIcon: () -> Void
     var body: some View {
         if let group = store.tabGroups.first(where: { $0.id == id }) {
             VStack(alignment: .leading, spacing: 6) {
@@ -1001,20 +1002,88 @@ private struct TabGroupEditor: View {
                     }
                 }
                 Divider()
+                independentRow(group)
+                if group.independentInBar { iconModeRow(group) }
+                Divider()
                 action("在组内新建标签页", symbol: "plus") { store.newTab(inGroup: id) }
                 action("隐藏分组", symbol: "eye.slash") { store.hideTabGroup(id) }
                 action("解散分组", symbol: "rectangle.3.group") { store.ungroup(id) }
                 Divider()
-                action("删除分组", symbol: "trash") { store.deleteTabGroup(id) }
+                action("删除分组", symbol: "trash", destructive: true) { store.deleteTabGroup(id) }
             }.padding(10).frame(width: 250)
         }
     }
-    private func action(_ title: String, symbol: String, perform: @escaping () -> Void) -> some View {
+    private func independentRow(_ group: TabGroup) -> some View {
+        Button { store.setTabGroupIndependent(id, !group.independentInBar) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "macwindow.on.rectangle").frame(width: 18)
+                Text("独立显示")
+                Spacer(minLength: 0)
+                if group.independentInBar {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
+        }.buttonStyle(TabGroupMenuButtonStyle())
+            .accessibilityLabel("独立显示")
+            .accessibilityValue(group.independentInBar ? "已开启" : "已关闭")
+    }
+    private func iconModeRow(_ group: TabGroup) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.grid.2x2").frame(width: 18)
+                Text("菜单栏图标")
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 6).frame(height: 22)
+            HStack(spacing: 4) {
+                modeButton(group, mode: .silhouette, title: "剪影", symbol: "sparkles")
+                modeButton(group, mode: .defaultIcon, title: "默认", symbol: "bird")
+                fixedIconButton(group)
+            }.padding(.leading, 24)
+        }
+    }
+    private func modeButton(_ group: TabGroup, mode: BarIconMode, title: String, symbol: String) -> some View {
+        let selected = store.barIconMode(for: group) == mode
+        return Button { store.setTabGroupBarIcon(id, mode: mode) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10.5))
+                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 7).frame(height: 22)
+            .background(selected ? Color.accentColor.opacity(0.12) : Color.clear)
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .stroke(selected ? Color.accentColor.opacity(0.35) : Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1))
+            .contentShape(Rectangle())
+        }.buttonStyle(TabGroupMenuButtonStyle())
+            .help("使用\(title)图标")
+    }
+    private func fixedIconButton(_ group: TabGroup) -> some View {
+        let selected = group.barIconMode == .fixed
+        let symbol = selected ? (group.barIconSymbol ?? "square.grid.2x2") : "square.grid.2x2"
+        return Button { chooseIcon() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10.5))
+                Text("图标库").font(.system(size: 11, weight: selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 7).frame(height: 22)
+            .background(selected ? Color.accentColor.opacity(0.12) : Color.clear)
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .stroke(selected ? Color.accentColor.opacity(0.35) : Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1))
+            .contentShape(Rectangle())
+        }.buttonStyle(TabGroupMenuButtonStyle())
+            .help("从图标库选择固定图标")
+    }
+    private func action(_ title: String, symbol: String, destructive: Bool = false,
+                        perform: @escaping () -> Void) -> some View {
         Button { dismiss(); perform() } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).frame(width: 18)
                 Text(title)
             }.frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(destructive ? Color.red : Color.primary)
                 .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
         }.buttonStyle(TabGroupMenuButtonStyle())
     }
@@ -1162,10 +1231,11 @@ extension View {
 struct NativeTabList: NSViewRepresentable {
     @ObservedObject private var theme = PerchTheme.shared
     @ObservedObject var store: Store
+    let scope: WindowScope
     var compact = false
     var expansion: CGFloat = 1
     var targetViewportHeight: CGFloat = 0
-    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeCoordinator() -> Coordinator { Coordinator(store: store, scope: scope) }
     func makeNSView(context: Context) -> TabListContainer {
         let table = TabTable()
         table.wantsLayer = true
@@ -1190,7 +1260,10 @@ struct NativeTabList: NSViewRepresentable {
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.closeTab = { [weak store] id in store?.close(id) }
         table.isTabOpen = { [weak store] id in store?.tabs.contains(where: { $0.id == id }) == true }
-        table.prepareSelection = { [weak store] in store?.prepareTabSelection?() }
+        table.prepareSelection = { [weak table, weak store] in
+            if let panel = table?.window as? Panel { panel.prepareForTabSelection() }
+            else { store?.prepareTabSelection?() }
+        }
         table.tabMenu = { [weak coordinator = context.coordinator] index in coordinator?.menu(index) }
         table.applyPreviewOrder = { [weak table, weak coordinator = context.coordinator] order in
             guard let table else { return }
@@ -1205,7 +1278,7 @@ struct NativeTabList: NSViewRepresentable {
             coordinator?.resetGroupPreview(table)
         }
         let container = TabListContainer()
-        store.hasWindowedTabList = { [weak container] in container?.window != nil }
+        store.windowedTabLists[scope.groupID] = { [weak container] in container?.window != nil }
         container.expansion = expansion
         let scroll = container.scroll
         scroll.documentView = table
@@ -1224,16 +1297,23 @@ struct NativeTabList: NSViewRepresentable {
         guard let table = scroll.documentView as? TabTable else { return }
         scroll.hasVerticalScroller = false
         context.coordinator.store = store
+        context.coordinator.scope = scope
         context.coordinator.expansion = expansion
         context.coordinator.update(table, compact: compact, theme: theme.selection)
         container.needsLayout = true
     }
     static func dismantleNSView(_ container: TabListContainer, coordinator: Coordinator) {
+        coordinator.store.windowedTabLists.removeValue(forKey: coordinator.scope.groupID)
         coordinator.editor.dismiss(immediate: true, restoreFocus: false)
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        var store: Store
+        var store: Store {
+            didSet {
+                if scope.store !== store { scope = WindowScope(store: store, groupID: scope.groupID) }
+            }
+        }
+        var scope: WindowScope
         var tabs: [Tab] = [] { didSet { tabByID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) }) } }
         private var tabByID: [UUID: Tab] = [:]
         var rows: [TabListRow] = []
@@ -1259,15 +1339,18 @@ struct NativeTabList: NSViewRepresentable {
         private var lastSelection: UUID?
         private var lastExpansion: CGFloat = -1
         let editor = PerchDropdownWindow()
-        init(store: Store) { self.store = store }
+        init(store: Store, scope: WindowScope) { self.store = store; self.scope = scope }
+        convenience init(store: Store) { self.init(store: store, scope: WindowScope(store: store)) }
         func update(_ table: TabTable, compact: Bool, theme: ThemeColor) {
             updating = true
             defer { updating = false }
             self.table = table
+            let activeTabs = scope.tabs
+            let selection = scope.selected
             // SwiftUI also calls this for each viewport-height frame; only changed data needs a new projection.
             if table.dragID == nil, previewTabs == nil, draggingGroup == nil,
-               lastTabs == store.tabs, lastGroups == store.tabGroups, lastIcons == store.icons,
-               lastSelection == store.selected, self.compact == compact, table.theme == theme {
+               lastTabs == activeTabs, lastGroups == store.tabGroups, lastIcons == store.icons,
+               lastSelection == selection, self.compact == compact, table.theme == theme {
                 if lastExpansion != expansion {
                     lastExpansion = expansion
                     updateWipeHeights(table, refreshDecoration: true)
@@ -1281,11 +1364,11 @@ struct NativeTabList: NSViewRepresentable {
                     row.needsDisplay = true
                 }
             }
-            let incomingIDs = store.tabs.map(\.id)
+            let incomingIDs = activeTabs.map(\.id)
             if let container = table.enclosingScrollView?.superview as? TabListContainer {
-                if let selected = store.selected, selected != lastSelection, !storeIDs.contains(selected) {
+                if let selected = selection, selected != lastSelection, !storeIDs.contains(selected) {
                     container.insertionToReveal = selected
-                } else if container.insertionToReveal != store.selected {
+                } else if container.insertionToReveal != selection {
                     container.insertionToReveal = nil
                 }
             }
@@ -1302,38 +1385,39 @@ struct NativeTabList: NSViewRepresentable {
                     let wipe = TabRowWipe(tab: tab, image: lastIcons[tab.id], position: position, following: following, closing: true, height: height)
                     rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
                 }
-                for tab in store.tabs where !previous.contains(tab.id) {
+                for tab in activeTabs where !previous.contains(tab.id) {
                     let wipe = rowWipes[tab.id] ?? TabRowWipe(tab: tab, position: 0, closing: false, height: 0)
                     wipe.closing = false
                     rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
                 }
             }
-            if table.dragID != nil && (incomingIDs != storeIDs || store.tabRows != storeRows ||
-                                      store.tabs.map(\.groupID) != storeMembership) {
+            let targetRows = TabListRow.rows(tabs: activeTabs, groups: scope.groups, selected: selection)
+            if table.dragID != nil && (incomingIDs != storeIDs || targetRows != storeRows ||
+                                      activeTabs.map(\.groupID) != storeMembership) {
                 table.clearDrag(); previewTabs = nil; draggingGroup = nil; groupDropValid = false
             }
             if let previewTabs {
-                let current = Dictionary(uniqueKeysWithValues: store.tabs.map { ($0.id, $0) })
+                let current = Dictionary(uniqueKeysWithValues: activeTabs.map { ($0.id, $0) })
                 tabs = previewTabs.compactMap { preview in
                     guard var tab = current[preview.id] else { return nil }
                     tab.groupID = preview.groupID
                     return tab
                 }
-            } else if table.dragID == nil { tabs = store.tabs }
+            } else if table.dragID == nil { tabs = activeTabs }
             else {
-                let current = Dictionary(uniqueKeysWithValues: store.tabs.map { ($0.id, $0) })
+                let current = Dictionary(uniqueKeysWithValues: activeTabs.map { ($0.id, $0) })
                 tabs = tabs.compactMap { current[$0.id] }
             }
             storeIDs = incomingIDs
-            storeRows = store.tabRows
-            storeMembership = store.tabs.map(\.groupID)
+            storeRows = targetRows
+            storeMembership = activeTabs.map(\.groupID)
             if self.compact != compact {
                 table.middle.cancel()
                 table.clearHover()
             }
             self.compact = compact
-            lastTabs = store.tabs; lastGroups = store.tabGroups; lastIcons = store.icons
-            lastSelection = store.selected; lastExpansion = expansion
+            lastTabs = activeTabs; lastGroups = store.tabGroups; lastIcons = store.icons
+            lastSelection = selection; lastExpansion = expansion
             render(table)
             if !startingWipes.isEmpty { table.clearHover(); table.animatingRows = true }
             for wipe in startingWipes {
@@ -1361,16 +1445,16 @@ struct NativeTabList: NSViewRepresentable {
             }
         }
 
-        private func displayedRows(_ table: TabTable) -> [TabListRow] {
-            var result = TabListRow.rows(tabs: tabs, groups: store.openTabGroups, selected: store.selected, draggingGroup: draggingGroup)
+        private func displayedRows(_ table: TabTable, groups: [TabGroup], selection: UUID?) -> [TabListRow] {
+            var result = TabListRow.rows(tabs: tabs, groups: groups, selected: selection, draggingGroup: draggingGroup)
             // Retain outgoing members until their wipe reaches zero; keep the active temporary row visible.
             if let container = table.enclosingScrollView?.superview as? TabListContainer,
                container.window != nil, table.dragID == nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                for group in store.openTabGroups where group.collapsed &&
+                for group in groups where group.collapsed &&
                     (container.railViews[group.id]?.progress ?? 0) > 0 {
                     guard let header = result.firstIndex(of: .group(group.id)) else { continue }
                     let members = tabs.filter { $0.groupID == group.id }
-                    if members.contains(where: { $0.id == store.selected }) { result.remove(at: header + 1) }
+                    if members.contains(where: { $0.id == selection }) { result.remove(at: header + 1) }
                     result.insert(contentsOf: members.map { .tab($0.id) }, at: header + 1)
                 }
             }
@@ -1381,38 +1465,40 @@ struct NativeTabList: NSViewRepresentable {
             return result
         }
         private func render(_ table: TabTable) {
+            let groups = scope.groups
+            let selection = scope.selected
             let oldIDs = rows.map(\.id)
-            rows = displayedRows(table)
+            rows = displayedRows(table, groups: groups, selection: selection)
             rowIndexes = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
             let container = table.enclosingScrollView?.superview as? TabListContainer
             let newIDs = rows.map(\.id)
             table.ids = newIDs
-            table.groupIDs = Set(store.openTabGroups.map(\.id))
+            table.groupIDs = Set(groups.map(\.id))
             if let container {
                 container.railViews.values.forEach { $0.changed = nil }
                 let railTabs = tabs + rowWipes.values.filter(\.closing).map(\.tab)
                 let counts = railTabs.reduce(into: [UUID: Int]()) { counts, tab in
                     if let id = tab.groupID { counts[id, default: 0] += 1 }
                 }
+                let selectedGroup = selection.flatMap { tabByID[$0]?.groupID }
                 container.updateRails(rows.indices.compactMap { start in
                     guard case .group(let id) = rows[start],
-                          let group = store.tabGroups.first(where: { $0.id == id }) else { return nil }
+                          let group = groups.first(where: { $0.id == id }) else { return nil }
                     let count = counts[id, default: 0]
                     var end = start
                     while end + 1 < rows.count, case .tab(let tabID) = rows[end + 1],
                           displayedTab(tabID)?.groupID == id { end += 1 }
                     return count > 0 ? (id: id, rows: start...end, color: group.color.color,
                                         expanded: !group.collapsed && draggingGroup != id,
-                                        retained: tabs.contains { $0.id == store.selected && $0.groupID == id }) : nil
+                                        retained: selectedGroup == id) : nil
                 }, animated: !oldIDs.isEmpty && table.dragID == nil)
                 wipeRows = [:]
                 var offsets: [UUID: Int] = [:]
                 let membership = Dictionary(uniqueKeysWithValues: railTabs.map { ($0.id, $0.groupID) })
-                let selectedGroup = tabs.first { $0.id == store.selected }?.groupID
                 for (row, entry) in rows.enumerated() {
                     guard case .tab(let id) = entry, let groupID = membership[id] ?? nil,
                           let view = container.railViews[groupID],
-                          id != store.selected else { continue }
+                          id != selection else { continue }
                     let sticky = selectedGroup == groupID
                     wipeRows[row] = (view, offsets[groupID, default: 0], counts[groupID, default: 0] - (sticky ? 1 : 0))
                     offsets[groupID, default: 0] += 1
@@ -1457,7 +1543,7 @@ struct NativeTabList: NSViewRepresentable {
                     }
                 }
             }
-            if let selected = newIDs.firstIndex(where: { $0 == store.selected }) {
+            if let selected = newIDs.firstIndex(where: { $0 == selection }) {
                 table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
             } else { table.deselectAll(nil) }
             let visible = table.rows(in: table.visibleRect)
@@ -1485,7 +1571,7 @@ struct NativeTabList: NSViewRepresentable {
             }
             table.refreshDragPlaceholder()
             // A zero-duration update can finish while progress callbacks are being reconfigured.
-            if rows != displayedRows(table) { render(table) }
+            if rows != displayedRows(table, groups: groups, selection: selection) { render(table) }
         }
         private func scheduleWipeUpdate(_ table: TabTable) {
             guard !wipeUpdatePending else { return }
@@ -1578,7 +1664,7 @@ struct NativeTabList: NSViewRepresentable {
                     }
                 }
             }
-            if let selected = order.firstIndex(where: { $0 == store.selected }) {
+            if let selected = order.firstIndex(where: { $0 == scope.selected }) {
                 table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
             }
             table.refreshDragPlaceholder()
@@ -1618,7 +1704,7 @@ struct NativeTabList: NSViewRepresentable {
                 guard rows.indices.contains(table.selectedRow), case .tab(let selected) = rows[table.selectedRow] else { return }
                 id = selected
             }
-            store.activate(id)
+            scope.activate(id)
         }
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
             guard rows.indices.contains(row) else { return false }
@@ -1713,15 +1799,16 @@ struct NativeTabList: NSViewRepresentable {
             return updateDragPosition(point, in: table)
         }
         func updateDragPosition(_ point: NSPoint, in table: TabTable) -> NSDragOperation {
-            if !store.openTabGroups.isEmpty { return updateGroupedDrag(point, in: table) }
-            guard let dragID = table.dragID,
-                  let source = store.tabs.firstIndex(where: { $0.id == dragID }) else { return [] }
+            if !scope.groups.isEmpty { return updateGroupedDrag(point, in: table) }
+            guard let dragID = table.dragID else { return [] }
+            let visible = scope.tabs
+            guard let source = visible.firstIndex(where: { $0.id == dragID }) else { return [] }
             let proposed = Int(floor(point.y / (table.rowHeight + table.intercellSpacing.height)))
-            let group = store.tabs.indices.filter { store.tabs[$0].pinned == store.tabs[source].pinned }
+            let group = visible.indices.filter { visible[$0].pinned == visible[source].pinned }
             guard let first = group.first, let last = group.last else { return [] }
             let destination = min(max(first, proposed), last)
             let insertion = destination > source ? destination + 1 : destination
-            guard store.canMove(dragID, to: insertion) else { return [] }
+            guard scope.canMove(dragID, to: insertion) else { return [] }
             table.dragInsertion = insertion
             table.previewDrag(to: destination)
             table.setDropRow(destination, dropOperation: .above)
@@ -1730,7 +1817,7 @@ struct NativeTabList: NSViewRepresentable {
         func resetGroupPreview(_ table: TabTable) {
             guard previewTabs != nil || draggingGroup != nil else { return }
             previewTabs = nil; draggingGroup = nil; groupDropValid = false
-            tabs = store.tabs
+            tabs = scope.tabs
             updating = true; render(table); updating = false
         }
 
@@ -1738,36 +1825,37 @@ struct NativeTabList: NSViewRepresentable {
         // Resolve against the displayed rows, but calculate every preview from committed tabs.
         func updateGroupedDrag(_ point: NSPoint, in table: TabTable) -> NSDragOperation {
             guard let id = table.dragID, !rows.isEmpty else { return [] }
+            let visible = scope.tabs
             let movingGroup = store.tabGroups.contains { $0.id == id }
             if movingGroup { draggingGroup = id }
             let row = min(max(0, Int(floor(point.y / table.rowHeight))), rows.count - 1)
             let target = rows[row]
             let localY = point.y - CGFloat(row) * table.rowHeight
             if target.id == id && (movingGroup || (point.x >= 8 && localY < table.rowHeight - 7)) { return .move }
-            var insertion = store.tabs.count
+            var insertion = visible.count
             var groupID: UUID?
-            if point.y < 0 { insertion = store.tabs.filter(\.pinned).count }
-            else if point.y >= CGFloat(rows.count) * table.rowHeight { insertion = store.tabs.count }
+            if point.y < 0 { insertion = visible.filter(\.pinned).count }
+            else if point.y >= CGFloat(rows.count) * table.rowHeight { insertion = visible.count }
             else {
                 switch target {
                 case .group(let targetID):
-                    let members = store.tabs.indices.filter { store.tabs[$0].groupID == targetID }
+                    let members = visible.indices.filter { visible[$0].groupID == targetID }
                     guard let first = members.first, let last = members.last else { return [] }
                     if movingGroup { insertion = localY < table.rowHeight / 2 ? first : last + 1 }
                     else if localY < 7 || point.x < 8 { insertion = first }
                     else { insertion = first; groupID = targetID }
                 case .tab(let targetID):
-                    guard let index = store.tabs.firstIndex(where: { $0.id == targetID }) else { return [] }
-                    let tab = displayedTab(targetID) ?? store.tabs[index]
+                    guard let index = visible.firstIndex(where: { $0.id == targetID }) else { return [] }
+                    let tab = displayedTab(targetID) ?? visible[index]
                     groupID = movingGroup ? nil : tab.groupID
                     insertion = index + (localY >= table.rowHeight / 2 ? 1 : 0)
-                    if let actualGroup = store.tabs[index].groupID,
+                    if let actualGroup = visible[index].groupID,
                        store.tabGroups.contains(where: { $0.id == actualGroup && $0.collapsed }),
-                       let last = store.tabs.lastIndex(where: { $0.groupID == actualGroup }) {
+                       let last = visible.lastIndex(where: { $0.groupID == actualGroup }) {
                         insertion = last + 1
                     }
                     if let currentGroup = tab.groupID {
-                        let members = store.tabs.indices.filter { store.tabs[$0].groupID == currentGroup }
+                        let members = visible.indices.filter { visible[$0].groupID == currentGroup }
                         guard let first = members.first, let last = members.last else { return [] }
                         let isEnd = row + 1 == rows.count || {
                             if case .tab(let next) = rows[row + 1] { return tabs.first { $0.id == next }?.groupID != currentGroup }
@@ -1796,7 +1884,7 @@ struct NativeTabList: NSViewRepresentable {
             guard let table = tableView as? TabTable, let insertion = table.dragInsertion,
                   let raw = info.draggingPasteboard.string(forType: .string), let id = UUID(uuidString: raw),
                   info.draggingSource as? NSTableView === table, id == table.dragID else { return false }
-            if !store.openTabGroups.isEmpty {
+            if !scope.groups.isEmpty {
                 guard groupDropValid else { return false }
                 let isGroup = store.tabGroups.contains { $0.id == id }
                 let destinationGroup = dropGroup
@@ -1807,9 +1895,9 @@ struct NativeTabList: NSViewRepresentable {
                 update(table, compact: compact, theme: table.theme)
                 return true
             }
-            guard store.canMove(id, to: insertion) else { return false }
+            guard scope.canMove(id, to: insertion) else { return false }
             table.clearDrag()
-            store.move(id, to: insertion)
+            scope.move(id, to: insertion)
             return true
         }
         func editGroup(_ id: UUID) {
@@ -1817,8 +1905,19 @@ struct NativeTabList: NSViewRepresentable {
             let anchor = table.rect(ofRow: row).intersection(table.visibleRect)
             guard !anchor.isEmpty else { return }
             editor.anchor = table
-            editor.show(TabGroupEditor(store: store, id: id, dismiss: { [weak editor] in editor?.dismiss() })
+            editor.show(TabGroupEditor(store: store, id: id, dismiss: { [weak editor] in editor?.dismiss() },
+                                       chooseIcon: { [weak self] in self?.chooseGroupIcon(id) })
                 .fixedSize(horizontal: false, vertical: true), maxHeight: nil, beside: anchor)
+        }
+        private func chooseGroupIcon(_ id: UUID) {
+            guard let group = store.tabGroups.first(where: { $0.id == id }) else { return }
+            let current = group.barIconMode == .fixed ? group.barIconSymbol : nil
+            editor.dismiss()
+            DispatchQueue.main.async { [weak self] in
+                IconLibraryPicker.present(currentSymbol: current) { [weak self] symbol in
+                    self?.store.setTabGroupBarIcon(id, mode: .fixed, symbol: symbol)
+                }
+            }
         }
         func menu(_ row: Int) -> NSMenu? {
             guard rows.indices.contains(row) else { return nil }
@@ -1826,73 +1925,89 @@ struct NativeTabList: NSViewRepresentable {
             guard let tab = tabs.first(where: { $0.id == rows[row].id }) else { return nil }
             let menu = NSMenu()
             menu.autoenablesItems = false
-            func add(_ title: String, _ action: String, enabled: Bool = true) {
+            func add(_ title: String, _ action: String, enabled: Bool = true, symbol: String? = nil) {
                 let item = menu.addItem(withTitle: title, action: #selector(performMenu(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = [tab.id.uuidString, action]
                 item.isEnabled = enabled
+                item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+                item.showImageIfSupported()
             }
-            add("在下方新增标签页", "new")
-            if !tab.pinned {
+            add("在下方新增标签页", "new", symbol: "plus")
+            if !tab.pinned && scope.isMain {
                 let groups = NSMenu()
-                func groupItem(_ title: String, action: String) {
+                func groupItem(_ title: String, action: String, symbol: String? = nil, color: TabGroupColor? = nil) {
                     let item = groups.addItem(withTitle: title, action: #selector(performMenu(_:)), keyEquivalent: "")
                     item.target = self; item.representedObject = [tab.id.uuidString, action]
+                    if let color {
+                        item.image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+                            color.color.setFill()
+                            NSBezierPath(ovalIn: rect.insetBy(dx: 2.5, dy: 2.5)).fill()
+                            return true
+                        }
+                        item.image?.isTemplate = false
+                    } else {
+                        item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+                    }
+                    item.showImageIfSupported()
                 }
-                groupItem("新建组", action: "group")
-                let openGroups = store.openTabGroups
+                groupItem("新建组", action: "group", symbol: "folder.badge.plus")
+                let openGroups = scope.groups
                 if !openGroups.isEmpty { groups.addItem(.separator()) }
                 for group in openGroups {
-                    groupItem(group.name.isEmpty ? "未命名分组" : group.name, action: "group:" + group.id.uuidString)
+                    groupItem(group.name.isEmpty ? "未命名分组" : group.name, action: "group:" + group.id.uuidString, color: group.color)
                     groups.items.last?.state = tab.groupID == group.id ? .on : .off
                 }
                 let item = menu.addItem(withTitle: "向群组中添加标签页", action: nil, keyEquivalent: "")
                 item.submenu = groups
+                item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+                item.showImageIfSupported()
                 if tab.groupID != nil { add("移出分组", "ungroup") }
             }
             menu.addItem(.separator())
-            add("重新加载", "reload", enabled: !tab.address.isEmpty)
+            add("重新加载", "reload", enabled: !tab.address.isEmpty, symbol: "arrow.clockwise")
             add("重命名…", "rename")
-            add("复制", "duplicate")
-            add(tab.pinned ? "取消固定" : "固定", "pin")
+            add("复制", "duplicate", symbol: "plus.square.on.square")
+            if scope.isMain { add(tab.pinned ? "取消固定" : "固定", "pin", symbol: tab.pinned ? "pin.slash" : "pin") }
             menu.addItem(.separator())
-            add("将此标签页加入书签", "bookmark", enabled: !tab.isHome)
+            add("将此标签页加入书签", "bookmark", enabled: !tab.isHome, symbol: "bookmark")
             add("复制网址", "copy", enabled: !tab.address.isEmpty)
             menu.addItem(.separator())
-            add("关闭", "close")
+            add("关闭", "close", symbol: "xmark")
             add("关闭其他标签页", "others")
             add("关闭下方标签页", "below")
             menu.addItem(.separator())
-            add("重新打开关闭的标签页", "reopen", enabled: !store.recentlyClosed.isEmpty)
-            return menu
+            add("重新打开关闭的标签页", "reopen", enabled: store.canReopen(groupID: scope.groupID), symbol: "return")
+            return menu.alignContextMenuIcons()
         }
         @objc private func performMenu(_ sender: NSMenuItem) {
             guard let args = sender.representedObject as? [String], args.count == 2,
                   let id = UUID(uuidString: args[0]), let tab = store.tabs.first(where: { $0.id == id }) else { return }
             switch args[1] {
-            case "new": store.newTab(after: id)
+            case "new": scope.newTab(after: id)
             case "reload": store.reload(id)
             case "rename": rename(tab)
-            case "duplicate": store.newTab(address: tab.address, title: tab.title, after: id, customTitle: tab.customTitle)
+            case "duplicate": scope.duplicate(tab, after: id)
             case "pin": store.pin(id)
             case "bookmark": _ = store.add(title: tab.displayTitle, address: tab.address)
             case "copy": copyAddress(tab.address)
             case "close": store.close(id)
             case "others": store.closeOthers(id)
             case "below": store.closeOthers(id, below: true)
-            case "reopen": store.reopen()
+            case "reopen": store.reopen(groupID: scope.groupID)
             case "group":
                 if let groupID = store.createTabGroup(id), let table {
                     update(table, compact: compact, theme: table.theme)
                     editGroup(groupID)
                 }
             case "ungroup":
-                if let groupID = tab.groupID, let last = store.tabs.lastIndex(where: { $0.groupID == groupID }) {
+                if let groupID = tab.groupID,
+                   let last = scope.tabs.lastIndex(where: { $0.groupID == groupID }) {
                     store.moveTab(id, to: last + 1, groupID: nil)
                 }
             default:
                 if args[1].hasPrefix("group:"), let groupID = UUID(uuidString: String(args[1].dropFirst(6))),
-                   let last = store.tabs.lastIndex(where: { $0.groupID == groupID }) {
+                   let last = scope.tabs.lastIndex(where: { $0.groupID == groupID }) {
                     store.moveTab(id, to: last + 1, groupID: groupID)
                 }
             }

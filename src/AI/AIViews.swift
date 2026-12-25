@@ -394,6 +394,7 @@ struct AIChatSidebar: View {
     @ObservedObject var ai: AIController
     var fullPage = false
     var owner: UUID? = nil
+    var sourceTabID: UUID? = nil
     var joinedPage = false
     let close: () -> Void
     @State private var showArchived = false
@@ -401,7 +402,7 @@ struct AIChatSidebar: View {
     @AppStorage(LayoutPreference.chatHistoryWidth.rawValue) private var historyWidth = 240.0
     @State private var historyDragWidth: Double?
     @State private var liveHistoryWidth: Double?
-    private var tab: UUID { owner ?? (fullPage ? store.fullChatOwner : store.chatOwner) }
+    private var tab: UUID { owner ?? (sourceTabID.map { store.chatOwner(for: $0) } ?? (fullPage ? store.fullChatOwner : store.chatOwner)) }
     private var session: AISession { ai.sessions[tab] ?? AISession() }
 
     var body: some View {
@@ -465,13 +466,13 @@ struct AIChatSidebar: View {
                     PerchDropdown(circularFeedback: true, trigger: {
                         ToolbarIcon(kind: .history).frame(width: 28, height: 28)
                     }) { dismiss in
-                        let records = ai.conversations(for: store.currentPageURL)
+                        let records = ai.conversations(for: store.currentPageURL(for: sourceTabID ?? store.selected))
                         if records.isEmpty { Text("此网页暂无历史对话").font(.caption).foregroundStyle(Style.muted).padding(8) }
                         ForEach(records) { record in
                             PerchDropdownRow(action: {
                                 dismiss()
                                 guard record.id != session.id else { return }
-                                store.openSidebarConversation(record.id)
+                                store.openSidebarConversation(record.id, tabID: sourceTabID)
                             }) {
                                 if record.id == session.id { Label(record.title, systemImage: "checkmark") }
                                 else { Text(record.title) }
@@ -479,16 +480,16 @@ struct AIChatSidebar: View {
                             .accessibilityAddTraits(record.id == session.id ? .isSelected : [])
                         }
                         Divider()
-                        PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab) }) { Text("全部历史对话…") }
+                        PerchDropdownRow(action: { dismiss(); store.openChat(owner: tab, sourceTabID: sourceTabID) }) { Text("全部历史对话…") }
                     }.fixedSize().toolbarHint("历史对话").accessibilityLabel("历史对话").arrowCursor()
-                    ToolbarIconButton(kind: .expand, label: "打开完整 Chat") { store.openChat(owner: tab) }
+                    ToolbarIconButton(kind: .expand, label: "打开完整 Chat") { store.openChat(owner: tab, sourceTabID: sourceTabID) }
                     ToolbarIconButton(kind: .sidebar, label: "收起 AI 侧栏", action: close)
                 }.frame(height: 28).toolbarHints()
             }.buttonStyle(.plain).padding(.horizontal, 12)
                 .frame(height: RootView.topBarHeight(chat: false)).background(Style.paper).zIndex(10)
     }
     private var chatContent: some View {
-        AIChatPage(controller: page, store: store, ai: ai, owner: tab, fullPage: fullPage)
+        AIChatPage(controller: page, store: store, ai: ai, owner: tab, fullPage: fullPage, sourceTabID: sourceTabID)
             .onAppear {
                 ai.classifyWebConversations(owners: Set(store.tabs.filter { !$0.address.isEmpty && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
             }
@@ -550,9 +551,9 @@ struct AIChatSidebar: View {
         let records = archived ? ai.archivedConversations : ai.activeConversations
         let visible = showArchived == archived
         return AIHistoryList(conversations: records, active: ai.sessions[tab]?.id,
-                          open: { store.openChat(conversation: $0) },
+                          open: { store.openChat(conversation: $0, sourceTabID: sourceTabID) },
                           delete: { if archived { ai.deleteConversations($0) } else { store.archiveChatConversations($0) } },
-                          fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id) } },
+                          fork: { if let id = ai.forkConversation($0) { store.openChat(conversation: id, sourceTabID: sourceTabID) } },
                           archived: archived, restore: { ai.restoreConversations($0) },
                           newChat: newChat,
                           newChatInGroup: { showArchived = false; page.newChat(group: $0) },

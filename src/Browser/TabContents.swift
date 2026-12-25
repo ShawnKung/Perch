@@ -7,13 +7,17 @@ final class TabContentState: ObservableObject {
     let store: Store
     let tabID: UUID
     let sharedChat: SharedChatContent
+    private let isActive: (() -> Bool)?
     lazy var homeController = HomePageController(store: store, tabID: tabID)
     private var changes: AnyCancellable?
     private var selection: AnyCancellable?
-    init(store: Store, tabID: UUID, sharedChat: SharedChatContent) {
-        self.store = store; self.tabID = tabID; self.sharedChat = sharedChat
-        changes = store.objectWillChange.sink { [weak self] in
-            guard let self, (self.store.selected ?? AIController.homeID) == self.tabID else { return }
+    private var detachedChanges: AnyCancellable?
+    init(store: Store, tabID: UUID, sharedChat: SharedChatContent, isActive: (() -> Bool)? = nil) {
+        self.store = store; self.tabID = tabID; self.sharedChat = sharedChat; self.isActive = isActive
+        let source = isActive == nil ? store.objectWillChange.eraseToAnyPublisher()
+            : store.objectWillChange.receive(on: RunLoop.main).eraseToAnyPublisher()
+        changes = source.sink { [weak self] in
+            guard let self, self.active else { return }
             self.objectWillChange.send()
         }
         // Published delivers the incoming selection before Store changes, so the returning page refreshes with it.
@@ -21,25 +25,37 @@ final class TabContentState: ObservableObject {
             guard let self, (selected ?? AIController.homeID) == self.tabID, selected != self.store.selected else { return }
             self.objectWillChange.send()
         }
+        if isActive != nil {
+            detachedChanges = store.$tabGroups.receive(on: RunLoop.main).sink { [weak self] _ in
+                guard let self, self.active else { return }
+                self.objectWillChange.send()
+            }
+        }
+    }
+    private var active: Bool {
+        if let isActive { return isActive() }
+        return (store.selected ?? AIController.homeID) == tabID
     }
 }
 
 // Match the moving sidebar edge instead of giving the native toolbar its final inset at the start.
 struct TabContentsWithSidebarInset: View, Animatable {
     let store: Store
+    let scope: WindowScope
     var sidebarWidth: Double
     var animatableData: Double {
         get { sidebarWidth }
         set { sidebarWidth = newValue }
     }
     var body: some View {
-        TabContents(store: store, controlsInset: RootView.controlsInset(sidebarWidth))
+        TabContents(store: store, scope: scope, controlsInset: RootView.controlsInset(sidebarWidth))
     }
 }
 
 // AppKit selects one child content controller; inactive children retain state off-window.
 struct TabContents: NSViewControllerRepresentable {
     @ObservedObject var store: Store
+    let scope: WindowScope
     let controlsInset: CGFloat
 
     func makeNSViewController(context: Context) -> TabContentsController {
@@ -47,7 +63,7 @@ struct TabContents: NSViewControllerRepresentable {
     }
 
     func updateNSViewController(_ controller: TabContentsController, context: Context) {
-        controller.update(store: store, controlsInset: controlsInset)
+        controller.update(store: store, scope: scope, controlsInset: controlsInset)
     }
 }
 
@@ -75,8 +91,13 @@ final class TabContentsController: NSTabViewController {
     }
 
     func update(store: Store, controlsInset: CGFloat) {
+        update(store: store, scope: WindowScope(store: store), controlsInset: controlsInset)
+    }
+
+    func update(store: Store, scope: WindowScope, controlsInset: CGFloat) {
         _ = view
-        let ids = Set(store.tabs.map(\.id) + (store.selected == nil ? [AIController.homeID] : []))
+        let visibleTabs = scope.tabs
+        let ids = Set(visibleTabs.map(\.id) + (scope.selected == nil ? [scope.pageID] : []))
         for id in Array(pages.keys) where !ids.contains(id) {
             if let item = pages.removeValue(forKey: id) { removeTabViewItem(item) }
         }
@@ -85,13 +106,20 @@ final class TabContentsController: NSTabViewController {
             self.controlsInset = controlsInset
             for item in pages.values {
                 if let host = item.viewController as? TabContentController {
-                    host.rootView = TabContentView(page: host.rootView.page, controlsInset: controlsInset)
+                    host.rootView = TabContentView(page: host.rootView.page, controlsInset: controlsInset, windowScope: scope)
                 }
             }
         }
-        let selected = store.selected ?? AIController.homeID
+        let selected = scope.pageID
+        let active: (() -> Bool)?
+        if scope.isMain {
+            active = nil
+        } else {
+            active = { scope.pageID == selected }
+        }
         if ids.contains(selected), pages[selected] == nil {
-            let content = TabContentView(page: TabContentState(store: store, tabID: selected, sharedChat: sharedChat), controlsInset: controlsInset)
+            let content = TabContentView(page: TabContentState(store: store, tabID: selected, sharedChat: sharedChat, isActive: active),
+                                         controlsInset: controlsInset, windowScope: scope)
             if isEmptyHome(selected, store: store),
                let item = tabView.selectedTabViewItem, let previous = item.identifier as? UUID,
                isEmptyHome(previous, store: store),
@@ -183,13 +211,14 @@ final class SharedChatContent {
             if host?.view.superview === container { host?.view.removeFromSuperview() }
             return
         }
-        guard store.selected == container.tabID,
-              store.isChatPage, container.window != nil else { return }
+        guard let tabID = container.tabID, store.isPageVisible(tabID), container.window != nil else { return }
+        let root = FullChatContent(store: store, sourceTabID: tabID)
         if host == nil {
-            host = NSHostingController(rootView: FullChatContent(store: store))
+            host = NSHostingController(rootView: root)
             host?.sizingOptions = []
         }
         guard let view = host?.view, view.superview !== container else { return }
+        host?.rootView = root
         view.removeFromSuperview()
         container.addSubview(view)
         container.needsLayout = true
@@ -198,8 +227,9 @@ final class SharedChatContent {
 
 struct FullChatContent: View {
     let store: Store
+    var sourceTabID: UUID? = nil
     var body: some View {
-        AIChatSidebar(store: store, ai: store.ai, fullPage: true, close: {})
+        AIChatSidebar(store: store, ai: store.ai, fullPage: true, sourceTabID: sourceTabID, close: {})
             .modifier(ContentChrome())
             .defaultAppStorage(store.defaults)
             .foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
@@ -250,6 +280,7 @@ struct TabContentView: View {
     private var store: Store { page.store }
     private var tabID: UUID { page.tabID }
     let controlsInset: CGFloat
+    var windowScope: WindowScope? = nil
     private var tab: Tab? { store.tabs.first { $0.id == tabID } }
     private var browser: Browser? { tab?.isHome == false ? store.cachedBrowser(for: tabID) : nil }
 
@@ -273,7 +304,7 @@ struct TabContentView: View {
                         HomeHistoryAddressBar(browser: cached, store: store, tabID: tabID, fit: fit)
                     } else { HomeAddressBar(store: store, tabID: tabID, visible: fit.address) }
                     if !fit.address { Spacer(minLength: 0) }
-                    if fit.more { WindowTools(store: store, fit: fit) }
+                    if fit.more { WindowTools(store: store, fit: fit, scope: windowScope) }
                 }
                 .frame(width: geometry.size.width, height: 28, alignment: .leading)
             }
@@ -297,7 +328,7 @@ struct TabContentView: View {
                     } else if tab?.isHome == false {
                         Style.paper
                     } else { HomeScreen(page: page, zoom: store.pageZoom) }
-                }.modifier(ContentChrome(joinedTrailing: store.aiVisible))
+                }.modifier(ContentChrome(joinedTrailing: windowScope?.aiVisible ?? store.aiVisible))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

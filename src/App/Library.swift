@@ -101,9 +101,11 @@ struct TabSidebar: View, Animatable {
     @ObservedObject private var theme = PerchTheme.shared
     @State private var newTabHovered = false
     @ObservedObject var store: Store
+    let scope: WindowScope
     var compact = false
     var expansion: CGFloat = 1
     var contentHeight: CGFloat
+    var targetContentHeight: CGFloat
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(expansion, contentHeight) }
         set { expansion = newValue.first; contentHeight = newValue.second }
@@ -112,13 +114,13 @@ struct TabSidebar: View, Animatable {
         GeometryReader { geometry in
             let availableHeight = max(0, geometry.size.height - 81 - (store.availableUpdate == nil ? 0 : 40))
             VStack(alignment: .leading, spacing: 4) {
-                NativeTabList(store: store, compact: compact, expansion: expansion,
-                              targetViewportHeight: min(CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight, availableHeight))
+                NativeTabList(store: store, scope: scope, compact: compact, expansion: expansion,
+                              targetViewportHeight: min(targetContentHeight, availableHeight))
                     .frame(height: min(contentHeight, availableHeight))
                     .padding(.leading, -2 - TabListContainer.railGutter)
                     .padding(.trailing, -2)
                     .padding(.top, 38)
-                Button { store.newTab() } label: {
+                Button { scope.newTab() } label: {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium))
                         .frame(maxWidth: .infinity).frame(height: TabSelectionRow.rowHeight)
                         .background {

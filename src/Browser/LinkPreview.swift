@@ -129,7 +129,7 @@ final class LinkPreviewController {
     }
     private func eligibleBrowser() -> Browser? {
         guard let store, store.settings.linkPreviewEnabled, !store.adding,
-              store.pendingPassword == nil, let browser = store.browser,
+              store.pendingPassword == nil, let keyWindow = NSApp.keyWindow, let browser = store.browser(in: keyWindow),
               let window = browser.webView.window, window.isKeyWindow, window.isVisible,
               window.attachedSheet == nil, NSApp.isActive,
               Self.modifier(store.settings.linkPreviewKey.code) != nil ||
@@ -170,10 +170,11 @@ final class LinkPreviewController {
               let parent = browser.webView.window, let store,
               let temporary = store.bookmarkPreviewBrowser(for: site) else { return }
         fired = true
+        let origin = store.visibleTabID(for: browser.webView)
         let controller = BookmarkPreviewController(browser: temporary, title: site.title, parent: parent,
                                                    defaults: temporary.previewDefaults)
         controller.onOpenTab = { [weak store] site in
-            store?.open(site)
+            store?.open(site, tabID: origin)
         }
         controller.onClose = { [weak self, weak browser] in
             self?.preview = nil

@@ -412,12 +412,12 @@ extension SettingsPageBridge {
         case "paste": _ = store.pasteBookmarks(from: .general, to: folder)
         case "home": if let id { store.toggleBookmarkHome(id) }
         case "open":
-            store.openBookmarks(store.bookmarkSelectionPayload(ids).sites)
+            store.openBookmarks(store.bookmarkSelectionPayload(ids).sites, after: web.flatMap { store.visibleTabID(for: $0) })
         case "preview", "copyAddress":
             let items = store.sites + store.importedBookmarks.values.flatMap { $0.flatMap(\.sites) }
             guard let id, let item = items.first(where: { $0.id == id }) else { return }
             if action == "copyAddress" { copyAddress(item.address) }
-            else if let window = web?.window, let tabID = store.selected {
+            else if let web, let window = web.window, let tabID = store.visibleTabID(for: web) {
                 store.bookmarkEditor.preview(item, store: store, parent: window, tabID: tabID)
             }
         case "openGroup": if let id { store.openTabGroup(id, tabID: uuid("tab")) }
@@ -472,7 +472,7 @@ extension SettingsPageBridge {
             do {
                 try await PasswordVault.authenticate()
                 guard let self, let store, let web = self.web, web.window != nil,
-                      SettingsRoute(web.url) == .passwords, store.browser?.webView === web,
+                      SettingsRoute(web.url) == .passwords, store.visibleTabID(for: web) != nil,
                       store.passwords.entries.contains(entry) else { return }
                 try action()
             } catch { self?.error = error.localizedDescription }

@@ -87,13 +87,16 @@ struct AIChatPage: NSViewRepresentable {
     @ObservedObject var ai: AIController
     let owner: UUID
     let fullPage: Bool
-    init(controller: AIChatPageController, store: Store, ai: AIController, owner: UUID, fullPage: Bool) {
+    var sourceTabID: UUID? = nil
+    init(controller: AIChatPageController, store: Store, ai: AIController, owner: UUID, fullPage: Bool, sourceTabID: UUID? = nil) {
         self.controller = controller; self.store = store; self.ai = ai
         self.owner = owner; self.fullPage = fullPage
+        self.sourceTabID = sourceTabID
     }
     func makeNSView(context: Context) -> WebPageContainer { WebPageContainer() }
     func updateNSView(_ view: WebPageContainer, context: Context) {
         controller.bind(store: store, ai: ai, owner: owner, fullPage: fullPage)
+        controller.sourceTabID = sourceTabID
         view.show(controller.web)
         controller.update()
     }
@@ -501,10 +504,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private func focus() { focusRequest = UUID() }
     private func cancelFiles() { fileTask?.cancel(); fileTask = nil; fileTaskID = nil }
     private func fail(_ error: Error) { fileError = (error as? PerchError)?.message ?? error.localizedDescription; update() }
+    var sourceTabID: UUID?
     func newChat(group: AIHistoryGroup? = nil) {
         guard let store else { return }
         cancelFiles(); fileError = nil
-        store.newChat(group: group)
+        store.newChat(group: group, tabID: sourceTabID)
     }
     func extendContextMenu(_ menu: NSMenu) {
         let index = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
@@ -590,7 +594,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private func chooseAgentDirectory() {
         guard fileTask == nil, ai.canChangeAgentDirectory(for: owner), let store else { return }
         let panel = NSOpenPanel(), originalOwner = owner, originalSession = ai.sessions[owner]?.id
-        let provider = ai.provider(for: owner), selectedTab = store.selected
+        let provider = ai.provider(for: owner), selectedTab = sourceTabID ?? store.selected
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: provider.agent!.directory, isDirectory: true)
         panel.prompt = "选择"
@@ -599,13 +603,14 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             guard let self, let url, self.web.window != nil,
                   self.owner == originalOwner, self.ai.sessions[originalOwner]?.id == originalSession,
                   self.ai.provider(for: originalOwner) == provider,
-                  store.selected == selectedTab, store.chatOwner == originalOwner,
+                  selectedTab.map({ store.isPageVisible($0) }) ?? (store.selected == nil),
+                  store.chatOwner(for: selectedTab) == originalOwner,
                   self.fileTask == nil, self.ai.canChangeAgentDirectory(for: originalOwner) else { return }
             do {
                 let destination = try self.ai.setAgentDirectory(url.path, for: originalOwner)
                 if destination != originalOwner, let id = self.ai.sessions[destination]?.id {
-                    if self.fullPage { store.openChat(owner: destination) }
-                    else { store.openSidebarConversation(id) }
+                    if self.fullPage { store.openChat(owner: destination, sourceTabID: self.sourceTabID) }
+                    else { store.openSidebarConversation(id, tabID: selectedTab) }
                 }
                 self.ai.configureAgent(tab: destination)
                 self.update()
@@ -797,7 +802,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 guard let value = acpChild.messages.first(where: { $0.id == id })?.text else { return }
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
             case "open":
-                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url, from: sourceTabID) }
             case "markdown":
                 if let payload = body["payload"] as? [String: Any] { markdown.handle(payload, web: web) }
             default: break
@@ -829,7 +834,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 guard let value = child.messages.first(where: { $0.id == id })?.text else { return }
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
             case "open":
-                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+                if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url, from: sourceTabID) }
             case "markdown":
                 if let payload = body["payload"] as? [String: Any] {
                     if let selected = child.messages.first(where: { $0.id == id }) { markdown.sources = selected.searchSources ?? [] }
@@ -989,9 +994,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "searchSource":
             if ai.provider(for: owner).agent == nil, let raw = body["source"] as? String,
                let source = AISearchChoice(rawValue: raw) { ai.setSearchSource(source, tab: owner) }
-        case "settings": ai.select(ai.provider(for: owner).id); store.openSettings(.ai)
+        case "settings":
+            ai.select(ai.provider(for: owner).id)
+            store.openSettings(.ai, groupID: sourceTabID.flatMap { store.detachedGroupID(for: $0) })
         case "open":
-            if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url) }
+            if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url, from: sourceTabID) }
         case "openFile", "fileMenu":
             guard let id, let raw = body["path"] as? String,
                   let message = session.messages.first(where: { $0.id == id && $0.role == "assistant" }) else { return }

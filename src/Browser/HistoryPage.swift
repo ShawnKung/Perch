@@ -73,7 +73,9 @@ final class HistoryPageBridge: NSObject, WKScriptMessageHandler {
             guard let raw = body["id"] as? String, let id = UUID(uuidString: raw),
                   let visit = store.history.first(where: { $0.id == id }),
                   URLInput.parse(visit.address, search: false) != nil else { return }
-            store.newTab(address: visit.address, title: visit.title, select: body["background"] as? Bool != true)
+            let origin = web.flatMap { store.visibleTabID(for: $0) }
+            store.newTab(address: visit.address, title: visit.title, after: origin,
+                         select: body["background"] as? Bool != true)
         default: break
         }
     }

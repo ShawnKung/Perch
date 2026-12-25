@@ -805,35 +805,257 @@ final class Store: ObservableObject {
     } }
     @Published var history: [Visit] = [] { didSet { suggestionRevision &+= 1 } }
     @Published var tabGroups: [TabGroup] = []
+    @Published var workspaces: [Workspace] = []
+    @Published var activeWorkspaceID: UUID?
+    @Published var mruWorkspaceIDs: [UUID] = []
+    @Published var mruTabGroupIDs: [UUID] = []
     var openTabGroups: [TabGroup] { tabGroups.filter { !$0.hidden } }
+    func isDetached(groupID: UUID?) -> Bool {
+        guard let groupID, let group = tabGroups.first(where: { $0.id == groupID }) else { return false }
+        return group.independentInBar && !group.hidden
+    }
+    func detachedGroupID(for tabID: UUID) -> UUID? {
+        let groupID = tabs.first { $0.id == tabID }?.groupID
+        return isDetached(groupID: groupID) ? groupID : nil
+    }
+    var mainTabGroups: [TabGroup] { openTabGroups.filter { !$0.independentInBar } }
+    func workspaceID(of tab: Tab) -> UUID? { tab.workspaceID ?? workspaces.first?.id }
+    func tabs(in workspace: UUID) -> [Tab] {
+        tabs.filter { workspaceID(of: $0) == workspace }
+    }
     func tabs(inGroup id: UUID) -> [Tab] {
         tabGroups.first { $0.id == id }?.hiddenTabs ?? tabs.filter { $0.groupID == id }
     }
-    var tabRows: [TabListRow] { TabListRow.rows(tabs: tabs, groups: openTabGroups, selected: selected) }
+    var activeWorkspace: Workspace? { workspaces.first { $0.id == activeWorkspaceID } }
+    // The main window never projects groups that own a detached window.
+    var activeWorkspaceTabs: [Tab] {
+        let detached = Set(tabGroups.lazy.filter { $0.independentInBar && !$0.hidden }.map(\.id))
+        let fallback = workspaces.first?.id
+        return tabs.filter { tab in
+            (activeWorkspaceID == nil || (tab.workspaceID ?? fallback) == activeWorkspaceID) &&
+                tab.groupID.map { !detached.contains($0) } != false
+        }
+    }
+    func activeTab(in workspace: Workspace) -> Tab? {
+        let preferred = workspace.id == activeWorkspaceID ? selected : workspace.selectedTabID
+        if let preferred, let tab = tabs.first(where: { $0.id == preferred && workspaceID(of: $0) == workspace.id && !isDetached(groupID: $0.groupID) }) {
+            return tab
+        }
+        return tabs.first { workspaceID(of: $0) == workspace.id && !isDetached(groupID: $0.groupID) }
+    }
+    var tabRows: [TabListRow] {
+        let visible = activeWorkspaceTabs
+        return TabListRow.rows(tabs: visible, groups: mainTabGroups, selected: selected)
+    }
+    private func updateWorkspaceSelection() {
+        if let activeWorkspaceID, let index = workspaces.firstIndex(where: { $0.id == activeWorkspaceID }) {
+            let selectedID = selected.flatMap { id in
+                tabs.first { $0.id == id && workspaceID(of: $0) == activeWorkspaceID }?.id
+            }
+            if workspaces[index].selectedTabID != selectedID { workspaces[index].selectedTabID = selectedID }
+        }
+        guard let selectedID = selected,
+              let tab = tabs.first(where: { $0.id == selectedID }),
+              let groupID = tab.groupID,
+              let groupIndex = tabGroups.firstIndex(where: { $0.id == groupID && !$0.hidden && !$0.independentInBar }) else { return }
+        if tabGroups[groupIndex].selectedTabID != selectedID { tabGroups[groupIndex].selectedTabID = selectedID }
+    }
+    func touchWorkspaceMRU(_ id: UUID) {
+        guard workspaces.contains(where: { $0.id == id }) else { return }
+        var updated = mruWorkspaceIDs.filter { candidate in
+            candidate != id && workspaces.contains(where: { workspace in workspace.id == candidate })
+        }
+        updated.insert(id, at: 0)
+        guard updated != mruWorkspaceIDs else { return }
+        mruWorkspaceIDs = updated
+        if !protectedKeys.contains("workspaceMRU") { persist(updated, key: "workspaceMRU") }
+    }
+    func touchTabGroupMRU(_ id: UUID) {
+        guard tabGroups.contains(where: { $0.id == id && !$0.hidden }) else { return }
+        var updated = mruTabGroupIDs.filter { candidate in
+            candidate != id && tabGroups.contains(where: { $0.id == candidate && !$0.hidden })
+        }
+        updated.insert(id, at: 0)
+        guard updated != mruTabGroupIDs else { return }
+        mruTabGroupIDs = updated
+        if !protectedKeys.contains("tabGroupMRU") { persist(updated, key: "tabGroupMRU") }
+    }
+    private func switchActiveWorkspace(to id: UUID) {
+        guard id != activeWorkspaceID else { touchWorkspaceMRU(id); return }
+        if let activeWorkspaceID, let oldIndex = workspaces.firstIndex(where: { $0.id == activeWorkspaceID }) {
+            let oldSelection = selected.flatMap { selectedID in
+                tabs.first { $0.id == selectedID && workspaceID(of: $0) == activeWorkspaceID }?.id
+            }
+            workspaces[oldIndex].selectedTabID = oldSelection
+        }
+        activeWorkspaceID = id
+        pendingAddressFocus = nil
+        touchWorkspaceMRU(id)
+    }
+    func selectWorkspace(_ id: UUID) {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        touchWorkspaceMRU(id)
+        guard id != activeWorkspaceID else { return }
+        switchActiveWorkspace(to: id)
+        if let target = workspaces[index].selectedTabID.flatMap({ selectedID in
+            tabs.first { $0.id == selectedID && workspaceID(of: $0) == id }
+        }) ?? tabs.first(where: { workspaceID(of: $0) == id }) {
+            activate(target.id)
+        } else {
+            selected = nil
+            persistTabs()
+        }
+    }
+    func activateMRUWorkspace() {
+        if let id = mruWorkspaceIDs.first(where: { id in workspaces.contains { $0.id == id } }) {
+            selectWorkspace(id)
+        } else if let first = workspaces.first {
+            selectWorkspace(first.id)
+        }
+    }
+    func activateMRUContext() {
+        activateMRUWorkspace()
+    }
+    func isPageVisible(_ tabID: UUID) -> Bool {
+        if (selected ?? AIController.homeID) == tabID { return true }
+        if isDetached(groupID: tabID) { return activeTab(forTabGroup: tabID) == nil }
+        guard let tab = tabs.first(where: { $0.id == tabID }), let groupID = tab.groupID,
+              isDetached(groupID: groupID) else { return false }
+        return activeTab(forTabGroup: groupID)?.id == tabID
+    }
+    func activeTab(forTabGroup id: UUID) -> Tab? {
+        let preferred = tabGroups.first { $0.id == id }?.selectedTabID
+        var first: Tab?, mainSelection: Tab?
+        for tab in tabs where tab.groupID == id {
+            if tab.id == preferred { return tab }
+            if tab.id == selected { mainSelection = tab }
+            if first == nil { first = tab }
+        }
+        return mainSelection ?? first
+    }
+    func selectDetachedTab(groupID: UUID, tabID: UUID) {
+        guard let index = tabGroups.firstIndex(where: { $0.id == groupID && $0.independentInBar && !$0.hidden }),
+              tabs.contains(where: { $0.id == tabID && $0.groupID == groupID }) else { return }
+        tabGroups[index].selectedTabID = tabID
+        ensureTabLoaded(tabID)
+        persistTabs()
+    }
+    @discardableResult
+    func newTabDetached(inGroup groupID: UUID, after: UUID? = nil, address: String = "",
+                        title: String = "新标签页", select: Bool = true, customTitle: String? = nil) -> UUID? {
+        guard let group = tabGroups.first(where: { $0.id == groupID && $0.independentInBar && !$0.hidden }) else { return nil }
+        var tab = Tab(title: title, address: address, customTitle: customTitle)
+        tab.groupID = groupID
+        tab.workspaceID = tabs.first { $0.groupID == groupID }?.workspaceID ?? activeWorkspaceID ?? workspaces.first?.id
+        deferInternalPageLoad(tab, select: select)
+        if let anchor = after ?? group.selectedTabID, let at = tabs.firstIndex(where: { $0.id == anchor && $0.groupID == groupID }) {
+            tabs.insert(tab, at: at + 1)
+        } else if let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
+            tabs.insert(tab, at: last + 1)
+        } else { tabs.append(tab) }
+        icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults)
+        if select {
+            selectDetachedTab(groupID: groupID, tabID: tab.id)
+            if address.isEmpty { pendingAddressFocus = tab.id }
+        } else {
+            ensureTabLoaded(tab.id)
+        }
+        persistTabs()
+        return tab.id
+    }
+    func setTabGroupIndependent(_ id: UUID, _ independent: Bool) {
+        guard let index = tabGroups.firstIndex(where: { $0.id == id }),
+              tabGroups[index].independentInBar != independent else { return }
+        if independent {
+            let members = tabs.filter { $0.groupID == id }
+            if !members.contains(where: { $0.id == tabGroups[index].selectedTabID }) {
+                tabGroups[index].selectedTabID = members.first?.id
+            }
+            if let selectedID = tabGroups[index].selectedTabID { ensureTabLoaded(selectedID) }
+            tabGroups[index].independentInBar = true
+            if let selected, tabs.first(where: { $0.id == selected })?.groupID == id {
+                self.selected = activeWorkspaceTabs.first { $0.id != selected }?.id
+            }
+            // The main window may show the same workspace slot; re-activate its remaining selection.
+            if let fallback = self.selected { ensureTabLoaded(fallback) }
+        } else {
+            tabGroups[index].independentInBar = false
+            tabGroups[index].collapsed = false
+        }
+        normalizeTabGroups()
+        persistTabs()
+    }
+    func setTabGroupBarIcon(_ id: UUID, mode: BarIconMode, symbol: String? = nil) {
+        guard let index = tabGroups.firstIndex(where: { $0.id == id }) else { return }
+        tabGroups[index].barIconMode = mode
+        if mode == .fixed, let symbol, !symbol.isEmpty { tabGroups[index].barIconSymbol = symbol }
+        persistTabs()
+    }
+    func barIconMode(for group: TabGroup) -> BarIconMode {
+        group.barIconMode ?? settings.defaultGroupBarIconMode
+    }
+    func setWindowPinned(_ pinned: Bool, groupID: UUID?) {
+        if let groupID {
+            guard let index = tabGroups.firstIndex(where: { $0.id == groupID }) else { return }
+            tabGroups[index].windowPinned = pinned
+            persistTabs()
+        } else {
+            self.pinned = pinned
+            changeWindow?()
+        }
+    }
+    func moveDetachedTab(_ id: UUID, in groupID: UUID, to insertion: Int) {
+        guard isDetached(groupID: groupID) else { return }
+        let slots = tabs.indices.filter { tabs[$0].groupID == groupID }
+        var members = slots.map { tabs[$0] }
+        guard (0...members.count).contains(insertion), let source = members.firstIndex(where: { $0.id == id }) else { return }
+        let member = members.remove(at: source)
+        members.insert(member, at: insertion - (source < insertion ? 1 : 0))
+        var reordered = tabs
+        for (index, member) in zip(slots, members) { reordered[index] = member }
+        tabs = reordered
+        persistTabs()
+    }
+
+    func setMainBarIcon(_ mode: BarIconMode, symbol: String? = nil) {
+        var next = settings
+        next.mainBarIconMode = mode
+        if let symbol { next.mainBarIconSymbol = symbol }
+        do { try saveSettings(next) }
+        catch { notice = error.localizedDescription }
+    }
+
+    func chooseMainBarIcon() {
+        IconLibraryPicker.present(currentSymbol: settings.mainBarIconSymbol) { [weak self] symbol in
+            self?.setMainBarIcon(.fixed, symbol: symbol)
+        }
+    }
     @Published var importedBookmarks: [String: [BookmarkNode]] = [:] { didSet { suggestionRevision &+= 1 } }
     @Published private(set) var suggestionRevision = 0
     let addressSuggestionSearch = AddressSuggestionSearch()
     @Published var bookmarkFolders: [BookmarkFolder] = []
     @Published var pendingPassword: SavedPassword?
+    private(set) var pendingPasswordGroupID: UUID?
     let passwords: PasswordVault
     let ai: AIController
     @Published private var homeAIVisible = false
     var aiVisible: Bool {
-        get {
-            guard !isChatPage else { return false }
-            if let page = tabs.first(where: { $0.id == selected }) { return page.aiSidebarOpen ?? false }
-            return homeAIVisible
-        }
-        set {
-            guard !isChatPage else { return }
-            let wasVisible = aiVisible
-            if let index = tabs.firstIndex(where: { $0.id == selected }) {
-                tabs[index].aiSidebarOpen = newValue
-                persistTabs()
-            } else { homeAIVisible = newValue }
-            if newValue && !wasVisible { referenceCurrentPage() }
-            if newValue { ai.restoreAgentSession(chatOwner) }
-        }
+        get { aiVisible(for: selected) }
+        set { setAIVisible(newValue, tabID: selected) }
+    }
+    func aiVisible(for id: UUID?) -> Bool {
+        guard let page = tabs.first(where: { $0.id == id }) else { return id == nil && homeAIVisible }
+        return !page.isChat && page.aiSidebarOpen == true
+    }
+    func setAIVisible(_ visible: Bool, tabID: UUID?) {
+        let wasVisible = aiVisible(for: tabID)
+        if let index = tabs.firstIndex(where: { $0.id == tabID }) {
+            guard !tabs[index].isChat else { return }
+            tabs[index].aiSidebarOpen = visible
+            persistTabs()
+        } else if tabID == nil { homeAIVisible = visible }
+        if visible && !wasVisible { referenceCurrentPage(tabID: tabID) }
+        if visible { ai.restoreAgentSession(chatOwner(for: tabID)) }
     }
     @Published var selected: UUID? { didSet {
         if oldValue != selected, let oldValue { browsers[oldValue]?.settingsPage.deactivate() }
@@ -849,6 +1071,7 @@ final class Store: ObservableObject {
         if pendingAddressFocus != selected { pendingAddressFocus = nil }
         if oldValue != selected, let oldValue { browsers[oldValue]?.passwordBridge.dismiss() }
         if oldValue != selected { selectionChanged?(oldValue, selected) }
+        if oldValue != selected { updateWorkspaceSelection() }
         persistTabs()
         if isChatPage || aiVisible { ai.restoreAgentSession(chatOwner) }
     } }
@@ -898,7 +1121,7 @@ final class Store: ObservableObject {
     @Published private(set) var agentPageUses: [UUID: AgentPageUse] = [:]
     private lazy var websiteDataStore: WKWebsiteDataStore = defaults === UserDefaults.standard ? .default() : .nonPersistent()
     private(set) var pendingInternalPageLoads: Set<UUID> = []
-    var hasWindowedTabList: (() -> Bool)?
+    var windowedTabLists: [UUID?: () -> Bool] = [:]
     private var activationHistory: [UUID] = []
     let defaults: UserDefaults
     let pageZoom: PageZoom
@@ -1150,7 +1373,7 @@ final class Store: ObservableObject {
         quitForUpdate()
     }
     func cachedFavicon(_ address: String) -> NSImage? { FaviconCache.image(for: address, defaults: defaults) }
-    func openBookmarks(scope: BookmarkScope = .root) {
+    func openBookmarks(scope: BookmarkScope = .root, groupID: UUID? = nil) {
         switch scope {
         case .all: settingsBookmarkScope = "all"
         case .root: settingsBookmarkScope = "root"
@@ -1158,7 +1381,7 @@ final class Store: ObservableObject {
         case .group(let id): settingsBookmarkScope = "group:" + id.uuidString
         case .imported(let name): settingsBookmarkScope = "imported:" + name
         }
-        openSettings(.bookmarks)
+        openSettings(.bookmarks, groupID: groupID)
         browser?.settingsPage.update()
     }
     var settingsBookmarkScope = "all"
@@ -1207,18 +1430,76 @@ final class Store: ObservableObject {
             protectedKeys.insert("tabGroups"); tabGroups = []
             notice = "标签组数据无法读取，已保留原数据。\(error.localizedDescription)"
         }
+        var restoredWorkspaces = restore([Workspace].self, key: "workspaces") ?? []
+        var seenWorkspaces = Set<UUID>()
+        restoredWorkspaces = restoredWorkspaces.filter { workspace in
+            guard seenWorkspaces.insert(workspace.id).inserted else { return false }
+            let name = workspace.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !name.isEmpty
+        }
+        for index in restoredWorkspaces.indices {
+            restoredWorkspaces[index].name = String(restoredWorkspaces[index].name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        }
+        if restoredWorkspaces.isEmpty { restoredWorkspaces = [Workspace(name: "分组 1")] }
+        let defaultWorkspaceID = restoredWorkspaces[0].id
+        workspaces = restoredWorkspaces
+        activeWorkspaceID = defaultWorkspaceID
         fullChatOwner = defaults.string(forKey: "fullChatOwner").flatMap(UUID.init(uuidString:)) ??
             chatTab?.chatOwner ?? tabGroups.flatMap { $0.hiddenTabs ?? [] }.compactMap(\.chatOwner).first ?? AIController.homeID
         let legacyTabs = restoredTabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.recoverLegacyChatDrafts(Set(legacyTabs.compactMap(\.chatOwner)))
-        tabs = restoredTabs.map { var tab = $0; tab.migrateChat(); return tab }
+        let validWorkspaceIDs = Set(restoredWorkspaces.map(\.id))
+        func normalizedWorkspaceID(_ current: UUID?) -> UUID {
+            if let current, validWorkspaceIDs.contains(current) { return current }
+            return defaultWorkspaceID
+        }
+        tabs = restoredTabs.map { tab in
+            var tab = tab; tab.migrateChat()
+            tab.workspaceID = normalizedWorkspaceID(tab.workspaceID)
+            return tab
+        }
         for index in tabGroups.indices {
-            tabGroups[index].hiddenTabs = tabGroups[index].hiddenTabs?.map { var tab = $0; tab.migrateChat(); return tab }
+            tabGroups[index].hiddenTabs = tabGroups[index].hiddenTabs?.map { tab in
+                var tab = tab; tab.migrateChat()
+                tab.workspaceID = normalizedWorkspaceID(tab.workspaceID)
+                return tab
+            }
         }
         // Tabs and group metadata form one logical snapshot; preserve both if either cannot be decoded.
         if protectedKeys.contains("tabs") || protectedKeys.contains("tabGroups") {
             protectedKeys.formUnion(["tabs", "tabGroups"])
         }
+        let storedActiveWorkspaceID = defaults.string(forKey: "activeWorkspaceID").flatMap(UUID.init(uuidString:))
+        var resolvedActiveWorkspaceID = defaultWorkspaceID
+        if let restoredSelection, let tab = tabs.first(where: { $0.id == restoredSelection }),
+           let workspaceID = tab.workspaceID, validWorkspaceIDs.contains(workspaceID) {
+            resolvedActiveWorkspaceID = workspaceID
+        } else if let storedActiveWorkspaceID, validWorkspaceIDs.contains(storedActiveWorkspaceID) {
+            resolvedActiveWorkspaceID = storedActiveWorkspaceID
+        }
+        for index in workspaces.indices {
+            let workspaceID = workspaces[index].id
+            let members = tabs.filter { $0.workspaceID == workspaceID }
+            let storedSelection = workspaces[index].selectedTabID.flatMap { selectedID in
+                members.first { $0.id == selectedID }?.id
+            }
+            if workspaceID == resolvedActiveWorkspaceID,
+               let restoredSelection, members.contains(where: { $0.id == restoredSelection }) {
+                workspaces[index].selectedTabID = restoredSelection
+            } else {
+                workspaces[index].selectedTabID = storedSelection
+            }
+        }
+        var restoredMRU = restore([UUID].self, key: "workspaceMRU") ?? []
+        var seenMRU = Set<UUID>()
+        restoredMRU = restoredMRU.filter { validWorkspaceIDs.contains($0) && seenMRU.insert($0).inserted }
+        restoredMRU.removeAll { $0 == resolvedActiveWorkspaceID }
+        restoredMRU.insert(resolvedActiveWorkspaceID, at: 0)
+        activeWorkspaceID = resolvedActiveWorkspaceID
+        mruWorkspaceIDs = restoredMRU
+        let restoredGroupMRU = restore([UUID].self, key: "tabGroupMRU") ?? []
+        var seenGroupMRU = Set<UUID>()
+        mruTabGroupIDs = restoredGroupMRU.filter { seenGroupMRU.insert($0).inserted }
         normalizeTabGroups()
         let savedPages = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.classifyWebConversations(owners: Set(savedPages.filter { !$0.isHome && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
@@ -1233,11 +1514,19 @@ final class Store: ObservableObject {
         }
         importedBookmarks = restore([String: [BookmarkNode]].self, key: "importedBookmarks") ?? [:]
         bookmarkFolders = restore([BookmarkFolder].self, key: "bookmarkFolders") ?? []
-        if let raw = defaults.string(forKey: "selectedTab"), let id = UUID(uuidString: raw), tabs.contains(where: { $0.id == id }) {
-            selected = id
-            activate(id, select: false)
+        if let activeWorkspaceID,
+           let saved = workspaces.first(where: { $0.id == activeWorkspaceID })?.selectedTabID,
+           let targetID = (activeWorkspaceTabs.first { $0.id == saved } ?? activeWorkspaceTabs.first)?.id {
+            selected = targetID
+            activate(targetID, select: false)
         }
-        if tabs != restoredTabs { persistTabs() }
+        // Detached group windows restore their own active tab eagerly so their toolbar and page match the main window.
+        for group in tabGroups where group.independentInBar && !group.hidden {
+            if let selectedID = group.selectedTabID ?? tabs.first(where: { $0.groupID == group.id })?.id {
+                ensureTabLoaded(selectedID)
+            }
+        }
+        persistTabs()
         ai.browserStore = self
         ai.restoreAgentSession(fullChatOwner)
         if aiVisible { ai.restoreAgentSession(chatOwner) }
@@ -1248,31 +1537,51 @@ final class Store: ObservableObject {
         return browsers[selected]
     }
     func cachedBrowser(for id: UUID) -> Browser? { browsers[id] }
+    func visibleTabID(for webView: WKWebView) -> UUID? {
+        browsers.first { $0.value.webView === webView && isPageVisible($0.key) }?.key
+    }
+    func browser(in window: NSWindow) -> Browser? {
+        browsers.first { $0.value.webView.window === window && isPageVisible($0.key) }?.value
+    }
 
-    func open(_ site: Site) {
-        if selected == nil || tabs.first(where: { $0.id == selected })?.isHome == true {
-            navigate(site.address)
+    func open(_ site: Site, tabID: UUID? = nil) {
+        let target = tabID ?? selected
+        if target == nil || target == AIController.homeID || isDetached(groupID: target) ||
+            tabs.first(where: { $0.id == target })?.isHome == true {
+            navigate(site.address, tabID: tabID)
+        } else if let tabID, let groupID = tabs.first(where: { $0.id == tabID })?.groupID, isDetached(groupID: groupID) {
+            _ = newTabDetached(inGroup: groupID, after: tabID)
+            if let created = tabGroups.first(where: { $0.id == groupID })?.selectedTabID {
+                navigate(site.address, tabID: created)
+            }
         } else { newTab(address: site.address, title: site.title) }
     }
 
-    func openReferencedPage(_ url: URL) {
+    func openReferencedPage(_ url: URL, from source: UUID? = nil) {
         guard let page = AIController.pageURL(url),
               let safeURL = URLInput.parse(url.absoluteString, search: false) else { return }
-        if let tab = tabs.first(where: { tab in
+        let scope = WindowScope(store: self, groupID: source.flatMap { detachedGroupID(for: $0) })
+        if let tab = scope.tabs.first(where: { tab in
             guard !tab.isChat, let address = URL(string: browsers[tab.id]?.address ?? tab.address) else { return false }
             return AIController.pageURL(address) == page
         }) {
             activate(tab.id)
         } else {
-            newTab(address: safeURL.absoluteString)
+            newTab(address: safeURL.absoluteString, after: source)
         }
     }
 
-    func openBookmarks(_ sites: [Site]) {
+    func openBookmarks(_ sites: [Site], after source: UUID? = nil) {
+        let source = source ?? selected
+        let workspace = tabs.first { $0.id == source }.flatMap { workspaceID(of: $0) } ?? activeWorkspaceID
         var added = sites.filter { URLInput.parse($0.address, search: false) != nil }
-            .map { Tab(title: $0.title, address: $0.address) }
+            .map { site -> Tab in
+                var tab = Tab(title: site.title, address: site.address)
+                tab.workspaceID = workspace ?? workspaces.first?.id
+                return tab
+            }
         guard let first = added.first else { return }
-        if let index = tabs.firstIndex(where: { $0.id == selected }), let group = tabs[index].groupID {
+        if let index = tabs.firstIndex(where: { $0.id == source }), let group = tabs[index].groupID {
             for index in added.indices { added[index].groupID = group }
             tabs.insert(contentsOf: added, at: index + 1)
         } else { tabs.append(contentsOf: added) }
@@ -1282,8 +1591,24 @@ final class Store: ObservableObject {
 
     func activate(_ id: UUID, select: Bool = true, startsAtHome: Bool = false, nextAfterInitialLoad: URL? = nil) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if let groupID = tab.groupID, isDetached(groupID: groupID) {
+            ensureTabLoaded(id, startsAtHome: startsAtHome, nextAfterInitialLoad: nextAfterInitialLoad)
+            if select { selectDetachedTab(groupID: groupID, tabID: id) }
+            return
+        }
+        if select, let workspaceID = workspaceID(of: tab), workspaceID != activeWorkspaceID,
+           workspaces.contains(where: { $0.id == workspaceID }) {
+            switchActiveWorkspace(to: workspaceID)
+        }
         if select, selected != id, let groupID = tab.groupID, let index = tabGroups.firstIndex(where: { $0.id == groupID }),
            tabGroups[index].collapsed { tabGroups[index].collapsed = false }
+        ensureTabLoaded(id, startsAtHome: startsAtHome, nextAfterInitialLoad: nextAfterInitialLoad)
+        if select { selected = id }
+        if let browser = browsers[id], SettingsRoute(browser.webView.url) != nil { browser.settingsPage.start() }
+    }
+
+    func ensureTabLoaded(_ id: UUID, startsAtHome: Bool = false, nextAfterInitialLoad: URL? = nil) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
         if icons[id] == nil { icons[id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         if browsers[id] == nil, !pendingInternalPageLoads.contains(id),
            let url = URLInput.parseNavigation(tab.address, search: false) {
@@ -1343,13 +1668,16 @@ final class Store: ObservableObject {
                 return self.bookmark(for: view.address) != nil
             }
             view.passwordBridge.requested = { [weak self, weak view] origin, rect, token in
-                guard let self, let view, self.selected == id, !view.isAgentBackground(), !self.adding,
+                guard let self, let view, self.isPageVisible(id), !view.isAgentBackground(), !self.adding,
                       self.pendingPassword == nil else { return }
                 do {
                     try self.passwords.load()
                     view.passwordBridge.show(self.passwords.entries.filter { $0.origin == origin },
                         at: rect, token: token, in: view.webView,
-                        manage: { [weak self] in self?.openSettings(.passwords) },
+                        manage: { [weak self] in
+                            guard let self else { return }
+                            self.openSettings(.passwords, groupID: self.detachedGroupID(for: id))
+                        },
                         failed: { [weak self] error in self?.notice = error })
                 } catch {
                     // Automatic field focus must not interrupt typing; management shows any vault error.
@@ -1358,12 +1686,13 @@ final class Store: ObservableObject {
             }
             view.passwordBridge.detected = { [weak self] candidate in
                 guard let self, self.settings.savePasswords, !self.adding,
-                      self.pendingPassword == nil, self.selected == id else { return }
+                      self.pendingPassword == nil, self.isPageVisible(id) else { return }
                 do {
                     try self.passwords.load()
                     if self.passwords.entries.contains(where: {
                         $0.origin == candidate.origin && $0.username == candidate.username && $0.password == candidate.password
                     }) { return }
+                    self.pendingPasswordGroupID = self.detachedGroupID(for: id)
                     self.pendingPassword = candidate
                 } catch {
                     // Keep inaccessible records intact and skip the automatic save suggestion.
@@ -1380,7 +1709,6 @@ final class Store: ObservableObject {
             }
             browsers[id] = view
         }
-        if select { selected = id }
         if let browser = browsers[id], SettingsRoute(browser.webView.url) != nil { browser.settingsPage.start() }
     }
 
@@ -1388,12 +1716,15 @@ final class Store: ObservableObject {
                 customTitle: String? = nil) {
         let url = URL(string: address)
         let pageTitle = HomeHistoryPage.matches(url) ? HomeHistoryPage.title : URL(string: address)?.host ?? title
+        if let after, let groupID = tabs.first(where: { $0.id == after })?.groupID, isDetached(groupID: groupID) {
+            _ = newTabDetached(inGroup: groupID, after: after, address: address,
+                               title: title == "新标签页" ? pageTitle : title, select: select, customTitle: customTitle)
+            return
+        }
         var tab = Tab(title: title == "新标签页" ? pageTitle : title,
                       address: address, customTitle: customTitle)
-        if select, hasWindowedTabList?() == true,
-           DownloadsPage.matches(url) || HistoryPage.matches(url) || SettingsRoute(url) != nil {
-            pendingInternalPageLoads.insert(tab.id)
-        }
+        tab.workspaceID = activeWorkspaceID ?? workspaces.first?.id
+        deferInternalPageLoad(tab, select: select)
         let source = after ?? tabs.first(where: { $0.id == selected && $0.groupID != nil })?.id
         if let source, let index = tabs.firstIndex(where: { $0.id == source }) {
             tab.groupID = tabs[index].groupID
@@ -1404,8 +1735,16 @@ final class Store: ObservableObject {
         persistTabs()
     }
 
+    private func deferInternalPageLoad(_ tab: Tab, select: Bool) {
+        let url = URL(string: tab.address)
+        if select, windowedTabLists[tab.groupID.flatMap { isDetached(groupID: $0) ? $0 : nil }]?() == true,
+           DownloadsPage.matches(url) || HistoryPage.matches(url) || SettingsRoute(url) != nil {
+            pendingInternalPageLoads.insert(tab.id)
+        }
+    }
+
     func tabInsertionDidFinish(_ id: UUID) {
-        guard pendingInternalPageLoads.remove(id) != nil, selected == id else { return }
+        guard pendingInternalPageLoads.remove(id) != nil, isPageVisible(id) else { return }
         // Publish the arrival of the content controller without changing the selected tab.
         objectWillChange.send()
         activate(id, select: false)
@@ -1421,8 +1760,10 @@ final class Store: ObservableObject {
         }
         var tab = Tab(title: url.host ?? "", address: url.absoluteString)
         tab.groupID = groupID
-        let index = tabs.lastIndex { $0.groupID == groupID }.map { $0 + 1 } ?? tabs.filter(\.pinned).count
-        tabs.insert(tab, at: index)
+        tab.workspaceID = activeWorkspaceID ?? workspaces.first?.id
+        if let index = tabs.lastIndex(where: { workspaceID(of: $0) == activeWorkspaceID && $0.groupID == groupID }) {
+            tabs.insert(tab, at: index + 1)
+        } else { tabs.append(tab) }
         agentPageUses[tab.id] = AgentPageUse(turn: turn)
         activate(tab.id, select: false)
         persistTabs()
@@ -1481,25 +1822,32 @@ final class Store: ObservableObject {
         persistTabs()
     }
 
-    func openDownloads() {
-        if let tab = tabs.first(where: { DownloadsPage.matches(URL(string: $0.address)) }) { activate(tab.id) }
-        else { newTab(address: DownloadsPage.url.absoluteString, title: "下载记录") }
+    func openDownloads(groupID: UUID? = nil) {
+        openWindowPage(DownloadsPage.url, title: "下载记录", groupID: groupID, matching: DownloadsPage.matches)
     }
 
-    func openHistory() {
-        if let tab = tabs.first(where: { HistoryPage.matches(URL(string: $0.address)) }) { activate(tab.id) }
-        else { newTab(address: HistoryPage.url.absoluteString, title: "历史记录") }
+    func openHistory(groupID: UUID? = nil) {
+        openWindowPage(HistoryPage.url, title: "历史记录", groupID: groupID, matching: HistoryPage.matches)
     }
 
-    func openSettings(_ route: SettingsRoute? = nil) {
+    func openSettings(_ route: SettingsRoute? = nil, groupID: UUID? = nil) {
         bookmarkEditor.close()
-        if let tab = tabs.first(where: { SettingsRoute(URL(string: $0.address)) != nil }) {
-            if selected != tab.id { pendingAddressFocus = nil; prepareNavigation?(); activate(tab.id) }
-            if let route, SettingsRoute(URL(string: tab.address)) != route { navigate(route.url.absoluteString) }
+        openWindowPage((route ?? .general).url, title: "设置", groupID: groupID,
+                       matching: { SettingsRoute($0) != nil }, navigateExisting: route != nil)
+    }
+
+    private func openWindowPage(_ url: URL, title: String, groupID: UUID?,
+                                matching: (URL?) -> Bool, navigateExisting: Bool = false) {
+        let scope = WindowScope(store: self, groupID: groupID)
+        if let tab = scope.tabs.first(where: { matching(URL(string: $0.address)) }) {
+            if scope.selected != tab.id { scope.activate(tab.id) }
+            if navigateExisting && tab.address != url.absoluteString { navigate(url.absoluteString, tabID: tab.id) }
+        } else if let groupID {
+            _ = newTabDetached(inGroup: groupID, address: url.absoluteString, title: title)
         } else {
             pendingAddressFocus = nil
             prepareNavigation?()
-            newTab(address: (route ?? .general).url.absoluteString, title: "设置")
+            newTab(address: url.absoluteString, title: title)
         }
     }
 
@@ -1510,21 +1858,25 @@ final class Store: ObservableObject {
             ai.restoreAgentSession(fullChatOwner)
         }
     }
-    var chatOwner: UUID {
-        let page = tabs.first(where: { $0.id == selected })
-        return page?.isChat == true ? fullChatOwner : page?.aiOwner ?? selected ?? AIController.homeID
+    var chatOwner: UUID { chatOwner(for: selected) }
+    func chatOwner(for id: UUID?) -> UUID {
+        let page = tabs.first(where: { $0.id == id })
+        if page?.isChat == true, !isDetached(groupID: page?.groupID) { return fullChatOwner }
+        return page?.aiOwner ?? id ?? AIController.homeID
     }
     var isChatPage: Bool { tabs.first(where: { $0.id == selected })?.isChat == true }
-    var currentPageURL: URL? {
-        guard !isChatPage, let page = tabs.first(where: { $0.id == selected }),
-              let url = URL(string: browser?.address.isEmpty == false ? browser!.address : page.address),
+    var currentPageURL: URL? { currentPageURL(for: selected) }
+    func currentPageURL(for id: UUID?) -> URL? {
+        guard let id, let page = tabs.first(where: { $0.id == id && !$0.isChat }),
+              let url = URL(string: browsers[id].flatMap { $0.address.isEmpty ? nil : $0.address } ?? page.address),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
         return url
     }
-    private func referenceCurrentPage() {
-        guard let selected, currentPageURL != nil, ai.pendingEdits[chatOwner] == nil else { return }
-        if !(ai.draftReferences[chatOwner] ?? []).contains(selected) {
-            ai.draftReferences[chatOwner, default: []].append(selected)
+    private func referenceCurrentPage(tabID: UUID?) {
+        let owner = chatOwner(for: tabID)
+        guard let tabID, currentPageURL(for: tabID) != nil, ai.pendingEdits[owner] == nil else { return }
+        if !(ai.draftReferences[owner] ?? []).contains(tabID) {
+            ai.draftReferences[owner, default: []].append(tabID)
         }
     }
     func askAI(_ selection: WebSelection, tabID: UUID) {
@@ -1535,20 +1887,30 @@ final class Store: ObservableObject {
                             page: AIPageReference(title: selection.title, url: url))
         guard quote.valid else { return }
         activate(tabID)
-        if ai.sessions[chatOwner]?.isArchived == true { newChat() }
-        aiVisible = true
-        if !(ai.draftReferences[chatOwner] ?? []).contains(tabID) {
-            ai.draftReferences[chatOwner, default: []].append(tabID)
+        if ai.sessions[chatOwner(for: tabID)]?.isArchived == true { newChat(tabID: tabID) }
+        let owner = chatOwner(for: tabID)
+        setAIVisible(true, tabID: tabID)
+        if !(ai.draftReferences[owner] ?? []).contains(tabID) {
+            ai.draftReferences[owner, default: []].append(tabID)
         }
-        ai.draftQuotes[chatOwner] = quote
-        ai.composerFocusRequests[chatOwner] = UUID()
+        ai.draftQuotes[owner] = quote
+        ai.composerFocusRequests[owner] = UUID()
     }
     func archiveChatConversations(_ ids: Set<UUID>) {
         let archivesCurrent = ai.sessions[chatOwner].map { ids.contains($0.id) && $0.isArchived != true } ?? false
         ai.archiveConversations(ids)
         if archivesCurrent { newChat() }
     }
-    func newChat(group: AIHistoryGroup? = nil) {
+    func newChat(group: AIHistoryGroup? = nil, tabID: UUID? = nil) {
+        if let tabID, let index = tabs.firstIndex(where: { $0.id == tabID }), isDetached(groupID: tabs[index].groupID) {
+            let owner = ai.newChatOwner(context: tabs[index].isChat ? AIController.homeID : tabID,
+                                        previous: chatOwner(for: tabID), group: group)
+            tabs[index].aiOwner = owner
+            if aiVisible(for: tabID) { referenceCurrentPage(tabID: tabID) }
+            ai.composerFocusRequests[owner] = UUID()
+            persistTabs()
+            return
+        }
         let previous = chatOwner
         let context = isChatPage || browser == nil ? AIController.homeID : selected ?? AIController.homeID
         let owner = ai.newChatOwner(context: context, previous: previous, group: group)
@@ -1557,16 +1919,42 @@ final class Store: ObservableObject {
             else { tabs[index].aiOwner = owner }
             persistTabs()
         }
-        if aiVisible { referenceCurrentPage() }
+        if aiVisible { referenceCurrentPage(tabID: selected) }
         if !isChatPage && browser == nil { openChat(owner: owner) }
         ai.composerFocusRequests[owner] = UUID()
     }
-    func openSidebarConversation(_ conversation: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == selected }), !isChatPage else { return }
-        tabs[index].aiOwner = ai.resumeConversation(conversation, tab: chatOwner)
+    func openSidebarConversation(_ conversation: UUID, tabID: UUID? = nil) {
+        let target = tabID ?? selected
+        guard let index = tabs.firstIndex(where: { $0.id == target && !$0.isChat }) else { return }
+        tabs[index].aiOwner = ai.resumeConversation(conversation, tab: chatOwner(for: target))
         persistTabs()
     }
-    func openChat(owner: UUID? = nil, conversation: UUID? = nil) {
+    func openChat(owner: UUID? = nil, conversation: UUID? = nil, sourceTabID: UUID? = nil) {
+        if let sourceTabID, isDetached(groupID: sourceTabID),
+           let created = newTabDetached(inGroup: sourceTabID, address: ChatPage.url.absoluteString, title: "AI 聊天") {
+            openChat(owner: owner, conversation: conversation, sourceTabID: created)
+            return
+        }
+        if let sourceTabID, let source = tabs.first(where: { $0.id == sourceTabID }),
+           let groupID = source.groupID, isDetached(groupID: groupID) {
+            let target: UUID?
+            if source.isChat { target = sourceTabID }
+            else if source.isHome {
+                navigate(ChatPage.url.absoluteString, tabID: sourceTabID)
+                target = sourceTabID
+            } else {
+                target = newTabDetached(inGroup: groupID, after: sourceTabID,
+                                        address: ChatPage.url.absoluteString, title: "AI 聊天")
+            }
+            if let target, let index = tabs.firstIndex(where: { $0.id == target }) {
+                let previous = chatOwner(for: target)
+                tabs[index].aiOwner = conversation.map { ai.resumeConversation($0, tab: previous) } ?? owner ?? previous
+                ai.restoreAgentSession(chatOwner(for: target))
+                persistTabs()
+            }
+            setAIVisible(false, tabID: sourceTabID)
+            return
+        }
         if let conversation { fullChatOwner = ai.resumeConversation(conversation, tab: UUID()) }
         else if let owner { fullChatOwner = owner }
         else if !isChatPage, aiVisible || ai.drafts[chatOwner]?.isEmpty == false || ai.sessions[chatOwner] != nil ||
@@ -1591,8 +1979,12 @@ final class Store: ObservableObject {
     }
 
     private func closeTabs(_ ids: Set<UUID>, remember: Bool) {
-        guard let index = tabs.firstIndex(where: { ids.contains($0.id) }) else { return }
+        let activeBefore = activeWorkspaceTabs
+        let removedIndex = activeBefore.firstIndex { ids.contains($0.id) }
         let removed = tabs.filter { ids.contains($0.id) }
+        guard !removed.isEmpty else { return }
+        let selectedBefore = selected
+        let affectedGroups = Set(removed.compactMap(\.groupID))
         tabs.removeAll { ids.contains($0.id) }
         let remaining = Set(tabs.map(\.id))
         activationHistory.removeAll { !remaining.contains($0) }
@@ -1611,18 +2003,55 @@ final class Store: ObservableObject {
             icons.removeValue(forKey: closed.id)
         }
         recentlyClosed = Array(recentlyClosed.suffix(20))
-        if let selected, ids.contains(selected) {
-            if !tabs.isEmpty {
-                activate(activationHistory.last ?? tabs[min(index, tabs.count - 1)].id)
-            } else { self.selected = nil }
+        for groupID in affectedGroups where isDetached(groupID: groupID) {
+            guard let index = tabGroups.firstIndex(where: { $0.id == groupID }) else { continue }
+            let members = tabs.filter { $0.groupID == groupID }
+            if let next = members.first(where: { $0.id == tabGroups[index].selectedTabID }) ?? members.first {
+                tabGroups[index].selectedTabID = next.id
+                ensureTabLoaded(next.id)
+            } else {
+                tabGroups[index].selectedTabID = nil
+            }
+        }
+        if let selectedBefore, ids.contains(selectedBefore) {
+            let remainingActive = activeWorkspaceTabs
+            if let previous = activationHistory.last(where: { id in remainingActive.contains { $0.id == id } }) {
+                activate(previous)
+            } else if !remainingActive.isEmpty {
+                activate(remainingActive[min(removedIndex ?? 0, remainingActive.count - 1)].id)
+            } else {
+                self.selected = nil
+            }
         }
         persistTabs()
     }
 
-    func reopen() {
-        guard var tab = recentlyClosed.popLast() else { return }
+    func canReopen(groupID: UUID?) -> Bool {
+        recentlyClosed.contains { groupID == nil ? !isDetached(groupID: $0.groupID) : $0.groupID == groupID }
+    }
+
+    func reopen(groupID: UUID? = nil) {
+        guard let index = recentlyClosed.lastIndex(where: {
+            groupID == nil ? !isDetached(groupID: $0.groupID) : $0.groupID == groupID
+        }) else { return }
+        var tab = recentlyClosed.remove(at: index)
         tab.id = UUID()
-        if let groupID = tab.groupID, let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
+        if let groupID, isDetached(groupID: groupID) {
+            if let last = tabs.lastIndex(where: { $0.groupID == groupID }) { tabs.insert(tab, at: last + 1) }
+            else { tabs.append(tab) }
+            selectDetachedTab(groupID: groupID, tabID: tab.id)
+            return
+        }
+        if let origin = tab.workspaceID, workspaces.contains(where: { $0.id == origin }) {
+            tab.workspaceID = origin
+        } else {
+            tab.workspaceID = activeWorkspaceID ?? workspaces.first?.id
+        }
+        if let workspaceID = tab.workspaceID, workspaceID != activeWorkspaceID {
+            selectWorkspace(workspaceID)
+        }
+        if let groupID = tab.groupID,
+           let last = tabs.lastIndex(where: { workspaceID(of: $0) == tab.workspaceID && $0.groupID == groupID }) {
             tabs.insert(tab, at: last + 1)
         } else { tab.groupID = nil; tabs.append(tab) }
         sortPinned(); activate(tab.id)
@@ -1630,6 +2059,14 @@ final class Store: ObservableObject {
 
     func pin(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if let groupID = tabs[index].groupID, isDetached(groupID: groupID) {
+            // Pinned tabs always belong to the main window; detaching one returns it to the main list.
+            tabs[index].groupID = nil
+            tabs[index].workspaceID = activeWorkspaceID ?? workspaces.first?.id
+            tabs[index].pinned = true
+            sortPinned(); normalizeTabGroups(); persistTabs()
+            return
+        }
         tabs[index].pinned.toggle()
         tabs[index].groupID = nil
         sortPinned(); normalizeTabGroups(); persistTabs()
@@ -1637,17 +2074,35 @@ final class Store: ObservableObject {
 
     private func sortPinned() { tabs = tabs.filter(\.pinned) + tabs.filter { !$0.pinned } }
 
+    private func mergeActiveWorkspaceTabs(_ visible: [Tab]) -> [Tab] {
+        guard let activeWorkspaceID else { return visible }
+        var iterator = visible.makeIterator()
+        var result: [Tab] = []
+        result.reserveCapacity(max(tabs.count, visible.count))
+        for tab in tabs {
+            if workspaceID(of: tab) == activeWorkspaceID && !isDetached(groupID: tab.groupID) {
+                if let next = iterator.next() { result.append(next) }
+            } else {
+                result.append(tab)
+            }
+        }
+        while let next = iterator.next() { result.append(next) }
+        return result
+    }
+
     func move(_ id: UUID, before target: UUID, after: Bool = false) {
-        guard id != target, let source = tabs.firstIndex(where: { $0.id == id }),
-              let destination = tabs.firstIndex(where: { $0.id == target }),
-              tabs[source].pinned == tabs[destination].pinned else { return }
-        moveTab(id, to: destination + (after ? 1 : 0), groupID: tabs[destination].groupID)
+        let visible = activeWorkspaceTabs
+        guard id != target, let source = visible.firstIndex(where: { $0.id == id }),
+              let destination = visible.firstIndex(where: { $0.id == target }),
+              visible[source].pinned == visible[destination].pinned else { return }
+        moveTab(id, to: destination + (after ? 1 : 0), groupID: visible[destination].groupID)
     }
 
     func canMove(_ id: UUID, to insertion: Int) -> Bool {
-        guard let source = tabs.firstIndex(where: { $0.id == id }), (0...tabs.count).contains(insertion) else { return false }
-        let fixed = tabs.filter(\.pinned).count
-        return tabs[source].pinned ? insertion <= fixed : insertion >= fixed
+        let visible = activeWorkspaceTabs
+        guard let source = visible.firstIndex(where: { $0.id == id }), (0...visible.count).contains(insertion) else { return false }
+        let fixed = visible.filter(\.pinned).count
+        return visible[source].pinned ? insertion <= fixed : insertion >= fixed
     }
 
     func move(_ id: UUID, to insertion: Int) {
@@ -1673,11 +2128,43 @@ final class Store: ObservableObject {
         }
         tabs = result.filter(\.pinned) + result.filter { !$0.pinned }
         tabGroups.removeAll { !$0.hidden && !emitted.contains($0.id) }
+        let visibleMembers = Dictionary(grouping: tabs.filter { $0.groupID != nil }, by: { $0.groupID! })
+        for index in tabGroups.indices {
+            let id = tabGroups[index].id
+            if tabGroups[index].independentInBar && !tabGroups[index].hidden {
+                if let members = visibleMembers[id], !members.isEmpty {
+                    if tabGroups[index].selectedTabID == nil ||
+                        !members.contains(where: { $0.id == tabGroups[index].selectedTabID }) {
+                        tabGroups[index].selectedTabID = members.first?.id
+                    }
+                } else {
+                    tabGroups[index].selectedTabID = nil
+                }
+                continue
+            }
+            if let members = visibleMembers[id], !members.isEmpty {
+                let selectedMember = selected.flatMap { selectedID in members.first { $0.id == selectedID }?.id }
+                let preferred = tabGroups[index].selectedTabID.flatMap { selectedID in members.first { $0.id == selectedID }?.id }
+                let recent = activationHistory.reversed().first { candidate in members.contains { $0.id == candidate } }
+                tabGroups[index].selectedTabID = selectedMember ?? preferred ?? recent ?? members.first?.id
+            } else if let hiddenTabs = tabGroups[index].hiddenTabs, !hiddenTabs.isEmpty {
+                if let preferred = tabGroups[index].selectedTabID, hiddenTabs.contains(where: { $0.id == preferred }) { continue }
+                tabGroups[index].selectedTabID = hiddenTabs.first?.id
+            }
+        }
+        let validGroups = Set(tabGroups.map(\.id))
+        mruTabGroupIDs = mruTabGroupIDs.filter { validGroups.contains($0) }
+        // A detached tab keeps its own window selection; never let main selection own it.
+        if let selected, isDetached(groupID: tabs.first(where: { $0.id == selected })?.groupID) {
+            self.selected = activeWorkspaceTabs.first?.id
+        }
     }
 
     @discardableResult func createTabGroup(_ id: UUID) -> UUID? {
-        guard let index = tabs.firstIndex(where: { $0.id == id }), !tabs[index].pinned else { return nil }
+        let visible = activeWorkspaceTabs
+        guard let index = visible.firstIndex(where: { $0.id == id }), !visible[index].pinned else { return nil }
         var group = TabGroup()
+        group.selectedTabID = id
         // Detach at the boundary of the old group before creating a new one.
         moveTab(id, to: index, groupID: nil)
         guard let newIndex = tabs.firstIndex(where: { $0.id == id }) else { return nil }
@@ -1710,6 +2197,7 @@ final class Store: ObservableObject {
         if tabGroups.first(where: { $0.id == id })?.hidden == true { openTabGroup(id) }
         for index in tabs.indices where tabs[index].groupID == id { tabs[index].groupID = nil }
         tabGroups.removeAll { $0.id == id }
+        mruTabGroupIDs.removeAll { $0 == id }
         for index in recentlyClosed.indices where recentlyClosed[index].groupID == id { recentlyClosed[index].groupID = nil }
         normalizeTabGroups(); persistTabs()
     }
@@ -1726,34 +2214,46 @@ final class Store: ObservableObject {
         }
         guard !members.isEmpty else { return }
         tabGroups[index].hiddenTabs = members
+        mruTabGroupIDs.removeAll { $0 == id }
         // Preserve the snapshot before close normalizes the open collection.
         closeTabs(Set(members.map(\.id)), remember: false)
-        persistTabs()
     }
 
     func openTabGroup(_ id: UUID, tabID: UUID? = nil, select: Bool = true) {
         guard let group = tabGroups.first(where: { $0.id == id }) else { return }
+        if group.independentInBar && !group.hidden {
+            if let tabID, tabs.contains(where: { $0.id == tabID && $0.groupID == id }) { selectDetachedTab(groupID: id, tabID: tabID) }
+            return
+        }
         if let saved = group.hiddenTabs {
             guard let index = tabGroups.firstIndex(where: { $0.id == id }) else { return }
             var restored = saved
-            var selection = tabID
+            var selection = tabID ?? group.selectedTabID
+            let openIDs = Set(tabs.map(\.id))
             for offset in restored.indices {
-                if tabs.contains(where: { $0.id == restored[offset].id }) {
+                if openIDs.contains(restored[offset].id) {
                     let original = restored[offset].id
                     restored[offset].id = UUID()
                     if selection == original { selection = restored[offset].id }
                 }
                 restored[offset].pinned = false; restored[offset].groupID = id
+                restored[offset].workspaceID = activeWorkspaceID ?? workspaces.first?.id
             }
             tabs.append(contentsOf: restored)
             tabGroups[index].hiddenTabs = nil
             tabGroups[index].collapsed = !select
+            let activeMember = restored.first(where: { $0.id == selection }) ?? restored.first
+            tabGroups[index].selectedTabID = activeMember?.id ?? restored.first?.id
             normalizeTabGroups()
-            if select, let member = restored.first(where: { $0.id == selection }) ?? restored.first { activate(member.id) }
+            if select, let member = activeMember { activate(member.id) }
         } else {
             if let index = tabGroups.firstIndex(where: { $0.id == id }) { tabGroups[index].collapsed = false }
             if let member = tabs.first(where: { $0.groupID == id && $0.id == tabID }) ??
-                tabs.first(where: { $0.groupID == id }) { activate(member.id) }
+                tabs.first(where: { $0.id == group.selectedTabID && $0.groupID == id }) ??
+                tabs.first(where: { $0.groupID == id }) {
+                if let index = tabGroups.firstIndex(where: { $0.id == id }) { tabGroups[index].selectedTabID = member.id }
+                activate(member.id)
+            }
         }
         persistTabs()
     }
@@ -1763,6 +2263,7 @@ final class Store: ObservableObject {
         let members = tabs(inGroup: id)
         for tab in members { homeAddressDrafts[tab.id] = nil }
         tabGroups.removeAll { $0.id == id }
+        mruTabGroupIDs.removeAll { $0 == id }
         for index in recentlyClosed.indices where recentlyClosed[index].groupID == id { recentlyClosed[index].groupID = nil }
         let retained = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.retainTabs(Set(retained.map(\.id) + retained.compactMap(\.aiOwner) + [AIController.homeID, fullChatOwner]))
@@ -1770,15 +2271,153 @@ final class Store: ObservableObject {
     }
 
     func newTab(inGroup id: UUID) {
-        guard let last = tabs.last(where: { $0.groupID == id }) else { return }
+        if isDetached(groupID: id) { _ = newTabDetached(inGroup: id); return }
+        let members = tabs.filter { $0.groupID == id }
+        guard let last = members.last else { return }
+        if let workspaceID = workspaceID(of: last), workspaceID != activeWorkspaceID {
+            switchActiveWorkspace(to: workspaceID)
+        }
+        if let index = tabGroups.firstIndex(where: { $0.id == id }) { tabGroups[index].collapsed = false }
         newTab(after: last.id)
     }
 
-    // Insertion is in the original collection. Ungrouped drops snap to a group boundary.
+    @discardableResult
+    func createWorkspace(name: String? = nil, moving tabID: UUID? = nil) -> UUID {
+        let usedNames = Set(workspaces.map(\.name))
+        var candidate = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidate?.isEmpty != false {
+            var number = workspaces.count + 1
+            candidate = "分组 \(number)"
+            while usedNames.contains(candidate ?? "") {
+                number += 1
+                candidate = "分组 \(number)"
+            }
+        }
+        let workspace = Workspace(name: String((candidate ?? "分组 1").prefix(40)),
+                                  color: TabGroupColor.allCases[workspaces.count % TabGroupColor.allCases.count])
+        workspaces.append(workspace)
+        if let tabID {
+            moveTab(tabID, to: workspace.id)
+        } else {
+            selectWorkspace(workspace.id)
+            persistTabs()
+        }
+        return workspace.id
+    }
+
+    @discardableResult
+    func moveCurrentTabToNewWorkspace() -> UUID? {
+        guard let tabID = selected ?? activeWorkspaceTabs.first?.id else {
+            _ = createWorkspace()
+            return nil
+        }
+        return createWorkspace(moving: tabID)
+    }
+
+    func renameWorkspace(_ id: UUID, name: String) {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !trimmed.isEmpty, let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        guard workspaces[index].name != trimmed else { return }
+        workspaces[index].name = trimmed
+        persistTabs()
+    }
+
+    func setWorkspaceIndependent(_ id: UUID, _ independent: Bool) {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }),
+              workspaces[index].independentInBar != independent else { return }
+        workspaces[index].independentInBar = independent
+        persistTabs()
+    }
+
+    func closeWorkspace(_ id: UUID) {
+        guard workspaces.count > 1 else {
+            notice = "至少保留一个分组。"
+            return
+        }
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        let wasActive = activeWorkspaceID == id
+        workspaces[index].independentInBar = false
+        if wasActive {
+            let nextID = mruWorkspaceIDs.first { candidate in
+                candidate != id && workspaces.contains { $0.id == candidate }
+            } ?? workspaces.first { $0.id != id }?.id
+            if let nextID {
+                selectWorkspace(nextID)
+            } else {
+                persistTabs()
+            }
+        } else {
+            persistTabs()
+        }
+    }
+
+    func moveTab(_ tabID: UUID, to targetID: UUID, switchTo: Bool = true) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabID }),
+              let targetIndex = workspaces.firstIndex(where: { $0.id == targetID }),
+              let oldWorkspace = workspaceID(of: tabs[index]), oldWorkspace != targetID else { return }
+        let oldMembers = tabs.filter { $0.id != tabID && workspaceID(of: $0) == oldWorkspace }
+        let oldIndex = tabs.filter { workspaceID(of: $0) == oldWorkspace }.firstIndex(where: { $0.id == tabID }) ?? 0
+        let neighbor = activationHistory.reversed().compactMap { id in oldMembers.first { $0.id == id } }.first
+            ?? (oldMembers.isEmpty ? nil : oldMembers[min(oldIndex, oldMembers.count - 1)])
+        let wasSelected = selected == tabID
+        if let oldIndex = workspaces.firstIndex(where: { $0.id == oldWorkspace }),
+           workspaces[oldIndex].selectedTabID == tabID || (oldWorkspace == activeWorkspaceID && wasSelected) {
+            workspaces[oldIndex].selectedTabID = neighbor?.id
+        }
+        tabs[index].workspaceID = targetID
+        tabs[index].groupID = nil
+        normalizeTabGroups()
+        if switchTo {
+            activeWorkspaceID = targetID
+            workspaces[targetIndex].selectedTabID = tabID
+            touchWorkspaceMRU(targetID)
+            activate(tabID)
+            if wasSelected {
+                selectionChanged?(tabID, tabID)
+                persistTabs()
+            }
+        } else {
+            if wasSelected {
+                if let neighbor { activate(neighbor.id) } else { selected = nil }
+            } else if workspaces[targetIndex].selectedTabID == nil {
+                workspaces[targetIndex].selectedTabID = tabID
+            }
+            persistTabs()
+        }
+    }
+
+    func deleteWorkspace(_ id: UUID) {
+        guard workspaces.count > 1 else {
+            notice = "至少保留一个分组。"
+            return
+        }
+        guard workspaces.contains(where: { $0.id == id }) else { return }
+        let wasActive = activeWorkspaceID == id
+        let nextID = mruWorkspaceIDs.first { candidate in
+            candidate != id && workspaces.contains { $0.id == candidate }
+        } ?? workspaces.first(where: { $0.id != id })?.id
+        let ids = Set(tabs(in: id).map(\.id))
+        if !ids.isEmpty { closeTabs(ids, remember: true) }
+        if let index = workspaces.firstIndex(where: { $0.id == id }) { workspaces.remove(at: index) }
+        mruWorkspaceIDs.removeAll { $0 == id }
+        if wasActive {
+            if let nextID {
+                selectWorkspace(nextID)
+            } else {
+                selected = nil
+                persistTabs()
+            }
+        } else {
+            persistTabs()
+        }
+    }
+
+    // Insertion is in the active workspace projection. Ungrouped drops snap to a group boundary.
     func previewMovingTab(_ id: UUID, to insertion: Int, groupID: UUID?) -> [Tab]? {
-        guard canMove(id, to: insertion), let source = tabs.firstIndex(where: { $0.id == id }),
-              groupID == nil || (!tabs[source].pinned && openTabGroups.contains { $0.id == groupID }) else { return nil }
-        var result = tabs
+        let visible = activeWorkspaceTabs
+        guard canMove(id, to: insertion), let source = visible.firstIndex(where: { $0.id == id }),
+              groupID == nil || (!visible[source].pinned && openTabGroups.contains { $0.id == groupID }) else { return nil }
+        var result = visible
         var tab = result.remove(at: source)
         tab.groupID = groupID
         var destination = insertion - (source < insertion ? 1 : 0)
@@ -1795,15 +2434,16 @@ final class Store: ObservableObject {
 
     func moveTab(_ id: UUID, to insertion: Int, groupID: UUID?) {
         guard let result = previewMovingTab(id, to: insertion, groupID: groupID) else { return }
-        tabs = result; normalizeTabGroups(); persistTabs()
+        tabs = mergeActiveWorkspaceTabs(result); normalizeTabGroups(); persistTabs()
     }
 
     func previewMovingGroup(_ id: UUID, to insertion: Int) -> [Tab]? {
         guard id != TabGroup.agentID else { return nil }
-        let members = tabs.filter { $0.groupID == id }
-        guard !members.isEmpty, (tabs.filter(\.pinned).count...tabs.count).contains(insertion) else { return nil }
-        var result = tabs.filter { $0.groupID != id }
-        var destination = insertion - tabs.prefix(insertion).filter { $0.groupID == id }.count
+        let visible = activeWorkspaceTabs
+        let members = visible.filter { $0.groupID == id }
+        guard !members.isEmpty, (visible.filter(\.pinned).count...visible.count).contains(insertion) else { return nil }
+        var result = visible.filter { $0.groupID != id }
+        var destination = insertion - visible.prefix(insertion).filter { $0.groupID == id }.count
         if destination > 0, destination < result.count,
            let split = result[destination].groupID, result[destination - 1].groupID == split {
             destination = result.firstIndex { $0.groupID == split }!
@@ -1814,16 +2454,28 @@ final class Store: ObservableObject {
 
     func moveTabGroup(_ id: UUID, to insertion: Int) {
         guard let result = previewMovingGroup(id, to: insertion) else { return }
-        tabs = result; persistTabs()
+        tabs = mergeActiveWorkspaceTabs(result); persistTabs()
     }
 
     func closeOthers(_ id: UUID, below: Bool = false) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        let ids = tabs.enumerated().filter { $0.element.id != id && !$0.element.pinned && (!below || $0.offset > index) }.map { $0.element.id }
+        let visible: [Tab]
+        if let groupID = tabs.first(where: { $0.id == id })?.groupID, isDetached(groupID: groupID) {
+            visible = tabs.filter { $0.groupID == groupID }
+        } else { visible = activeWorkspaceTabs }
+        guard let index = visible.firstIndex(where: { $0.id == id }) else { return }
+        let ids = visible.enumerated().filter { $0.element.id != id && !$0.element.pinned && (!below || $0.offset > index) }.map { $0.element.id }
         ids.forEach { close($0) }
     }
 
-    func reload(_ id: UUID) { activate(id); browser?.webView.reload() }
+    func reload(_ id: UUID) {
+        if let groupID = tabs.first(where: { $0.id == id })?.groupID, isDetached(groupID: groupID) {
+            selectDetachedTab(groupID: groupID, tabID: id)
+            ensureTabLoaded(id)
+            browsers[id]?.webView.reload()
+            return
+        }
+        activate(id); browser?.webView.reload()
+    }
 
     private func restore<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let data = defaults.data(forKey: key) else { return nil }
@@ -1840,6 +2492,10 @@ final class Store: ObservableObject {
     private func persistTabs() {
         persist(tabs, key: "tabs")
         persist(tabGroups, key: "tabGroups")
+        persist(workspaces, key: "workspaces")
+        defaults.set(activeWorkspaceID?.uuidString, forKey: "activeWorkspaceID")
+        persist(mruWorkspaceIDs, key: "workspaceMRU")
+        persist(mruTabGroupIDs, key: "tabGroupMRU")
         defaults.set(selected?.uuidString, forKey: "selectedTab")
         defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner")
     }
@@ -1979,43 +2635,50 @@ final class Store: ObservableObject {
         }
     }
 
-    func goHome() {
-        guard selected.flatMap({ browsers[$0]?.address }) != HomeHistoryPage.homeURL.absoluteString else { return }
-        navigate(HomeHistoryPage.homeURL.absoluteString)
+    func goHome(tabID: UUID? = nil) {
+        let target = tabID ?? selected
+        guard target.flatMap({ browsers[$0]?.address }) != HomeHistoryPage.homeURL.absoluteString else { return }
+        navigate(HomeHistoryPage.homeURL.absoluteString, tabID: tabID)
     }
 
-    func navigate(_ text: String) {
+    func navigate(_ text: String, tabID: UUID? = nil) {
         guard let url = URLInput.parseNavigation(text, searchTemplate: settings.searchURL) else {
             notice = "请输入有效的 http / https 网址，或输入关键词搜索。"
             return
         }
-        pendingAddressFocus = nil
-        prepareNavigation?()
-        if HomeHistoryPage.matches(url), let selected, pendingInternalPageLoads.remove(selected) != nil {
-            activate(selected, nextAfterInitialLoad: url)
+        if tabID == nil || tabID == selected || tabID == AIController.homeID {
+            pendingAddressFocus = nil
+            prepareNavigation?()
+        } else if let tabID {
+            (browsers[tabID]?.webView.window as? Panel ?? NSApp.keyWindow as? Panel)?.endAddressEditing()
+        }
+        if let tabID, isDetached(groupID: tabID), activeTab(forTabGroup: tabID) == nil {
+            if let created = newTabDetached(inGroup: tabID) { navigate(text, tabID: created) }
             return
         }
-        if let selected, let browser = browsers[selected] {
-            if !HomeHistoryPage.matches(url), let index = tabs.firstIndex(where: { $0.id == selected }) {
+        let target = tabID == AIController.homeID ? selected : (tabID ?? selected)
+        if HomeHistoryPage.matches(url), let target, pendingInternalPageLoads.remove(target) != nil {
+            activate(target, nextAfterInitialLoad: url)
+            return
+        }
+        if let target, let browser = browsers[target] {
+            if !HomeHistoryPage.matches(url), let index = tabs.firstIndex(where: { $0.id == target }) {
                 tabs[index].address = url.absoluteString
                 tabs[index].title = url.host ?? url.absoluteString
                 persistTabs()
             }
             browser.load(url)
-        }
-        else {
-            if let selected, let index = tabs.firstIndex(where: { $0.id == selected }) {
-                tabs[index].chatOwner = nil
-                let startsAtHome = tabs[index].address.isEmpty
-                pendingInternalPageLoads.remove(selected)
-                tabs[index].address = url.absoluteString
-                if HomeHistoryPage.matches(url) { tabs[index].title = HomeHistoryPage.title }
-                activate(selected, startsAtHome: startsAtHome)
-            } else {
-                newTab()
-                if let selected { homeAddressDrafts[selected] = homeAddressDrafts.removeValue(forKey: AIController.homeID) }
-                navigate(text)
-            }
+        } else if let target, let index = tabs.firstIndex(where: { $0.id == target }) {
+            tabs[index].chatOwner = nil
+            let startsAtHome = tabs[index].address.isEmpty
+            pendingInternalPageLoads.remove(target)
+            tabs[index].address = url.absoluteString
+            if HomeHistoryPage.matches(url) { tabs[index].title = HomeHistoryPage.title }
+            activate(target, startsAtHome: startsAtHome)
+        } else if tabID == nil || tabID == AIController.homeID {
+            newTab()
+            if let selected { homeAddressDrafts[selected] = homeAddressDrafts.removeValue(forKey: AIController.homeID) }
+            navigate(text)
         }
     }
 
@@ -3123,17 +3786,20 @@ struct WindowTools: View {
     @ObservedObject private var theme = PerchTheme.shared
     let store: Store
     let fit: WindowToolbarFit
+    let scope: WindowScope
     private let chatPage: Bool
     private let aiVisible: Bool
     private let pinned: Bool
     private let canClearCookies: Bool
     @State private var cookieTarget: (host: String, store: WKHTTPCookieStore)?
     @State private var confirmingCookies = false
-    init(store: Store, fit: WindowToolbarFit) {
+    init(store: Store, fit: WindowToolbarFit, scope: WindowScope? = nil) {
         self.store = store
         self.fit = fit
-        chatPage = store.isChatPage; aiVisible = store.aiVisible; pinned = store.pinned
-        let scheme = store.browser?.webView.url?.scheme?.lowercased()
+        let scope = scope ?? WindowScope(store: store)
+        self.scope = scope
+        chatPage = scope.isChatPage; aiVisible = scope.aiVisible; pinned = scope.pinned
+        let scheme = scope.selected.flatMap { store.cachedBrowser(for: $0) }?.webView.url?.scheme?.lowercased()
         canClearCookies = scheme == "http" || scheme == "https"
     }
     private func menuButton(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
@@ -3164,31 +3830,31 @@ struct WindowTools: View {
         HStack(spacing: 3) {
             if fit.ai && !chatPage {
                 ToolbarIconButton(kind: .ai, label: "AI 聊天", active: aiVisible) {
-                    store.aiVisible.toggle()
+                    scope.setAIVisible(!scope.aiVisible)
                 }
             }
             if fit.pin {
                 ToolbarIconButton(kind: pinned ? .pinned : .pin, label: "窗口置顶", active: pinned) {
-                    store.pinned.toggle(); store.changeWindow?()
+                    scope.togglePin()
                 }
             }
-            if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads() } }
+            if fit.downloads { DownloadToolbarButton(downloads: store.downloads) { store.openDownloads(groupID: scope.groupID) } }
             PerchPopupButton(maxHeight: 350, circularFeedback: true, trigger: {
                 ToolbarIcon(kind: .more).frame(width: 28, height: 28)
             }) { dismiss in
                 VStack(alignment: .leading, spacing: 4) {
                     menuGroup("浏览") {
-                        menuButton("回到首页", icon: "home") { dismiss(); store.goHome() }
-                        menuButton("书签管理", icon: "bookmarks") { dismiss(); store.openBookmarks() }
-                        menuButton("历史记录", icon: "history") { dismiss(); store.openHistory() }
-                        menuButton("下载记录", icon: "download") { dismiss(); store.openDownloads() }
-                        menuButton("密码管理", icon: "passwords") { dismiss(); store.openSettings(.passwords) }
+                        menuButton("回到首页", icon: "home") { dismiss(); store.goHome(tabID: scope.pageID) }
+                        menuButton("书签管理", icon: "bookmarks") { dismiss(); store.openBookmarks(groupID: scope.groupID) }
+                        menuButton("历史记录", icon: "history") { dismiss(); store.openHistory(groupID: scope.groupID) }
+                        menuButton("下载记录", icon: "download") { dismiss(); store.openDownloads(groupID: scope.groupID) }
+                        menuButton("密码管理", icon: "passwords") { dismiss(); store.openSettings(.passwords, groupID: scope.groupID) }
                     }
                     Divider().opacity(0.65)
                     menuGroup("当前网站") {
                         menuButton("清除当前网站的 Cookie…", icon: "cookie") {
                             dismiss()
-                            guard let browser = store.browser, let url = browser.webView.url,
+                            guard let id = scope.selected, let browser = store.cachedBrowser(for: id), let url = browser.webView.url,
                                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return }
                             cookieTarget = (host, browser.webView.configuration.websiteDataStore.httpCookieStore)
                             confirmingCookies = true
@@ -3196,9 +3862,9 @@ struct WindowTools: View {
                     }
                     Divider().opacity(0.65)
                     menuGroup("应用") {
-                        menuButton("设置", icon: "settings") { dismiss(); store.openSettings() }
+                        menuButton("设置", icon: "settings") { dismiss(); store.openSettings(groupID: scope.groupID) }
                         menuButton("关于 Perch", icon: "about", detail: UpdateCheck.currentVersion) {
-                            dismiss(); store.openSettings(.about)
+                            dismiss(); store.openSettings(.about, groupID: scope.groupID)
                         }
                         menuButton("退出 Perch", icon: "exit") { dismiss(); NSApp.terminate(nil) }
                     }
@@ -3300,15 +3966,25 @@ final class RootHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+extension RootView {
+    init(store: Store) {
+        self.init(store: store, scope: WindowScope(store: store))
+    }
+}
+
 struct RootView: View {
     @ObservedObject private var theme = PerchTheme.shared
     @ObservedObject var store: Store
+    let scope: WindowScope
     @AppStorage(LayoutPreference.sidebarHidden.rawValue) private var sidebarCollapsed = false
     @AppStorage(LayoutPreference.sidebarWidth.rawValue) private var sidebarWidth = 199.0
     @State private var dragWidth: Double?
     @State private var liveSidebarWidth: Double?
     @AppStorage(LayoutPreference.aiSidebarWidth.rawValue) private var aiWidth = 320.0
     @State private var aiDragWidth: Double?
+    private var ownsWindowPresentation: Bool {
+        (NSApp.keyWindow as? Panel)?.browserScope?.groupID == scope.groupID
+    }
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
@@ -3318,15 +3994,17 @@ struct RootView: View {
                 let compactTabs = sidebarCollapsed || sidebarAvailable < 145
                 let dividerWidth = min(1, sidebarAvailable - tabSidebarWidth)
                 let remainingWidth = sidebarAvailable - tabSidebarWidth - dividerWidth
-                let showsAI = store.aiVisible && !store.isChatPage
+                let showsAI = scope.aiVisible && !scope.isChatPage
                 let preferredAIWidth = showsAI ? aiSize(sidebarAvailable) : 0
                 let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
-                let topBarHeight = Self.topBarHeight(chat: store.isChatPage)
+                let topBarHeight = Self.topBarHeight(chat: scope.isChatPage)
+                let tabRows = scope.rows
+                let tabHeight = CGFloat(tabRows.count) * TabSelectionRow.rowHeight
                 HStack(spacing: 0) {
-                    TabSidebar(store: store, compact: compactTabs, expansion: compactTabs ? 0 : 1,
-                               contentHeight: CGFloat(store.tabRows.count) * TabSelectionRow.rowHeight)
+                    TabSidebar(store: store, scope: scope, compact: compactTabs, expansion: compactTabs ? 0 : 1,
+                               contentHeight: tabHeight, targetContentHeight: tabHeight)
                         .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
-                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: store.tabRows)
+                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: tabRows)
                         .frame(width: tabSidebarWidth)
                         .clipped()
                     SidebarResizeHandle(changed: { translation in
@@ -3360,7 +4038,7 @@ struct RootView: View {
                                 sidebarCollapsed = false; sidebarWidth = 145
                             } else if !sidebarCollapsed { sidebarWidth = width }
                         }
-                    TabContentsWithSidebarInset(store: store, sidebarWidth: tabSidebarWidth)
+                    TabContentsWithSidebarInset(store: store, scope: scope, sidebarWidth: tabSidebarWidth)
                         .frame(width: remainingWidth - aiPanelWidth, height: geometry.size.height, alignment: .topLeading)
                         .clipped()
                     if showsAI { HStack(spacing: 0) {
@@ -3370,10 +4048,10 @@ struct RootView: View {
                         }, ended: { aiDragWidth = nil })
                             .frame(width: 7).padding(.horizontal, -3.5)
                             .accessibilityLabel("AI 侧栏宽度")
-                        AIChatSidebar(store: store, ai: store.ai, joinedPage: remainingWidth - aiPanelWidth > 1) {
-                            store.aiVisible = false
+                        AIChatSidebar(store: store, ai: store.ai, sourceTabID: scope.selected, joinedPage: remainingWidth - aiPanelWidth > 1) {
+                            scope.setAIVisible(false)
                         }
-                            .id(store.chatOwner)
+                            .id(store.chatOwner(for: scope.selected))
                             .frame(width: preferredAIWidth)
                     }.frame(width: aiPanelWidth, alignment: .leading)
                         .clipped()
@@ -3410,7 +4088,7 @@ struct RootView: View {
                 }.animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22),
                             value: sidebarCollapsed)
                     .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22),
-                               value: store.aiVisible)
+                               value: scope.aiVisible)
                     .transaction {
                         if liveSidebarWidth != nil || aiDragWidth != nil { $0.animation = nil; $0.disablesAnimations = true }
                     }
@@ -3419,7 +4097,7 @@ struct RootView: View {
         .buttonStyle(.plain).foregroundStyle(Style.ink).tint(Style.accent).preferredColorScheme(.light)
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
-            if store.confirmingUpdate, let release = store.availableUpdate {
+            if ownsWindowPresentation, store.confirmingUpdate, let release = store.availableUpdate {
                 UpdateConfirmationDialog(release: release,
                     cancel: { store.cancelUpdateConfirmation() },
                     confirm: { store.confirmUpdateInstall() })
@@ -3428,10 +4106,14 @@ struct RootView: View {
         }
         .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.16),
                    value: store.confirmingUpdate)
-        .sheet(isPresented: $store.adding) { AddSite(store: store) }
-        .sheet(item: $store.pendingPassword) { candidate in PasswordPrompt(store: store, candidate: candidate) }
-        .alert("提示", isPresented: Binding(get: { store.notice != nil && !store.adding },
-                                          set: { if !$0 { store.notice = nil } })) {
+        .sheet(isPresented: Binding(get: { ownsWindowPresentation && store.adding },
+                                    set: { if !$0 && ownsWindowPresentation { store.adding = false } })) { AddSite(store: store) }
+        .sheet(item: Binding(get: { store.pendingPasswordGroupID == scope.groupID ? store.pendingPassword : nil },
+                             set: { if store.pendingPasswordGroupID == scope.groupID { store.pendingPassword = $0 } })) {
+            candidate in PasswordPrompt(store: store, candidate: candidate)
+        }
+        .alert("提示", isPresented: Binding(get: { ownsWindowPresentation && store.notice != nil && !store.adding },
+                                          set: { if !$0 && ownsWindowPresentation { store.notice = nil } })) {
             Button("知道了") { store.notice = nil }
         } message: { Text(store.notice ?? "") }
     }
@@ -3485,12 +4167,39 @@ enum ScreenPlacement {
 }
 
 final class Panel: NSPanel {
+    private(set) var browserScope: WindowScope?
+    @MainActor static func browserWindow(scope: WindowScope, title: String) -> Panel {
+        let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 850, height: 660),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        panel.title = title
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(button)?.isHidden = true
+        }
+        panel.isMovableByWindowBackground = false
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.minSize = WindowToolbarFit.minimumWindowSize
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
+        panel.browserScope = scope
+        panel.contentView = RootHostingView(rootView: RootView(store: scope.store, scope: scope))
+        panel.bindTabFocus(to: scope.store, scope: scope)
+        return panel
+    }
     private weak var relocatedSheet: NSWindow?
     private var sheetDismissalFrame: NSRect?
     private var consumedAddressClick = false
+    var onWindowControl: (() -> Void)?
     private(set) var placement: (frame: NSRect, bounds: NSRect)?
 
     override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel:
+            onWindowControl?()
+        default: break
+        }
         if event.type == .leftMouseDown {
             consumedAddressClick = false
             if attachedSheet == nil, event.clickCount == 1,
@@ -3523,6 +4232,25 @@ final class Panel: NSPanel {
     func setPlacement(_ rect: NSRect, display: Bool) {
         if rect != frame, let attachedSheet { relocatedSheet = attachedSheet }
         setFrame(rect, display: display)
+    }
+
+    func fitToScreen(_ screen: NSScreen, near point: NSPoint? = nil) {
+        let bounds = screen.visibleFrame
+        let source = placement?.bounds ?? self.screen?.visibleFrame ?? bounds
+        let previous = source == bounds ? frame : placement?.frame ?? frame
+        let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
+        let fitted = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
+        let minimum = WindowToolbarFit.minimumWindowSize
+        minSize = NSSize(width: min(minimum.width, bounds.width), height: min(minimum.height, bounds.height))
+        maxSize = bounds.size
+        if frame != fitted { setPlacement(fitted, display: true) }
+        recordPlacement(in: bounds)
+    }
+
+    func anchorBelow(_ button: NSStatusBarButton?) {
+        guard let button, let window = button.window else { return }
+        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        setFrameOrigin(NSPoint(x: rect.maxX - frame.width, y: rect.minY - frame.height - 6))
     }
 
     override func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) {
@@ -3585,21 +4313,34 @@ final class Panel: NSPanel {
         return super.makeFirstResponder(responder)
     }
 
-    func bindTabFocus(to store: Store) {
-        selectedTab = store.selected
-        store.prepareTabSelection = { [weak self, weak store] in self?.captureFocus(for: store?.selected) }
-        store.prepareNavigation = { [weak self] in self?.endAddressEditing() }
-        store.selectionChanged = { [weak self, weak store] old, new in
+    private var scopedFocus: AnyCancellable?
+    func bindTabFocus(to store: Store, scope: WindowScope? = nil) {
+        let scope = scope ?? WindowScope(store: store)
+        selectedTab = scope.selected
+        let selectionChanged: (UUID?, UUID?) -> Void = { [weak self] old, new in
             self?.captureFocus(for: old)
             self?.selectedTab = new
             self?.pendingFieldSelection = nil
             guard let new else { return }
             DispatchQueue.main.async {
-                guard store?.selected == new else { return }
+                guard self?.selectedTab == new else { return }
                 self?.restoreFocus(for: new)
             }
         }
+        if let groupID = scope.groupID {
+            scopedFocus = store.$tabGroups.map { groups in groups.first { $0.id == groupID }?.selectedTabID }
+                .removeDuplicates().sink { [weak self] next in
+                    guard let self, self.selectedTab != next else { return }
+                    selectionChanged(self.selectedTab, next)
+                }
+        } else {
+            store.prepareTabSelection = { [weak self, weak store] in self?.captureFocus(for: store?.selected) }
+            store.prepareNavigation = { [weak self] in self?.endAddressEditing() }
+            store.selectionChanged = selectionChanged
+        }
     }
+
+    func prepareForTabSelection() { captureFocus(for: selectedTab) }
 
     private func captureFocus(for tab: UUID?) {
         guard let tab, let view = firstResponder as? NSView, view.window === self else { return }
@@ -3724,7 +4465,11 @@ final class Panel: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        if attachedSheet == nil { recordFocusLoss(statusItemPress: statusItemPressed?() ?? false) }
+        if attachedSheet == nil { recordStatusFocusLoss() }
+    }
+
+    func recordStatusFocusLoss() {
+        recordFocusLoss(statusItemPress: statusItemPressed?() ?? false)
     }
 
     func recordFocusLoss(statusItemPress: Bool) {
@@ -3736,19 +4481,20 @@ final class Panel: NSPanel {
         isVisible && !isHiding && focusedBeforeStatusClick
     }
 
-    func focusWindow() {
+    func focusWindow(recordControl: Bool = true) {
         if isMiniaturized { deminiaturize(nil) }
         makeKeyAndOrderFront(nil)
         focusedBeforeStatusClick = true
+        if recordControl { onWindowControl?() }
     }
 
-    func showAnimated() {
+    func showAnimated(recordControl: Bool = true) {
         transition += 1
         isHiding = false
         ignoresMouseEvents = false
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !isVisible || alphaValue <= 0 { alphaValue = reduce ? 1 : 0 }
-        focusWindow()
+        focusWindow(recordControl: recordControl)
         guard !reduce else { alphaValue = 1; return }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.28
@@ -3780,11 +4526,26 @@ final class Panel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     let store: Store
+    private let workspaceMenu = NSMenu(title: "分组")
     init(store: Store) { self.store = store; super.init() }
     override convenience init() { self.init(store: Store()) }
     var statusItem: NSStatusItem!
+    var statusItems: [UUID: NSStatusItem] = [:]
+    var detachedWindows: [UUID: DetachedGroupWindowController] = [:]
+    private var lastControlledGroupID: UUID? {
+        get { store.defaults.string(forKey: "lastControlledGroupID").flatMap(UUID.init(uuidString:)) }
+        set { store.defaults.set(newValue?.uuidString, forKey: "lastControlledGroupID") }
+    }
+    private var keyDetached: DetachedGroupWindowController? {
+        guard let key = NSApp.keyWindow else { return nil }
+        return detachedWindows.values.first { $0.window === key }
+    }
+    private var statusSubscriptions: Set<AnyCancellable> = []
+    private var statusMenuWorkspaceID: UUID?
+    private var statusMenuOwnerItem: NSStatusItem?
+    private var anchorStatusItem: NSStatusItem?
     var panel: Panel!
     let hotkeys = Hotkeys()
     private var hasWindowPlacement = false
@@ -3816,33 +4577,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applyDockVisibility(store.settings.showInDock)
         store.applyDockVisibility = { [weak self] show in self?.applyDockVisibility(show) }
         installMenu()
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = Self.statusImage()
-        statusItem.button?.toolTip = "Perch — 网页，轻轻停靠"
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(toggle)
-        statusItem.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
-        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 850, height: 660),
-                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                      backing: .buffered, defer: false)
-        panel.title = "Perch"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
-        panel.isMovableByWindowBackground = false
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.minSize = WindowToolbarFit.minimumWindowSize
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
-        panel.contentView = RootHostingView(rootView: RootView(store: store))
-        panel.bindTabFocus(to: store)
+        panel = Panel.browserWindow(scope: WindowScope(store: store), title: "Perch")
         hasWindowPlacement = panel.restorePlacement(from: store.defaults)
         panel.delegate = self
+        installStatusItems()
         NotificationCenter.default.addObserver(self, selector: #selector(screenConfigurationChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        panel.statusItemPressed = { [weak self] in self?.isPressingStatusItem() ?? false }
         store.changeWindow = { [weak self] in self?.updateWindowLevel() }
         store.restoreWindowPlacement = { [weak self] in self?.restoreImportedPlacement() }
         store.hideWindow = { [weak self] in self?.panel.hideAnimated() }
@@ -3854,19 +4594,217 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 else { try self.hotkeys.apply(self.store.settings) }
             } catch { self.store.notice = error.localizedDescription }
         }
-        hotkeys.action = { [weak self] id in
-            guard let self else { return }
-            if id == 1 { self.present(on: self.mouseScreen()) }
-            else if id == 3 { self.toggleWindow(on: self.mouseScreen()) }
-            else if self.panel.attachedSheet == nil { self.panel.hideAnimated() }
-        }
+        hotkeys.action = { [weak self] id in self?.handleWindowShortcut(id) }
         do { try hotkeys.apply(store.settings) }
         catch { store.notice = error.localizedDescription }
-        if store.settings.showWindowOnLaunch { show() }
+        if store.settings.showWindowOnLaunch { showMainWindow(recordControl: false) }
         // Isolated previews and self-checks must never contact GitHub or display update prompts.
         if store.defaults === UserDefaults.standard {
             store.startUpdateScheduling()
         }
+    }
+
+    func handleWindowShortcut(_ id: UInt32, on screen: NSScreen? = nil) {
+        guard (1...3).contains(id) else { return }
+        let screen = screen ?? mouseScreen()
+        let key = NSApp.isActive ? NSApp.keyWindow : nil
+        let focused = (key?.sheetParent ?? key) as? Panel
+        let activePanel = focused.flatMap { $0.isVisible && !$0.isHiding ? $0 : nil }
+        let groupID: UUID?
+        if let activePanel, activePanel === panel {
+            groupID = nil
+        } else if let focusedGroup = detachedWindows.first(where: { $0.value.panel === activePanel })?.key,
+                  store.isDetached(groupID: focusedGroup) {
+            groupID = focusedGroup
+        } else {
+            groupID = lastControlledGroupID
+        }
+        if let groupID, store.isDetached(groupID: groupID), let controller = detachedWindows[groupID] {
+            let window = controller.panel
+            window.onWindowControl?()
+            if id == 2 || (id == 3 && window.shouldHideForStatusClick() &&
+                          (screen == nil || window.screen?.frame == screen?.frame)) {
+                if window.attachedSheet == nil { controller.hide() }
+            } else {
+                controller.show(on: screen, anchor: statusItems[groupID]?.button)
+            }
+            return
+        }
+        panel.onWindowControl?()
+        if id == 2 {
+            if panel.attachedSheet == nil { panel.hideAnimated() }
+            return
+        }
+        if !panel.isVisible {
+            store.activateMRUContext()
+            syncStatusItems()
+        }
+        anchorStatusItem = store.activeWorkspaceID.flatMap { statusItems[$0] }
+        if id == 3 { toggleWindow(on: screen) }
+        else { present(on: screen) }
+    }
+
+    func installStatusItems() {
+        if let panel { bindStatusItemFocus(to: panel) }
+        syncStatusItems()
+        syncDetachedWindows(restoring: true)
+        // @Published emits during willSet; defer so the refresh reads the committed state.
+        store.$workspaces.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncStatusItems() }.store(in: &statusSubscriptions)
+        store.$tabGroups.map { $0.filter { $0.independentInBar && !$0.hidden } }
+            .removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.syncDetachedWindows()
+                self?.syncStatusItems()
+            }.store(in: &statusSubscriptions)
+        store.$tabs.receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.syncDetachedWindows()
+                self?.refreshStatusItems()
+            }.store(in: &statusSubscriptions)
+        store.$selected.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshStatusItems() }.store(in: &statusSubscriptions)
+        store.$icons.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshStatusItems() }.store(in: &statusSubscriptions)
+        store.$settings.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshStatusItems() }.store(in: &statusSubscriptions)
+        store.$activeWorkspaceID.receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncStatusItems() }.store(in: &statusSubscriptions)
+    }
+
+    // Each detached group owns one separate window; the main entry stays bound to the main window.
+    func syncDetachedWindows(restoring: Bool = false) {
+        let valid = Set(store.tabGroups.filter { $0.independentInBar && !$0.hidden }.map(\.id))
+        for (id, controller) in detachedWindows where !valid.contains(id) {
+            if lastControlledGroupID == id { lastControlledGroupID = nil }
+            controller.closeForRemoval()
+            detachedWindows.removeValue(forKey: id)
+        }
+        for group in store.tabGroups where group.independentInBar && !group.hidden {
+            if let existing = detachedWindows[group.id] {
+                existing.updateTitle()
+            } else {
+                let controller = DetachedGroupWindowController(store: store, groupID: group.id)
+                detachedWindows[group.id] = controller
+                bindStatusItemFocus(to: controller.panel, groupID: group.id)
+                // 启动只恢复分组入口；运行中主动独立显示仍会打开窗口。
+                if !restoring { controller.show() }
+            }
+        }
+    }
+
+    private var visibleBarEntryIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        if let active = store.activeWorkspaceID { ids.insert(active) }
+        for group in store.tabGroups where !group.hidden && group.independentInBar {
+            ids.insert(group.id)
+        }
+        return ids
+    }
+
+    private func syncStatusItems() {
+        let valid = visibleBarEntryIDs
+        for id in Array(statusItems.keys) where !valid.contains(id) {
+            if let item = statusItems.removeValue(forKey: id) {
+                NSStatusBar.system.removeStatusItem(item)
+            }
+        }
+        if let active = store.activeWorkspaceID, valid.contains(active), statusItems[active] == nil {
+            statusItems[active] = makeStatusItem()
+        }
+        for group in store.tabGroups where valid.contains(group.id) && group.id != store.activeWorkspaceID && statusItems[group.id] == nil {
+            statusItems[group.id] = makeStatusItem()
+        }
+        refreshStatusItems()
+    }
+
+    private func makeStatusItem() -> NSStatusItem {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked(_:))
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        return item
+    }
+
+    private func refreshStatusItems() {
+        for (id, item) in statusItems {
+            if let group = store.tabGroups.first(where: { $0.id == id && !$0.hidden && $0.independentInBar }),
+               id != store.activeWorkspaceID {
+                configureStatusItem(item, group: group)
+            } else if id == store.activeWorkspaceID {
+                let tab = store.tabs.first { $0.id == store.selected } ?? store.activeTab(in: store.activeWorkspace ?? Workspace())
+                item.button?.image = BarIconRenderer.image(for: tab, mode: store.settings.mainBarIconMode,
+                    symbol: store.settings.mainBarIconSymbol, defaults: store.defaults)
+                item.button?.imagePosition = .imageOnly
+                item.button?.imageScaling = .scaleProportionallyDown
+                let workspaceName = "Perch"
+                let title = tab.flatMap { $0.displayTitle.isEmpty ? nil : $0.displayTitle } ?? "没有打开的标签页"
+                item.button?.toolTip = "\(workspaceName) · \(title)"
+                item.button?.setAccessibilityLabel("\(workspaceName)，\(title)")
+            }
+        }
+        if let active = store.activeWorkspaceID.flatMap({ statusItems[$0] }) {
+            statusItem = active
+        } else if statusItem == nil, let first = statusItems.values.first {
+            statusItem = first
+        }
+    }
+
+    private func configureStatusItem(_ item: NSStatusItem, group: TabGroup) {
+        let tab = store.activeTab(forTabGroup: group.id)
+        item.button?.image = BarIconRenderer.image(for: tab, mode: store.barIconMode(for: group),
+                                                  symbol: group.barIconSymbol, defaults: store.defaults)
+        item.button?.imagePosition = .imageOnly
+        item.button?.imageScaling = .scaleProportionallyDown
+        let name = group.name.isEmpty ? "未命名分组" : group.name
+        let title = tab.flatMap { $0.displayTitle.isEmpty ? nil : $0.displayTitle } ?? "没有打开的标签页"
+        item.button?.toolTip = "\(name) · \(title)"
+        item.button?.setAccessibilityLabel("\(name)，\(title)")
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        guard statusMenuOwnerItem == nil,
+              let entry = statusItems.first(where: { $0.value.button === sender }) else { return }
+        let entryID = entry.key
+        let clickedScreen = mouseScreen()
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            statusMenuWorkspaceID = entryID
+            statusMenuOwnerItem = entry.value
+            menuScreen = clickedScreen
+            entry.value.menu = makeStatusMenu(workspaceID: entryID)
+            entry.value.button?.performClick(nil)
+            entry.value.menu = nil
+            menuScreen = nil
+            statusMenuWorkspaceID = nil
+            statusMenuOwnerItem = nil
+            return
+        }
+        openStatusEntry(entryID, screen: clickedScreen, item: entry.value)
+    }
+
+    private func openStatusEntry(_ id: UUID, screen: NSScreen?, item: NSStatusItem?) {
+        if let controller = detachedWindows[id] {
+            if controller.panel.shouldHideForStatusClick() { controller.hide() }
+            else { controller.show(on: screen, anchor: item?.button) }
+            return
+        }
+        openWorkspaceFromStatusItem(id, screen: screen, item: item)
+    }
+
+    private func openWorkspaceFromStatusItem(_ id: UUID, screen: NSScreen?, item: NSStatusItem?) {
+        guard store.workspaces.contains(where: { $0.id == id }) else { return }
+        if store.activeWorkspaceID == id, panel.isVisible, panel.shouldHideForStatusClick() {
+            panel.hideAnimated()
+            return
+        }
+        if store.activeWorkspaceID != id {
+            store.selectWorkspace(id)
+            syncStatusItems()
+        } else {
+            store.touchWorkspaceMRU(id)
+        }
+        anchorStatusItem = item
+        present(on: screen)
     }
 
     private func applyDockVisibility(_ show: Bool) {
@@ -3933,30 +4871,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.target = self; item.tag = number
         }
         navigation.submenu = navigationMenu; main.addItem(navigation)
+        workspaceMenu.delegate = self
+        workspaceMenu.autoenablesItems = false
+        let workspaceItem = NSMenuItem(title: "分组", action: nil, keyEquivalent: "")
+        workspaceItem.submenu = workspaceMenu
+        main.addItem(workspaceItem)
+        rebuildWorkspaceMenu()
         NSApp.mainMenu = main
     }
 
-    @objc func newTab() { guard !store.adding else { return }; store.newTab() }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === workspaceMenu { rebuildWorkspaceMenu() }
+    }
+
+    private func rebuildWorkspaceMenu() {
+        workspaceMenu.removeAllItems()
+        for workspace in store.workspaces {
+            let item = workspaceMenu.addItem(withTitle: workspace.name,
+                                             action: #selector(selectWorkspaceFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = workspace.id.uuidString
+            item.state = workspace.id == store.activeWorkspaceID ? .on : .off
+            if let tab = store.activeTab(in: workspace) {
+                item.image = SiteSilhouette.image(for: tab, defaults: store.defaults)
+                item.showImageIfSupported()
+            }
+        }
+        workspaceMenu.addItem(.separator())
+        let newItem = workspaceMenu.addItem(withTitle: "新建分组", action: #selector(newWorkspaceFromMenu), keyEquivalent: "n")
+        newItem.target = self
+        newItem.keyEquivalentModifierMask = [.command, .shift]
+        let splitItem = workspaceMenu.addItem(withTitle: "将当前标签页移入新分组",
+                                              action: #selector(moveCurrentTabToNewWorkspaceFromMenu), keyEquivalent: "")
+        splitItem.target = self
+        let moveItem = workspaceMenu.addItem(withTitle: "将当前标签页移到", action: nil, keyEquivalent: "")
+        let moveMenu = NSMenu(title: "将当前标签页移到")
+        moveMenu.autoenablesItems = false
+        for workspace in store.workspaces where workspace.id != store.activeWorkspaceID {
+            let item = moveMenu.addItem(withTitle: workspace.name,
+                                        action: #selector(moveCurrentTabFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = workspace.id.uuidString
+        }
+        moveItem.submenu = moveMenu
+        moveItem.isEnabled = store.selected != nil && !moveMenu.items.isEmpty
+        workspaceMenu.addItem(.separator())
+        let renameItem = workspaceMenu.addItem(withTitle: "重命名当前分组…",
+                                               action: #selector(renameWorkspaceFromMenu), keyEquivalent: "")
+        renameItem.target = self
+        let deleteItem = workspaceMenu.addItem(withTitle: "删除当前分组…",
+                                               action: #selector(deleteWorkspaceFromMenu(_:)), keyEquivalent: "")
+        deleteItem.target = self
+        deleteItem.isEnabled = store.workspaces.count > 1
+        styleDestructiveMenuItem(deleteItem)
+    }
+
+    @objc private func selectWorkspaceFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        store.selectWorkspace(id)
+        syncStatusItems()
+        if !panel.isVisible { show() }
+    }
+
+    @objc func newTab() {
+        guard !store.adding else { return }
+        if let detached = keyDetached { detached.newTab(); return }
+        store.newTab()
+    }
     @objc func closeTab() {
+        if let detached = keyDetached { detached.closeTab(); return }
         guard let window = NSApp.keyWindow else { return }
         if window !== panel { window.performClose(nil); return }
         guard !store.adding else { return }
         if let id = store.selected { store.close(id) }
     }
-    @objc func reopenTab() { guard !store.adding else { return }; store.reopen() }
-    @objc func settings() { if !store.adding { store.openSettings() } }
-    @objc func focusAddress() { NotificationCenter.default.post(name: .focusAddress, object: nil) }
-    private var activeBrowser: Browser? { panel?.attachedSheet == nil && !store.adding ? store.browser : nil }
-    @objc func reloadPage() { activeBrowser?.webView.reload() }
-    @objc func reloadFromOrigin() { activeBrowser?.webView.reloadFromOrigin() }
+    @objc func reopenTab() { guard !store.adding else { return }; store.reopen(groupID: keyDetached?.groupID) }
+    @objc func settings() { if !store.adding { store.openSettings(groupID: keyDetached?.groupID) } }
+    @objc func focusAddress() {
+        NotificationCenter.default.post(name: .focusAddress, object: keyDetached?.panel ?? panel)
+    }
+    private var activeBrowser: Browser? {
+        if let detached = keyDetached { return detached.selectedBrowser }
+        return panel?.attachedSheet == nil && !store.adding ? store.browser : nil
+    }
+    @objc func reloadPage() {
+        if let detached = keyDetached { detached.reload(); return }
+        activeBrowser?.webView.reload()
+    }
+    @objc func reloadFromOrigin() {
+        if let detached = keyDetached { detached.selectedBrowser?.webView.reloadFromOrigin(); return }
+        activeBrowser?.webView.reloadFromOrigin()
+    }
     private var navigationBrowser: Browser? {
+        if let detached = keyDetached { return detached.selectedBrowser }
         guard panel?.attachedSheet == nil, !store.adding,
               let id = store.selected else { return nil }
         return store.cachedBrowser(for: id)
     }
-    @objc func goBack() { navigationBrowser?.goBack() }
-    @objc func goForward() { navigationBrowser?.goForward() }
+    @objc func goBack() {
+        if let detached = keyDetached { detached.goBack(); return }
+        navigationBrowser?.goBack()
+    }
+    @objc func goForward() {
+        if let detached = keyDetached { detached.goForward(); return }
+        navigationBrowser?.goForward()
+    }
     @objc func bookmarkPage() {
+        if let detached = keyDetached, let browser = detached.selectedBrowser, let tabID = detached.selectedTabID {
+            store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
+            return
+        }
         if let browser = activeBrowser, let tabID = store.selected {
             store.editCurrentBookmark(title: browser.title, address: browser.address, tabID: tabID)
         }
@@ -3965,56 +4989,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func findNext() { activeBrowser?.find() }
     @objc func findPrevious() { activeBrowser?.find(backward: true) }
     private func changePageZoom(_ step: Int) {
+        if let detached = keyDetached, let tabID = detached.selectedTabID {
+            store.pageZoom.change(step, key: store.zoomKey(for: tabID) ?? PageZoom.home)
+            return
+        }
         guard panel?.attachedSheet == nil, !store.adding, let key = store.selectedZoomKey else { return }
         store.pageZoom.change(step, key: key)
     }
     @objc func zoomIn() { changePageZoom(1) }
     @objc func zoomOut() { changePageZoom(-1) }
     @objc func resetZoom() { changePageZoom(0) }
-    @objc func nextTab() { switchTab(by: 1) }
-    @objc func previousTab() { switchTab(by: -1) }
+    @objc func nextTab() {
+        if let detached = keyDetached { detached.nextTab(by: 1); return }
+        switchTab(by: 1)
+    }
+    @objc func previousTab() {
+        if let detached = keyDetached { detached.nextTab(by: -1); return }
+        switchTab(by: -1)
+    }
     private func switchTab(by offset: Int) {
+        let visible = store.activeWorkspaceTabs
         guard !store.adding, panel?.attachedSheet == nil,
-              let index = store.tabs.firstIndex(where: { $0.id == store.selected }), !store.tabs.isEmpty else { return }
-        store.activate(store.tabs[(index + offset + store.tabs.count) % store.tabs.count].id)
+              let index = visible.firstIndex(where: { $0.id == store.selected }), !visible.isEmpty else { return }
+        store.activate(visible[(index + offset + visible.count) % visible.count].id)
     }
     @objc func numberedTab(_ sender: NSMenuItem) {
-        guard !store.adding, panel?.attachedSheet == nil, !store.tabs.isEmpty else { return }
-        let index = sender.tag == 9 ? store.tabs.count - 1 : sender.tag - 1
-        if store.tabs.indices.contains(index) { store.activate(store.tabs[index].id) }
-    }
-    @objc func toggle() {
-        let clickedScreen = mouseScreen()
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            statusItem.menu = makeStatusMenu()
-            menuScreen = clickedScreen
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
-            menuScreen = nil
+        let visible = store.activeWorkspaceTabs
+        if let detached = keyDetached {
+            detached.numberedTab(sender.tag == 9 ? store.tabs.filter { $0.groupID == detached.groupID }.count - 1 : sender.tag - 1)
             return
         }
-        toggleWindow(on: clickedScreen)
+        guard !store.adding, panel?.attachedSheet == nil, !visible.isEmpty else { return }
+        let index = sender.tag == 9 ? visible.count - 1 : sender.tag - 1
+        if visible.indices.contains(index) { store.activate(visible[index].id) }
     }
-    func makeStatusMenu() -> NSMenu {
+    @objc func toggle() {
+        toggleWindow(on: mouseScreen())
+    }
+
+    private var menuTargetWorkspaceID: UUID? {
+        statusMenuWorkspaceID ?? store.activeWorkspaceID
+    }
+
+    func makeStatusMenu(workspaceID: UUID? = nil) -> NSMenu {
+        let entryID = workspaceID ?? store.activeWorkspaceID
+        if let entryID,
+           store.tabGroups.contains(where: { $0.id == entryID && !$0.hidden && $0.independentInBar }) {
+            return makeTabGroupStatusMenu(groupID: entryID).alignContextMenuIcons()
+        }
+        return makeWorkspaceStatusMenu(workspaceID: entryID).alignContextMenuIcons()
+    }
+
+    private func makeWorkspaceStatusMenu(workspaceID: UUID?) -> NSMenu {
         let menu = NSMenu()
-        func add(_ title: String, _ action: Selector, _ symbol: String?, key: String = "") {
+        menu.autoenablesItems = false
+        let targetID = workspaceID ?? store.activeWorkspaceID
+        let workspace = store.workspaces.first { $0.id == targetID }
+        let visibleHere = panel?.isVisible == true && store.activeWorkspaceID == targetID
+        @discardableResult
+        func add(_ title: String, _ action: Selector?, _ symbol: String?, key: String = "") -> NSMenuItem {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
             item.target = self
             item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             item.showImageIfSupported()
+            return item
         }
-        add(panel.isVisible ? "收起 Perch" : "打开 Perch", #selector(toggleFromStatusMenu), "macwindow")
+        add(visibleHere ? "收起 Perch" : "打开 Perch",
+            #selector(toggleFromStatusMenu), "macwindow")
+        add("菜单栏图标", nil, "square.grid.2x2").submenu = makeBarIconMenu(group: nil)
         add("新建标签页", #selector(newTabFromStatusMenu), "plus", key: "t")
+        add("新建分组", #selector(newWorkspaceFromMenu), "folder.badge.plus")
+        add("将当前标签页移入新分组", #selector(moveCurrentTabToNewWorkspaceFromMenu), nil)
+        if let workspace, workspace.id != store.activeWorkspaceID, store.selected != nil {
+            add("将当前标签页移到此分组", #selector(moveCurrentTabFromMenu(_:)), nil)
+        }
+        menu.addItem(.separator())
+        if workspace != nil {
+            add("重命名分组…", #selector(renameWorkspaceFromMenu), "pencil")
+            let closeItem = add("关闭分组", #selector(closeWorkspaceFromMenu(_:)), "xmark.rectangle")
+            closeItem.representedObject = targetID?.uuidString
+            closeItem.isEnabled = store.workspaces.count > 1
+            let deleteItem = add("删除分组…", #selector(deleteWorkspaceFromMenu(_:)), "trash")
+            deleteItem.isEnabled = store.workspaces.count > 1
+            deleteItem.representedObject = targetID?.uuidString
+            styleDestructiveMenuItem(deleteItem)
+        }
         menu.addItem(.separator())
         add("下载记录", #selector(downloadsFromStatusMenu), nil)
-        menu.items.last?.image = ToolbarIcon.nativeDownloadImage
-        menu.items.last?.showImageIfSupported()
-        add("历史记录", #selector(historyFromStatusMenu), "clock.arrow.circlepath")
-        add("设置", #selector(settingsFromStatusMenu), "gearshape")
+        add("历史记录", #selector(historyFromStatusMenu), nil)
+        add("设置", #selector(settingsFromStatusMenu), nil)
         menu.addItem(.separator())
         add(store.pinned ? "取消窗口置顶" : "窗口置顶", #selector(pinFromStatusMenu), nil)
-        menu.items.last?.image = store.pinned ? ToolbarIcon.nativePinnedImage : ToolbarIcon.nativePinImage
-        menu.items.last?.showImageIfSupported()
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -4022,19 +5087,280 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         quit.showImageIfSupported()
         return menu
     }
+
+    private func makeTabGroupStatusMenu(groupID: UUID) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let group = store.tabGroups.first { $0.id == groupID && !$0.hidden }
+        let name = group.map { $0.name.isEmpty ? "未命名分组" : $0.name } ?? "分组"
+        let windowVisible = detachedWindows[groupID]?.window.isVisible == true
+        @discardableResult
+        func add(_ title: String, _ action: Selector?, _ symbol: String?, key: String = "") -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            item.showImageIfSupported()
+            return item
+        }
+        let openItem = add(windowVisible ? "收起 \(name)" : "打开 \(name)",
+                           #selector(toggleGroupFromStatusMenu(_:)), "macwindow")
+        openItem.representedObject = groupID.uuidString
+        let newTabItem = add("新建标签页", #selector(newTabInGroupFromStatusMenu(_:)), "plus", key: "t")
+        newTabItem.representedObject = groupID.uuidString
+        add("菜单栏图标", nil, "square.grid.2x2").submenu = makeBarIconMenu(group: group)
+        menu.addItem(.separator())
+        let renameItem = add("重命名分组…", #selector(renameTabGroupFromMenu(_:)), "pencil")
+        renameItem.representedObject = groupID.uuidString
+        let closeItem = add("关闭分组", #selector(closeTabGroupFromMenu(_:)), "xmark.rectangle")
+        closeItem.representedObject = groupID.uuidString
+        let deleteItem = add("删除分组…", #selector(deleteTabGroupFromMenu(_:)), "trash")
+        deleteItem.representedObject = groupID.uuidString
+        styleDestructiveMenuItem(deleteItem)
+        menu.addItem(.separator())
+        add("下载记录", #selector(downloadsFromStatusMenu), nil)
+        add("历史记录", #selector(historyFromStatusMenu), nil)
+        add("设置", #selector(settingsFromStatusMenu), nil)
+        menu.addItem(.separator())
+        add(group?.windowPinned == true ? "取消窗口置顶" : "窗口置顶",
+            #selector(pinGroupFromStatusMenu(_:)), nil).representedObject = groupID.uuidString
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: "退出 Perch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        quit.image = NSImage(systemSymbolName: "rectangle.portrait.and.arrow.right", accessibilityDescription: nil)
+        quit.showImageIfSupported()
+        return menu
+    }
+
     @objc private func toggleFromStatusMenu() {
+        if let target = menuTargetWorkspaceID, target != store.activeWorkspaceID,
+           store.workspaces.contains(where: { $0.id == target }) {
+            store.selectWorkspace(target)
+            syncStatusItems()
+            anchorStatusItem = statusItems[target]
+            present(on: menuScreen ?? mouseScreen())
+            return
+        }
         if panel.isVisible { panel.hideAnimated() } else { show() }
     }
+
+    @objc private func toggleGroupFromStatusMenu(_ sender: NSMenuItem) {
+        guard let groupID = resolvedMenuGroupID(sender) else { return }
+        detachedWindows[groupID]?.toggle()
+    }
+
     private func openFromStatusMenu(_ action: () -> Void) {
-        show()
+        if let target = statusMenuWorkspaceID, store.workspaces.contains(where: { $0.id == target }),
+           target != store.activeWorkspaceID {
+            store.selectWorkspace(target)
+        }
+        anchorStatusItem = statusMenuWorkspaceID.flatMap { statusItems[$0] }
+            ?? store.activeWorkspaceID.flatMap { statusItems[$0] } ?? statusItems.values.first
+        revealAfterSelection()
         guard !store.adding, panel.attachedSheet == nil else { return }
         action()
     }
+
+    private func revealAfterSelection() {
+        if panel.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.showAnimated()
+        } else {
+            present(on: menuScreen ?? mouseScreen())
+        }
+    }
+
+    private func promptWorkspaceName(current: String, title: String) -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "最多 40 个字符。"
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = current
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : String(name.prefix(40))
+    }
+
+    private func styleDestructiveMenuItem(_ item: NSMenuItem) {
+        item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+            .foregroundColor: NSColor.systemRed,
+            .font: NSFont.menuFont(ofSize: 0)
+        ])
+    }
+
+    private func resolvedMenuWorkspaceID(_ sender: Any? = nil) -> UUID? {
+        if let raw = (sender as? NSMenuItem)?.representedObject as? String,
+           let id = UUID(uuidString: raw), store.workspaces.contains(where: { $0.id == id }) {
+            return id
+        }
+        let target = menuTargetWorkspaceID
+        return target.flatMap { id in store.workspaces.contains(where: { $0.id == id }) ? id : nil }
+    }
+
+    private func resolvedMenuGroupID(_ sender: Any? = nil) -> UUID? {
+        if let raw = (sender as? NSMenuItem)?.representedObject as? String,
+           let id = UUID(uuidString: raw), store.tabGroups.contains(where: { $0.id == id }) {
+            return id
+        }
+        if let target = statusMenuWorkspaceID, store.tabGroups.contains(where: { $0.id == target && !$0.hidden }) {
+            return target
+        }
+        return nil
+    }
+
+    @objc private func closeWorkspaceFromMenu(_ sender: NSMenuItem) {
+        guard let target = resolvedMenuWorkspaceID(sender) else { return }
+        store.closeWorkspace(target)
+    }
+
+    @objc private func newWorkspaceFromMenu() {
+        guard !store.adding else { return }
+        _ = store.createWorkspace()
+        show()
+    }
+
+    @objc private func moveCurrentTabToNewWorkspaceFromMenu() {
+        guard !store.adding else { return }
+        if store.selected == nil { _ = store.createWorkspace() }
+        else { _ = store.moveCurrentTabToNewWorkspace() }
+        show()
+    }
+
+    @objc private func moveCurrentTabFromMenu(_ sender: Any?) {
+        guard !store.adding, let tabID = store.selected else { return }
+        let raw = (sender as? NSMenuItem)?.representedObject as? String
+        guard let target = raw.flatMap(UUID.init(uuidString:)) ?? statusMenuWorkspaceID else { return }
+        store.moveTab(tabID, to: target)
+        show()
+    }
+
+    @objc private func renameWorkspaceFromMenu() {
+        guard let target = menuTargetWorkspaceID,
+              let workspace = store.workspaces.first(where: { $0.id == target }),
+              let name = promptWorkspaceName(current: workspace.name, title: "重命名分组") else { return }
+        store.renameWorkspace(workspace.id, name: name)
+    }
+
+    @objc private func deleteWorkspaceFromMenu(_ sender: Any? = nil) {
+        guard let target = resolvedMenuWorkspaceID(sender),
+              let workspace = store.workspaces.first(where: { $0.id == target }) else { return }
+        guard store.workspaces.count > 1 else {
+            store.notice = "至少保留一个分组。"
+            return
+        }
+        let tabCount = store.tabs(in: workspace.id).count
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "删除分组「\(workspace.name)」？"
+        alert.informativeText = tabCount > 0
+            ? "其中的 \(tabCount) 个标签页会被关闭，菜单栏图标也会移除。"
+            : "它的菜单栏图标会被移除。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.deleteWorkspace(workspace.id)
+    }
+
+    @objc private func newTabInGroupFromStatusMenu(_ sender: NSMenuItem) {
+        guard let groupID = resolvedMenuGroupID(sender) else { return }
+        if let controller = detachedWindows[groupID] {
+            controller.newTab()
+        } else {
+            store.setTabGroupIndependent(groupID, true)
+            detachedWindows[groupID]?.newTab()
+        }
+    }
+
+    private func makeBarIconMenu(group: TabGroup?) -> NSMenu {
+        let menu = NSMenu()
+        let current = group.map { store.barIconMode(for: $0) } ?? store.settings.mainBarIconMode
+        let target = group?.id.uuidString ?? ""
+        for (title, mode) in [("标签页剪影", BarIconMode.silhouette), ("默认图标", .defaultIcon)] {
+            let item = menu.addItem(withTitle: title, action: #selector(setGroupBarIconModeFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [target, mode.rawValue]
+            item.state = current == mode ? .on : .off
+        }
+        let picker = menu.addItem(withTitle: "从图标库选择…", action: #selector(chooseGroupIconFromMenu(_:)), keyEquivalent: "")
+        picker.target = self
+        picker.representedObject = target
+        picker.state = current == .fixed ? .on : .off
+        return menu
+    }
+
+    @objc private func setGroupBarIconModeFromMenu(_ sender: NSMenuItem) {
+        guard let args = sender.representedObject as? [String], args.count == 2,
+              let mode = BarIconMode(rawValue: args[1]) else { return }
+        if let groupID = UUID(uuidString: args[0]) { store.setTabGroupBarIcon(groupID, mode: mode) }
+        else if args[0].isEmpty { store.setMainBarIcon(mode) }
+    }
+
+    @objc private func chooseGroupIconFromMenu(_ sender: NSMenuItem) {
+        if (sender.representedObject as? String) == "" { store.chooseMainBarIcon(); return }
+        guard let groupID = resolvedMenuGroupID(sender),
+              let group = store.tabGroups.first(where: { $0.id == groupID }) else { return }
+        let current = group.barIconMode == .fixed ? group.barIconSymbol : nil
+        IconLibraryPicker.present(currentSymbol: current) { [weak self] symbol in
+            self?.store.setTabGroupBarIcon(groupID, mode: .fixed, symbol: symbol)
+        }
+    }
+
+    @objc private func renameTabGroupFromMenu(_ sender: NSMenuItem) {
+        guard let groupID = resolvedMenuGroupID(sender),
+              let group = store.tabGroups.first(where: { $0.id == groupID }),
+              let name = promptWorkspaceName(current: group.name, title: "重命名分组") else { return }
+        store.editTabGroup(groupID, name: name)
+    }
+
+    @objc private func closeTabGroupFromMenu(_ sender: NSMenuItem) {
+        guard let groupID = resolvedMenuGroupID(sender) else { return }
+        store.setTabGroupIndependent(groupID, false)
+    }
+
+    @objc private func deleteTabGroupFromMenu(_ sender: NSMenuItem) {
+        guard let groupID = resolvedMenuGroupID(sender),
+              let group = store.tabGroups.first(where: { $0.id == groupID }) else { return }
+        let name = group.name.isEmpty ? "未命名分组" : group.name
+        let tabCount = store.tabs(inGroup: groupID).count
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "删除分组「\(name)」？"
+        alert.informativeText = tabCount > 0
+            ? "其中的 \(tabCount) 个标签页会被关闭，菜单栏图标也会移除。"
+            : "它的菜单栏图标会被移除。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.deleteTabGroup(groupID)
+    }
+
     @objc private func newTabFromStatusMenu() { openFromStatusMenu { newTab() } }
-    @objc private func downloadsFromStatusMenu() { openFromStatusMenu { store.openDownloads() } }
-    @objc private func historyFromStatusMenu() { openFromStatusMenu { store.openHistory() } }
-    @objc private func settingsFromStatusMenu() { openFromStatusMenu { settings() } }
+    @objc private func downloadsFromStatusMenu() {
+        if let group = statusMenuWorkspaceID.flatMap({ detachedWindows[$0] }) {
+            group.show(); store.openDownloads(groupID: group.groupID)
+        } else { openFromStatusMenu { store.openDownloads() } }
+    }
+    @objc private func historyFromStatusMenu() {
+        if let group = statusMenuWorkspaceID.flatMap({ detachedWindows[$0] }) {
+            group.show(); store.openHistory(groupID: group.groupID)
+        } else { openFromStatusMenu { store.openHistory() } }
+    }
+    @objc private func settingsFromStatusMenu() {
+        if let group = statusMenuWorkspaceID.flatMap({ detachedWindows[$0] }) {
+            group.show(); store.openSettings(groupID: group.groupID)
+        } else { openFromStatusMenu { store.openSettings() } }
+    }
     @objc private func pinFromStatusMenu() { store.pinned.toggle(); updateWindowLevel() }
+    @objc private func pinGroupFromStatusMenu(_ sender: NSMenuItem) {
+        guard let id = resolvedMenuGroupID(sender) else { return }
+        WindowScope(store: store, groupID: id).togglePin()
+    }
 
     func toggleWindow(on target: NSScreen? = nil) {
         if let target, target.frame != currentScreen()?.frame {
@@ -4048,25 +5374,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func isPressingStatusItem() -> Bool {
-        guard NSEvent.pressedMouseButtons & 1 != 0 ||
-                NSApp.currentEvent?.type == .leftMouseDown ||
-                NSApp.currentEvent?.type == .leftMouseUp else { return false }
-        return statusItemContains(NSEvent.mouseLocation)
+    private func bindStatusItemFocus(to panel: Panel, groupID: UUID? = nil) {
+        panel.onWindowControl = { [weak self] in
+            guard let self, self.lastControlledGroupID != groupID else { return }
+            self.lastControlledGroupID = groupID
+        }
+        panel.statusItemPressed = { [weak self] in
+            guard NSEvent.pressedMouseButtons & 1 != 0 ||
+                    NSApp.currentEvent?.type == .leftMouseDown ||
+                    NSApp.currentEvent?.type == .leftMouseUp else { return false }
+            return self?.statusItemContains(NSEvent.mouseLocation, groupID: groupID) ?? false
+        }
     }
 
-    func statusItemContains(_ point: NSPoint) -> Bool {
-        guard let window = statusItem?.button?.window else { return false }
-        // The native status item extends past its inset button to the screen's top edge.
+    func statusItemContains(_ point: NSPoint, groupID: UUID? = nil) -> Bool {
+        let item = groupID == nil ? statusItem : groupID.flatMap { statusItems[$0] }
+        guard let window = item?.button?.window else { return false }
+        // 原生菜单栏项比内嵌按钮更高，点击屏幕顶边也必须算命中。
         return NSMouseInRect(point, window.frame, false)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        panel?.recordFocusLoss(statusItemPress: isPressingStatusItem())
+        panel?.recordStatusFocusLoss()
+        for controller in detachedWindows.values {
+            controller.panel.recordStatusFocusLoss()
+        }
     }
 
     @objc func show() {
-        present(on: menuScreen)
+        showMainWindow()
+    }
+
+    private func showMainWindow(recordControl: Bool = true) {
+        if !panel.isVisible {
+            store.activateMRUContext()
+            syncStatusItems()
+        }
+        anchorStatusItem = store.activeWorkspaceID.flatMap { statusItems[$0] } ?? statusItems.values.first ?? anchorStatusItem
+        present(on: menuScreen, recordControl: recordControl)
     }
 
     private func mouseScreen() -> NSScreen? {
@@ -4082,18 +5427,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } ?? NSScreen.main
     }
 
-    private func present(on target: NSScreen?) {
+    private func present(on target: NSScreen?, recordControl: Bool = true) {
         applyPendingPlacement()
         let followMouse = store.settings.followMouseOnShow
-        if !followMouse && !hasWindowPlacement, let button = statusItem.button, let window = button.window {
-            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-            panel.setFrameOrigin(NSPoint(x: rect.maxX - panel.frame.width, y: rect.minY - panel.frame.height - 6))
-        }
+        let anchorButton = (anchorStatusItem ?? statusItem)?.button
+        if !followMouse && !hasWindowPlacement { panel.anchorBelow(anchorButton) }
         clampToScreen(on: followMouse ? mouseScreen() : target, near: followMouse ? NSEvent.mouseLocation : nil)
         hasWindowPlacement = true
         saveWindowPlacement()
         NSApp.activate(ignoringOtherApps: true)
-        panel.showAnimated()
+        panel.showAnimated(recordControl: recordControl)
+        anchorStatusItem = nil
     }
 
     func clampToScreen(on target: NSScreen? = nil, near point: NSPoint? = nil) {
@@ -4101,17 +5445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let screen = target ?? currentScreen() else { return }
         fittingScreen = true
         defer { fittingScreen = false }
-        let bounds = screen.visibleFrame
-        // Screen-change notifications arrive after AppKit has moved the window onto the new screen.
-        let source = panel.placement?.bounds ?? currentScreen()?.visibleFrame ?? bounds
-        let previous = source == bounds ? panel.frame : panel.placement?.frame ?? panel.frame
-        let mapped = ScreenPlacement.fit(previous, from: source, to: bounds)
-        let frame = point.map { ScreenPlacement.nearMouse($0, size: mapped.size, in: bounds) } ?? mapped
-        let minimum = WindowToolbarFit.minimumWindowSize
-        panel.minSize = NSSize(width: min(minimum.width, bounds.width), height: min(minimum.height, bounds.height))
-        panel.maxSize = bounds.size
-        if panel.frame != frame { panel.setPlacement(frame, display: true) }
-        panel.recordPlacement(in: bounds)
+        panel.fitToScreen(screen, near: point)
     }
 
     @objc private func screenConfigurationChanged() {
@@ -4489,6 +5823,20 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         setbuf(stdout, nil)
         // Activate only after AppKit has finished launching the CLI process.
         _ = LayoutSelfCheck(preview: CommandLine.arguments.contains("--ui-preview"))
+    }
+    app.run()
+} else if CommandLine.arguments.contains("--workspace-status-self-test") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    Task { @MainActor in
+        setbuf(stdout, nil)
+        do {
+            try await WorkspaceStatusSelfCheck.run()
+            exit(0)
+        } catch {
+            fputs("FAIL: \(error)\n", stderr)
+            exit(1)
+        }
     }
     app.run()
 } else if CommandLine.arguments.contains("--window-self-test") {

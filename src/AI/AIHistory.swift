@@ -1337,7 +1337,7 @@ struct AIHistoryList: NSViewRepresentable {
                     item.showImageIfSupported(); menu.addItem(item)
                 }
                 menu.autoenablesItems = false
-                return menu
+                return menu.alignContextMenuIcons()
             }
             guard let session = entry.session else { return nil }
             menuSelection = Set(table.selectedRowIndexes.compactMap { rows[$0].session?.id })
@@ -1373,7 +1373,7 @@ struct AIHistoryList: NSViewRepresentable {
             remove.image = NSImage(systemSymbolName: parent.archived ? "trash" : "archivebox", accessibilityDescription: nil)
             remove.target = self; menu.addItem(remove)
             for item in menu.items { item.showImageIfSupported() }
-            return menu
+            return menu.alignContextMenuIcons()
         }
         @objc func toggleDirectoryPin(_ sender: NSMenuItem) {
             guard let group = sender.representedObject as? AIHistoryGroup else { return }

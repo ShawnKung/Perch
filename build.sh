@@ -49,7 +49,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   "$ROOT/src/AI/AIHistory.swift" "$ROOT/src/AI/AIChatPage.swift" "$ROOT/src/AI/AIViews.swift" \
   "$ROOT/src/App/Library.swift" "$ROOT/src/App/UpdateCheck.swift" "$ROOT/src/App/UpdateInstall.swift" "$ROOT/src/Browser/Bookmarks.swift" "$ROOT/src/Browser/LinkPreview.swift" \
   "$ROOT/src/Browser/Passwords.swift" "$ROOT/src/Browser/ScrollRouting.swift" "$ROOT/src/Browser/AddressSuggestions.swift" \
-  "$ROOT/src/Browser/NativeTabs.swift" "$ROOT/src/Browser/DragPreview.swift" "$ROOT/src/Browser/HomePage.swift" "$ROOT/src/Browser/TabContents.swift" "$ROOT/src/Browser/Favicon.swift" "$ROOT/src/Browser/ImportView.swift" \
+  "$ROOT/src/Browser/NativeTabs.swift" "$ROOT/src/Browser/DragPreview.swift" "$ROOT/src/Browser/HomePage.swift" "$ROOT/src/Browser/TabContents.swift" "$ROOT/src/Browser/Favicon.swift" "$ROOT/src/Browser/SiteSilhouette.swift" "$ROOT/src/App/BarIcon.swift" "$ROOT/src/App/DetachedGroupWindow.swift" "$ROOT/src/App/WindowScope.swift" "$ROOT/src/Browser/ImportView.swift" \
   "${ENTRY_SOURCES[@]}" \
   -framework AppKit -framework SwiftUI -framework WebKit -framework PDFKit -framework Carbon -framework ServiceManagement -framework Security -lsqlite3 \
   -o "$APP/Contents/MacOS/Perch"

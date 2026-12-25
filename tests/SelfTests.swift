@@ -76,6 +76,89 @@ enum SelfTests {
         }
         print("PASS: bounded suggestions, strict bookmark priority, sparse history fallback, Unicode multiword matching, URL deduplication and invalid URL rejection")
     }
+    @MainActor
+    static func workspaces() throws {
+        let suite = "dev.perch.workspace-tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        precondition(store.workspaces.count == 1 && store.activeWorkspaceID == store.workspaces[0].id)
+        precondition(!store.workspaces[0].independentInBar, "Groups must not be independently shown in the bar by default")
+        let first = store.workspaces[0].id
+        store.newTab(title: "A1"); let a1 = store.selected!
+        store.newTab(title: "A2"); let a2 = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a1, a2])
+        let second = store.createWorkspace(name: "工作", moving: a2)
+        precondition(store.activeWorkspaceID == second && store.selected == a2)
+        precondition(!(store.workspaces.first { $0.id == second }?.independentInBar ?? true),
+                     "New groups must not independently appear in the bar by default")
+        precondition(store.tabs(in: first).map(\.id) == [a1] && store.tabs(in: second).map(\.id) == [a2])
+        store.setWorkspaceIndependent(second, true)
+        precondition(store.workspaces.first { $0.id == second }?.independentInBar == true)
+        store.selectWorkspace(first)
+        precondition(store.activeWorkspaceID == first && store.selected == a1)
+        precondition(store.mruWorkspaceIDs.first == first)
+        store.activate(a2)
+        precondition(store.activeWorkspaceID == second && store.selected == a2)
+        precondition(store.mruWorkspaceIDs.first == second, "Cross-workspace activation must promote MRU")
+        store.newTab(title: "B2"); let b2 = store.selected!
+        store.activate(a2)
+        store.close(a2)
+        precondition(store.activeWorkspaceID == second && store.selected == b2,
+                     "Closing within a workspace must select its remaining tab, not another workspace's tab")
+        let restored = Store(defaults: defaults)
+        precondition(restored.workspaces.map(\.name) == ["分组 1", "工作"])
+        precondition(restored.activeWorkspaceID == second && restored.selected == b2)
+        precondition(restored.mruWorkspaceIDs.first == second)
+        precondition(restored.workspaces.first { $0.id == second }?.independentInBar == true)
+        let third = store.createWorkspace(name: "临时", moving: b2)
+        precondition(store.tabs(in: third).map(\.id) == [b2] && store.tabs(in: second).isEmpty)
+        store.selectWorkspace(first)
+        store.newTab(title: "A3"); let a3 = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a1, a3])
+        precondition(store.previewMovingTab(a1, to: 2, groupID: nil)?.map(\.id) == [a3, a1])
+        store.moveTab(a1, to: 2, groupID: nil)
+        precondition(store.tabs(in: first).map(\.id) == [a3, a1])
+        precondition(store.tabs(in: third).map(\.id) == [b2], "Reordering one workspace must preserve another workspace's tabs")
+        let deleted = Set(store.tabs(in: first).map(\.id))
+        store.deleteWorkspace(first)
+        precondition(!store.workspaces.contains { $0.id == first })
+        precondition(store.tabs.allSatisfy { !deleted.contains($0.id) })
+        precondition(store.tabs(in: third).map(\.id) == [b2])
+        precondition(!store.mruWorkspaceIDs.contains(first))
+        store.closeWorkspace(second)
+        precondition(store.workspaces.first { $0.id == second }?.independentInBar == false)
+        precondition(store.tabs(in: third).map(\.id) == [b2])
+        store.closeWorkspace(third)
+        precondition(store.activeWorkspaceID == second, "Closing the active group must switch to another group")
+        precondition(store.tabs(in: third).map(\.id) == [b2], "Closing a group must preserve its tabs")
+        precondition(store.workspaces.first { $0.id == third }?.independentInBar == false)
+        let afterClose = Store(defaults: defaults)
+        precondition(afterClose.workspaces.map(\.name) == ["工作", "临时"])
+        precondition(afterClose.tabs(in: third).map(\.id) == [b2])
+        precondition(afterClose.activeWorkspaceID == second)
+        let home = SiteSilhouette.image(for: Tab(title: "首页", address: ""), defaults: defaults)
+        precondition(home.isTemplate && home.size.width > 0 && home.size.height > 0)
+        let web = Tab(title: "Example", address: "https://silhouette-fixture.invalid/")
+        let fallback = SiteSilhouette.image(for: web, defaults: defaults)
+        precondition(fallback.isTemplate && fallback.size.width > 0 && fallback.size.height > 0)
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 32, height: 32).fill()
+        NSColor.black.setFill(); NSBezierPath(ovalIn: NSRect(x: 8, y: 8, width: 16, height: 16)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let favicon = FaviconLoader.decode(bitmap.representation(using: .png, properties: [:])!)!
+        FaviconCache.save(favicon, for: web.address, defaults: defaults)
+        let silhouette = SiteSilhouette.image(for: web, defaults: defaults)
+        precondition(silhouette.isTemplate && silhouette.size == NSSize(width: 18, height: 18))
+        precondition(silhouette.cgImage(forProposedRect: nil, context: nil, hints: nil)?.width == 36,
+                     "Cached favicons must become a 36px template silhouette")
+        print("PASS: workspace scoping, MRU routing, close fallback, restart persistence, cross-workspace drag preservation, deletion and silhouette generation")
+    }
+
     @MainActor static func tabContents() throws {
         let suite = "dev.perch.content-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -170,6 +253,7 @@ enum SelfTests {
         try addressSuggestions()
         try databaseSnapshot()
         try tabContents()
+        try workspaces()
         try bookmarkOrdering()
         let source = NSRect(x: 0, y: 25, width: 1440, height: 875)
         let target = NSRect(x: -1920, y: 100, width: 1920, height: 1040)
@@ -4610,6 +4694,277 @@ final class WindowSelfCheck {
                 }
             }
         }
+    }
+}
+
+@MainActor
+enum WorkspaceStatusSelfCheck {
+    private static func checkLaunchVisibility() async throws {
+        let previousMenu = NSApp.mainMenu
+        defer { NSApp.mainMenu = previousMenu }
+        for showMain in [false, true] {
+            let suite = "dev.perch.launch-windows.\(UUID())"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let seed = Store(defaults: defaults)
+            seed.newTab(title: "恢复分组")
+            let groupID = seed.createTabGroup(seed.selected!)!
+            seed.setTabGroupIndependent(groupID, true)
+            var settings = seed.settings
+            settings.showWindowOnLaunch = showMain
+            settings.openKey = nil; settings.closeKey = nil; settings.toggleKey = nil
+            try seed.saveSettings(settings)
+            let delegate = AppDelegate(store: Store(defaults: defaults))
+            delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            defer {
+                delegate.detachedWindows.values.forEach { $0.closeForRemoval() }
+                delegate.statusItems.values.forEach { NSStatusBar.system.removeStatusItem($0) }
+                delegate.panel.orderOut(nil)
+            }
+            try await Task.sleep(nanoseconds: 350_000_000)
+            precondition(delegate.panel.isVisible == showMain)
+            precondition(delegate.detachedWindows[groupID]?.panel.isVisible == false)
+            let item = delegate.statusItems[groupID]!
+            precondition(delegate.makeStatusMenu(workspaceID: groupID).items.first?.title.hasPrefix("打开 ") == true)
+            item.button?.performClick(nil)
+            precondition(delegate.detachedWindows[groupID]?.panel.isVisible == true)
+        }
+        print("PASS: launch setting affects only the main window; restored groups open on demand")
+    }
+
+    static func run() async throws {
+        let suite = "dev.perch.workspace-status.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        let workspaceID = store.workspaces[0].id
+        store.newTab(title: "主流标签"); let a = store.selected!
+        store.newTab(title: "工作 A"); let b = store.selected!
+        let work = store.createTabGroup(b)!
+        store.editTabGroup(work, name: "dsh")
+        store.newTab(title: "工作 B"); let b2 = store.selected!
+        store.activate(a)
+        store.newTab(title: "阅读 A"); let c = store.selected!
+        let read = store.createTabGroup(c)!
+        store.editTabGroup(read, name: "Github")
+        store.activate(a)
+        let legacy = try JSONDecoder().decode(TabGroup.self, from: Data(
+            #"{"id":"\#(UUID().uuidString)","name":"旧分组","color":"blue","collapsed":false}"#.utf8))
+        precondition(!legacy.independentInBar && legacy.barIconMode == nil && legacy.selectedTabID == nil,
+                     "Legacy tab groups must decode with opt-out bar settings")
+        let delegate = AppDelegate(store: store)
+        let panel = Panel.browserWindow(scope: WindowScope(store: store), title: "Perch")
+        delegate.panel = panel
+        delegate.installStatusItems()
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(delegate.statusItems.count == 1 && delegate.statusItems[workspaceID] != nil)
+        precondition(delegate.detachedWindows.isEmpty)
+        let firstItem = delegate.statusItems[workspaceID]!
+        precondition(firstItem.button?.image != nil && firstItem.button?.image?.isTemplate == true)
+        precondition(firstItem.button?.toolTip?.hasPrefix("Perch ·") == true)
+        let workspaceMenu = delegate.makeStatusMenu(workspaceID: workspaceID)
+        precondition(workspaceMenu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
+        precondition(workspaceMenu.items.first { $0.title == "设置" }?.image === NSMenu.contextMenuIconSpacer)
+        let mainIconMenu = workspaceMenu.items.first { $0.title == "菜单栏图标" }!.submenu!
+        precondition(mainIconMenu.items.allSatisfy { $0.image == nil }, "A text-only submenu needs no icon column")
+        mainIconMenu.performActionForItem(at: 1)
+        precondition(store.settings.mainBarIconMode == .defaultIcon)
+        store.setMainBarIcon(.fixed, symbol: "star")
+        precondition(!workspaceMenu.items.contains { $0.title == "独立显示" })
+        precondition(workspaceMenu.items.first?.title == "打开 Perch" || workspaceMenu.items.first?.title == "收起 Perch",
+                     "Main window entry must not pretend the window is a tab group")
+        precondition(workspaceMenu.items.contains { $0.title == "关闭分组" })
+        let workspaceDelete = workspaceMenu.items.first { $0.title.hasPrefix("删除分组") }
+        precondition(workspaceDelete?.isEnabled == false && workspaceDelete?.image != nil)
+        let workspaceDeleteColor = workspaceDelete?.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        precondition(workspaceDeleteColor?.isEqual(NSColor.systemRed) == true)
+
+        // Detach the "dsh" group while its tab is the main selection.
+        store.activate(b2)
+        store.setTabGroupIndependent(work, true)
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, c], "Detached tabs must leave the main tab projection")
+        precondition(!store.activeWorkspaceTabs.contains { $0.id == b || $0.id == b2 })
+        precondition(store.tabRows.contains(.tab(a)) && !store.tabRows.contains(.tab(b)) && !store.tabRows.contains(.tab(b2)))
+        precondition(!store.tabRows.contains(.group(work)) && store.tabRows.contains(.group(read)))
+        precondition(!store.mainTabGroups.contains { $0.id == work })
+        precondition(store.selected == a, "Main selection must fall back to a non-detached tab")
+        precondition(store.activeTab(forTabGroup: work)?.id == b2, "Detached window keeps the group's active tab")
+        precondition(store.isDetached(groupID: work) && !store.isDetached(groupID: read))
+        let controller = delegate.detachedWindows[work]
+        precondition(controller != nil && controller?.window.isVisible == true && controller?.window.title == "dsh",
+                     "Detaching must open a real separate window titled with the group name")
+        precondition(type(of: controller!.panel.contentView!) == type(of: panel.contentView!))
+        precondition(controller!.panel.styleMask == panel.styleMask)
+        precondition(delegate.statusItems.count == 2 && delegate.statusItems[work] != nil)
+        let groupItem = delegate.statusItems[work]!
+        precondition(groupItem.button?.image != nil && groupItem.button?.image?.isTemplate == true)
+        precondition(groupItem.button?.toolTip?.hasPrefix("dsh ·") == true)
+        let groupMenu = delegate.makeStatusMenu(workspaceID: work)
+        precondition(groupMenu.items.first?.title == "收起 dsh", "Detached group menu must show its own group name")
+        precondition(groupMenu.items.first?.image != nil)
+        let groupTitles = groupMenu.items.map(\.title)
+        precondition(groupTitles.contains("新建标签页") && groupTitles.contains("菜单栏图标") &&
+                     groupTitles.contains("重命名分组…") && groupTitles.contains("关闭分组") &&
+                     groupTitles.contains("删除分组…"))
+        precondition(groupMenu.items.first { $0.title == "新建标签页" }?.image != nil)
+        precondition(groupMenu.items.first { $0.title == "重命名分组…" }?.image != nil)
+        precondition(groupMenu.items.first { $0.title == "关闭分组" }?.image != nil)
+        precondition(groupMenu.items.first { $0.title == "删除分组…" }?.image != nil)
+        precondition(groupMenu.items.first { $0.title == "下载记录" }?.image === NSMenu.contextMenuIconSpacer)
+        precondition(groupMenu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.image != nil })
+        let deleteItem = groupMenu.items.first { $0.title.hasPrefix("删除分组") }!
+        let deleteColor = deleteItem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        precondition(deleteColor?.isEqual(NSColor.systemRed) == true, "Delete group menu text must be red")
+        let iconMenu = groupMenu.items.first { $0.title == "菜单栏图标" }?.submenu
+        precondition(iconMenu?.items.first { $0.title == "标签页剪影" }?.state == .on)
+        let defaultMode = iconMenu!.items.first { $0.title == "默认图标" }!
+        NSApp.sendAction(defaultMode.action!, to: defaultMode.target, from: defaultMode)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        precondition(store.tabGroups.first { $0.id == work }?.barIconMode == .defaultIcon)
+        var settings = store.settings
+        settings.defaultGroupBarIconMode = .defaultIcon
+        try store.saveSettings(settings)
+        precondition(store.barIconMode(for: store.tabGroups.first { $0.id == read }!) == .defaultIcon)
+        precondition(groupItem.button?.image != nil && groupItem.button?.image?.isTemplate == true)
+        store.setTabGroupBarIcon(work, mode: .fixed, symbol: "star")
+        try await Task.sleep(nanoseconds: 120_000_000)
+        precondition(groupItem.button?.image != nil && groupItem.button?.image?.isTemplate == true)
+
+        // Detached tabs stay operable inside their own window without stealing main selection.
+        store.selectDetachedTab(groupID: work, tabID: b)
+        precondition(store.activeTab(forTabGroup: work)?.id == b && store.selected == a)
+        controller!.scope.setAIVisible(true)
+        precondition(controller!.scope.aiVisible && !store.aiVisible)
+        controller!.scope.setAIVisible(false)
+        controller!.scope.move(b2, to: 0)
+        precondition(controller!.scope.tabs.map(\.id) == [b2, b])
+        controller!.scope.move(b2, to: 2)
+        precondition(store.isPageVisible(b) && !store.isPageVisible(b2))
+        store.navigate("https://detached-fixture.invalid/", tabID: b)
+        precondition(store.tabs.first { $0.id == b }?.address == "https://detached-fixture.invalid/")
+        precondition(store.selected == a)
+        store.activate(b2)
+        precondition(store.selected == a && store.activeTab(forTabGroup: work)?.id == b2,
+                     "Activating a detached tab must route to its own window selection")
+        store.openTabGroup(work, tabID: b)
+        precondition(store.activeTab(forTabGroup: work)?.id == b && store.selected == a)
+        let created = store.newTabDetached(inGroup: work)
+        precondition(created != nil && store.tabs.first { $0.id == created }?.groupID == work &&
+                     store.activeTab(forTabGroup: work)?.id == created && store.selected == a)
+        store.close(created!)
+        precondition(store.activeTab(forTabGroup: work)?.id == b)
+        store.close(b)
+        precondition(store.activeTab(forTabGroup: work)?.id == b2)
+        let restored = Store(defaults: defaults)
+        precondition(restored.settings.mainBarIconMode == .fixed && restored.settings.mainBarIconSymbol == "star")
+        precondition(restored.settings.defaultGroupBarIconMode == .defaultIcon)
+        let restoredWork = restored.tabGroups.first { $0.id == work }
+        precondition(restoredWork?.independentInBar == true && restoredWork?.barIconMode == .fixed &&
+                     restoredWork?.barIconSymbol == "star" && restoredWork?.selectedTabID == b2,
+                     "Detached state, icon settings and active tab must persist")
+        precondition(!restored.activeWorkspaceTabs.contains { $0.id == b2 })
+
+        // AppKit can deliver the focus loss before dispatching the native status button action.
+        NSApp.activate(ignoringOtherApps: true)
+        controller!.show()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let groupFrame = groupItem.button!.window!.frame
+        let mainFrame = firstItem.button!.window!.frame
+        let topEdge = NSPoint(x: groupFrame.midX, y: groupFrame.maxY)
+        precondition(controller!.panel.statusItemPressed != nil, "Detached panels must track native status-item focus loss")
+        precondition(delegate.statusItemContains(topEdge, groupID: work))
+        precondition(!delegate.statusItemContains(NSPoint(x: mainFrame.midX, y: mainFrame.maxY), groupID: work))
+        controller!.panel.focusWindow()
+        controller!.panel.recordFocusLoss(statusItemPress: false)
+        groupItem.button!.performClick(nil)
+        precondition(controller!.window.isVisible && !controller!.panel.isHiding,
+                     "Clicking an unfocused group must activate it first")
+        controller!.panel.recordFocusLoss(statusItemPress: delegate.statusItemContains(topEdge, groupID: work))
+        groupItem.button!.performClick(nil)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(!controller!.window.isVisible, "The next click must hide the group, including at the top edge")
+        groupItem.button!.performClick(nil)
+        try await Task.sleep(nanoseconds: 320_000_000)
+        precondition(controller!.window.isVisible)
+
+        // 聚焦覆盖上一次操作；故意不让测试的聚焦动作更新记忆。
+        panel.showAnimated()
+        controller!.show(recordControl: false)
+        precondition(NSApp.isActive && controller!.window.isKeyWindow)
+        let shortcutScreen = controller!.panel.screen
+        delegate.handleWindowShortcut(3, on: shortcutScreen)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(!controller!.window.isVisible && panel.isVisible)
+        panel.orderOut(nil)
+        delegate.handleWindowShortcut(3, on: shortcutScreen)
+        try await Task.sleep(nanoseconds: 320_000_000)
+        precondition(controller!.window.isVisible && !panel.isVisible,
+                     "Without a focused browser, reopen the group targeted by the previous shortcut")
+        delegate.handleWindowShortcut(2)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(!controller!.window.isVisible && !panel.isVisible)
+        delegate.handleWindowShortcut(1, on: shortcutScreen)
+        try await Task.sleep(nanoseconds: 320_000_000)
+        precondition(controller!.window.isVisible)
+        panel.showAnimated(recordControl: false)
+        precondition(NSApp.isActive && panel.isKeyWindow)
+        delegate.handleWindowShortcut(2)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(!panel.isVisible && controller!.window.isVisible,
+                     "The focused main window must win over the remembered group")
+        controller!.show()
+
+        // 右键菜单的打开和收起仍独立于焦点状态。
+        let toggle = delegate.makeStatusMenu(workspaceID: work).items.first!
+        NSApp.sendAction(toggle.action!, to: toggle.target, from: toggle)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(controller!.window.isVisible == false, "Bar entry toggle must hide the detached window")
+        NSApp.sendAction(toggle.action!, to: toggle.target, from: toggle)
+        try await Task.sleep(nanoseconds: 320_000_000)
+        precondition(controller!.window.isVisible == true)
+        controller!.window.performClose(nil)
+        try await Task.sleep(nanoseconds: 380_000_000)
+        precondition(!controller!.window.isVisible && store.isDetached(groupID: work))
+        controller!.show()
+        precondition(toggle.title == "收起 dsh" || toggle.title == "打开 dsh")
+        store.renameWorkspace(workspaceID, name: "主分组")
+        store.editTabGroup(work, name: "研究")
+        try await Task.sleep(nanoseconds: 120_000_000)
+        precondition(controller!.window.title == "研究" && groupItem.button?.toolTip?.hasPrefix("研究 ·") == true)
+
+        // Closing returns the group to the main window and removes the detached window.
+        let closeAction = delegate.makeStatusMenu(workspaceID: work).items.first { $0.title == "关闭分组" }!
+        NSApp.sendAction(closeAction.action!, to: closeAction.target, from: closeAction)
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(store.tabGroups.first { $0.id == work }?.independentInBar == false)
+        precondition(Set(store.activeWorkspaceTabs.map(\.id)) == Set([a, c, b2]), "Returned group tabs must reappear in the main window")
+        precondition(delegate.detachedWindows[work] == nil && delegate.statusItems[work] == nil)
+        precondition(store.tabs.contains { $0.id == b2 })
+        delegate.handleWindowShortcut(1)
+        precondition(panel.isVisible, "Returning the last controlled group must fall back to main")
+        // The detached group still exists in the main window and can be detached again.
+        store.setTabGroupIndependent(work, true)
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(delegate.detachedWindows[work] != nil)
+        let readController = delegate.detachedWindows[work]!
+        readController.closeForRemoval()
+        store.deleteTabGroup(work)
+        try await Task.sleep(nanoseconds: 350_000_000)
+        precondition(!store.tabGroups.contains { $0.id == work } && delegate.detachedWindows[work] == nil)
+        precondition(delegate.statusItems[work] == nil)
+        let defaultImage = BarIconRenderer.defaultImage()
+        let unknownFixed = BarIconRenderer.image(for: nil, mode: .fixed, symbol: "not.a.real.symbol", defaults: defaults)
+        let fallbackSilhouette = BarIconRenderer.image(for: nil, mode: .silhouette, symbol: nil, defaults: defaults)
+        precondition(defaultImage.isTemplate && defaultImage.size.width > 0 &&
+                     unknownFixed.isTemplate && fallbackSilhouette.isTemplate)
+        for controller in delegate.detachedWindows.values { controller.closeForRemoval() }
+        delegate.detachedWindows.removeAll()
+        for (_, item) in delegate.statusItems { NSStatusBar.system.removeStatusItem(item) }
+        delegate.statusItems.removeAll()
+        panel.orderOut(nil)
+        try await checkLaunchVisibility()
+        print("PASS: detached group windows, main-window exclusion, window-scoped selection, persisted icon modes/symbols and MRU, curated menus with red destructive text")
     }
 }
 

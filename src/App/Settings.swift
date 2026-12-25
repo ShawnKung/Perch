@@ -122,7 +122,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
         let enteringAI = route == .ai && activeURL != url
         activeURL = url
         if enteringAI { refreshAgentLogin() }
-        if !passwordLoaded, route == .passwords, store.browser?.webView === web {
+        if !passwordLoaded, route == .passwords, store.visibleTabID(for: web) != nil {
             passwordLoaded = true
             do { try store.passwords.load() } catch { self.error = error.localizedDescription }
         }
@@ -224,12 +224,12 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
               let store, let body = message.body as? [String: Any],
               let action = body["action"] as? String else { return }
         if action == "ready" { start(); return }
-        guard let window = web.window, window.attachedSheet == nil, store.browser?.webView === web, !store.adding else { return }
+        guard let window = web.window, window.attachedSheet == nil, let tabID = store.visibleTabID(for: web), !store.adding else { return }
         error = ""
         do {
             switch (route, action) {
             case (.general, "loginItems"): SMAppService.openSystemSettingsLoginItems()
-            case (.ai, "chat"): store.openChat()
+            case (.ai, "chat"): store.openChat(sourceTabID: tabID)
             case (.about, "check"): store.checkForUpdates(manual: true)
             case (.about, "source"): NSWorkspace.shared.open(UpdateCheck.repositoryURL)
             case (.about, "release"):
@@ -403,6 +403,7 @@ struct Tab: Identifiable, Codable, Equatable {
     var aiOwner: UUID?
     var aiSidebarOpen: Bool?
     var groupID: UUID?
+    var workspaceID: UUID?
     var isChat: Bool { ChatPage.matches(URL(string: address)) || chatOwner != nil }
     var isHome: Bool { address.isEmpty || HomeHistoryPage.matches(URL(string: address)) }
     var displayTitle: String { customTitle ?? title }
@@ -445,6 +446,29 @@ enum TabGroupColor: String, Codable, CaseIterable {
     }
 }
 
+struct Workspace: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name = "分组 1"
+    var color: TabGroupColor = .blue
+    var selectedTabID: UUID?
+    var independentInBar = false
+
+    init(id: UUID = UUID(), name: String = "分组 1", color: TabGroupColor = .blue,
+         selectedTabID: UUID? = nil, independentInBar: Bool = false) {
+        self.id = id; self.name = name; self.color = color
+        self.selectedTabID = selectedTabID; self.independentInBar = independentInBar
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "分组 1"
+        color = try container.decodeIfPresent(TabGroupColor.self, forKey: .color) ?? .blue
+        selectedTabID = try container.decodeIfPresent(UUID.self, forKey: .selectedTabID)
+        independentInBar = try container.decodeIfPresent(Bool.self, forKey: .independentInBar) ?? false
+    }
+}
+
 struct TabGroup: Identifiable, Codable, Equatable {
     static let agentID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
     var id = UUID()
@@ -453,7 +477,34 @@ struct TabGroup: Identifiable, Codable, Equatable {
     var collapsed = false
     // Only hidden groups own stored tabs; visible groups use Store.tabs as their source of truth.
     var hiddenTabs: [Tab]?
+    var independentInBar = false
+    var barIconMode: BarIconMode?
+    var barIconSymbol: String?
+    var windowPinned: Bool?
+    var selectedTabID: UUID?
     var hidden: Bool { hiddenTabs != nil }
+
+    init(id: UUID = UUID(), name: String = "新分组", color: TabGroupColor = .blue, collapsed: Bool = false,
+         hiddenTabs: [Tab]? = nil, independentInBar: Bool = false, barIconMode: BarIconMode? = nil,
+         barIconSymbol: String? = nil, selectedTabID: UUID? = nil) {
+        self.id = id; self.name = name; self.color = color; self.collapsed = collapsed
+        self.hiddenTabs = hiddenTabs; self.independentInBar = independentInBar
+        self.barIconMode = barIconMode; self.barIconSymbol = barIconSymbol; self.selectedTabID = selectedTabID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "新分组"
+        color = try container.decodeIfPresent(TabGroupColor.self, forKey: .color) ?? .blue
+        collapsed = try container.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
+        hiddenTabs = try container.decodeIfPresent([Tab].self, forKey: .hiddenTabs)
+        independentInBar = try container.decodeIfPresent(Bool.self, forKey: .independentInBar) ?? false
+        barIconMode = try container.decodeIfPresent(BarIconMode.self, forKey: .barIconMode)
+        barIconSymbol = try container.decodeIfPresent(String.self, forKey: .barIconSymbol)
+        windowPinned = try container.decodeIfPresent(Bool.self, forKey: .windowPinned)
+        selectedTabID = try container.decodeIfPresent(UUID.self, forKey: .selectedTabID)
+    }
 
     static func validateStoredTabs(_ groups: [TabGroup]) throws {
         guard groups.count <= 50000 else { throw PerchError("保存的标签组过多。") }
@@ -566,6 +617,9 @@ struct BrowserSettings: Codable, Equatable {
     var aiRevealDuration = 400
     var aiRevealWidth = 600
     var theme: ThemeColor = .blue
+    var mainBarIconMode: BarIconMode = .silhouette
+    var mainBarIconSymbol: String?
+    var defaultGroupBarIconMode: BarIconMode = .silhouette
     var showWindowOnLaunch = false
     var showInDock = false
     var followMouseOnShow = false
@@ -578,10 +632,15 @@ struct BrowserSettings: Codable, Equatable {
         case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch, showInDock
         case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
         case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents, aiExpandTaskProcess
+        case mainBarIconMode, mainBarIconSymbol, defaultGroupBarIconMode
     }
     init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        mainBarIconSymbol = try c.decodeIfPresent(String.self, forKey: .mainBarIconSymbol)
+        mainBarIconMode = try c.decodeIfPresent(BarIconMode.self, forKey: .mainBarIconMode) ?? .silhouette
+        defaultGroupBarIconMode = try c.decodeIfPresent(BarIconMode.self, forKey: .defaultGroupBarIconMode) ?? .silhouette
+        if defaultGroupBarIconMode == .fixed { defaultGroupBarIconMode = .silhouette }
         uaMode = try c.decodeIfPresent(String.self, forKey: .uaMode) ?? "safari"
         customUA = try c.decodeIfPresent(String.self, forKey: .customUA) ?? ""
         openKey = try c.decodeIfPresent(Shortcut.self, forKey: .openKey)

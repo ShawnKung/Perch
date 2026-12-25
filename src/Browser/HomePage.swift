@@ -123,7 +123,7 @@ final class HomePageController: NSObject, WKScriptMessageHandler, WKNavigationDe
         if action == "ready" { ready = true; update(); return }
         guard body["owner"] as? String == tabID.uuidString else { return }
         if action == "state" { pristine = body["pristine"] as? Bool ?? false; return }
-        guard (store.selected ?? AIController.homeID) == tabID else { return }
+        guard store.isPageVisible(tabID) else { return }
         switch action {
         case "draft":
             if let text = body["text"] as? String {
@@ -148,9 +148,11 @@ final class HomePageController: NSObject, WKScriptMessageHandler, WKNavigationDe
             }
         case "navigate":
             guard let text = body["text"] as? String else { return }
-            store.navigate(text)
-        case "chat": store.openChat()
-        case "bookmarks": store.openBookmarks(scope: .all)
+            store.navigate(text, tabID: tabID)
+        case "chat": store.openChat(sourceTabID: tabID)
+        case "bookmarks":
+            let group = store.tabs.first { $0.id == tabID }?.groupID ?? tabID
+            store.openBookmarks(scope: .all, groupID: store.isDetached(groupID: group) ? group : nil)
         case "add": store.adding = true
         case "reorder":
             guard let raw = body["ids"] as? [String] else { return }
@@ -162,7 +164,7 @@ final class HomePageController: NSObject, WKScriptMessageHandler, WKNavigationDe
                   let site = store.homeShortcuts.first(where: { $0.id == id }) else { return }
             if action == "open" {
                 if body["background"] as? Bool == true { store.newTab(address: site.address, after: tabID, select: false) }
-                else { store.open(site) }
+                else { store.open(site, tabID: tabID) }
             } else if let x = body["x"] as? Double, let y = body["y"] as? Double,
                       let rect = body["rect"] as? [String: Double],
                       let left = rect["x"], let top = rect["y"], let width = rect["width"], let height = rect["height"],
@@ -194,7 +196,7 @@ final class HomePageController: NSObject, WKScriptMessageHandler, WKNavigationDe
         guard let store, let web, let body = item.representedObject as? [String: String],
               let raw = body["id"], let id = UUID(uuidString: raw),
               let site = store.homeShortcuts.first(where: { $0.id == id }),
-              (store.selected ?? AIController.homeID) == tabID else { return }
+              store.isPageVisible(tabID) else { return }
         switch body["action"] {
         case "newTab": store.newTab(address: site.address, after: tabID)
         case "preview": if let window = web.window { store.bookmarkEditor.preview(site, store: store, parent: window, tabID: tabID) }

@@ -175,8 +175,9 @@ struct AddressTextField: NSViewRepresentable {
         field.setAccessibilityLabel("网址")
         if focusShortcut {
             context.coordinator.observer = NotificationCenter.default.addObserver(forName: .focusAddress, object: nil, queue: .main) {
-                [weak field] _ in
-                guard let field, !field.isHidden else { return }
+                [weak field] notification in
+                guard let field, !field.isHidden, let window = field.window,
+                      window === ((notification.object as? NSWindow) ?? NSApp.keyWindow) else { return }
                 field.window?.makeFirstResponder(field)
                 field.selectText(nil)
                 if let editor = field.currentEditor() as? NSTextView {
@@ -356,7 +357,7 @@ struct AddressEntry: View {
         self.focusShortcut = focusShortcut; self.homeTab = homeTab
         self.visible = visible
         self.ownerTab = ownerTab ?? homeTab ?? store.selected
-        focusRequest = visible && focusShortcut && self.ownerTab == store.selected ? store.pendingAddressFocus : nil
+        focusRequest = visible && focusShortcut && store.pendingAddressFocus == self.ownerTab ? store.pendingAddressFocus : nil
         _suggestionRevision = State(initialValue: store.suggestionRevision)
         self.onFocusChange = onFocusChange
     }
@@ -389,7 +390,8 @@ struct AddressEntry: View {
                          ownerTab: ownerTab,
                          focusRequest: focusRequest,
                          selectRequest: selectionRequest,
-                         canFocus: { id in store.pendingAddressFocus == id && store.selected == id && !store.isChatPage },
+                         canFocus: { id in store.pendingAddressFocus == id && store.isPageVisible(id) &&
+                             !store.tabs.contains(where: { $0.id == id && $0.isChat }) },
                          focusedRequest: { store.pendingAddressFocus = nil },
                          changed: {
                              if let homeTab { store.homeAddressDrafts[homeTab, default: [:]][focusShortcut] = text }
@@ -676,6 +678,6 @@ struct AddressEntry: View {
     }
     private func navigate(_ address: String) {
         dismissSuggestions()
-        store.navigate(address)
+        store.navigate(address, tabID: ownerTab)
     }
 }

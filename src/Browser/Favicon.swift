@@ -9,9 +9,14 @@ enum FaviconCache {
         return "\(url.scheme!)://\(host):\(url.port ?? (url.scheme == "https" ? 443 : 80))"
     }
 
-    static func image(for address: String, defaults: UserDefaults) -> NSImage? {
+    static func data(for address: String, defaults: UserDefaults) -> Data? {
         guard let key = key(address),
               let data = defaults.dictionary(forKey: "favicons")?[key] as? Data else { return nil }
+        return data
+    }
+
+    static func image(for address: String, defaults: UserDefaults) -> NSImage? {
+        guard let data = data(for: address, defaults: defaults) else { return nil }
         return FaviconLoader.decode(data)
     }
 
