@@ -327,10 +327,45 @@ enum BackupSelfCheck {
         try bridge.aiAction("addAgent", body: [:], store: store)
         let agent = bridge.providerDraft!
         precondition(store.ai.providers.count == 1)
-        try bridge.aiAction("saveAgent", body: ["id": agent.id.uuidString, "name": "Confirmed agent",
+        var agentEdit: [String: Any] = ["id": agent.id.uuidString, "name": "Confirmed agent",
             "executable": "/synthetic/acp-agent", "directory": "/synthetic/workspace",
-            "arguments": "[]", "enabled": false], store: store)
+            "arguments": "[]", "enabled": false, "type": "dsh", "environment": [
+                ["name": "DSH_HOME", "value": "/synthetic/profile", "secret": false],
+                ["name": "FIXTURE_TOKEN", "value": "synthetic-agent-secret", "secret": true]
+            ]]
+        try bridge.aiAction("saveAgent", body: agentEdit, store: store)
         precondition(store.ai.providers.count == 2 && bridge.providerDraft == nil)
+        let saved = store.ai.providers[1].agent!
+        agentEdit["executable"] = "/synthetic/wrapper"
+        agentEdit["arguments"] = #"["--profile","secondary"]"#
+        agentEdit["environment"] = [
+            ["name": "DSH_HOME", "value": "/synthetic/profile", "secret": false],
+            ["name": "FIXTURE_TOKEN", "value": "", "secret": true]
+        ]
+        try bridge.aiAction("saveAgent", body: agentEdit, store: store)
+        let updated = store.ai.providers[1].agent!
+        precondition(updated.iconPreset == "dsh" && updated.executable == "/synthetic/wrapper")
+        precondition(updated.environment == saved.environment)
+        let launch = try store.ai.agentLaunchEnvironment(updated, providerID: agent.id)
+        precondition(launch["DSH_HOME"] == "/synthetic/profile" && launch["FIXTURE_TOKEN"] == "synthetic-agent-secret")
+        let state = try JSONSerialization.data(withJSONObject: bridge.aiState(store.ai))
+        let backup = try JSONEncoder().encode(store.settingsBackup(launchAtLogin: false, includeKeys: true))
+        for data in [state, backup, defaults.data(forKey: "aiProviders")!] {
+            precondition(!String(decoding: data, as: UTF8.self).contains("synthetic-agent-secret"))
+        }
+        let originalProviderID = agent.id
+        try bridge.aiAction("addAgent", body: [:], store: store)
+        let secondID = bridge.providerDraft!.id
+        agentEdit["id"] = secondID.uuidString
+        agentEdit["name"] = "Second DSH"
+        agentEdit["environment"] = [["name": "DSH_HOME", "value": "/synthetic/secondary", "secret": false]]
+        try bridge.aiAction("saveAgent", body: agentEdit, store: store)
+        let second = store.ai.providers[2]
+        precondition(second.id != originalProviderID && second.agent?.iconPreset == "dsh")
+        let secondLaunch = try store.ai.agentLaunchEnvironment(second.agent!, providerID: secondID)
+        precondition(secondLaunch["DSH_HOME"] == "/synthetic/secondary")
+        precondition(secondLaunch["FIXTURE_TOKEN"] == ProcessInfo.processInfo.environment["FIXTURE_TOKEN"])
+        store.ai.deleteProvider(secondID)
         try bridge.aiAction("saveSearch", body: ["id": searchID, "name": "Confirmed search",
             "baseURL": "https://search-fixture.invalid/v1", "removeKey": true], store: store)
         precondition(!store.ai.searchHasKey)

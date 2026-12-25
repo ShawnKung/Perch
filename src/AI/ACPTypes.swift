@@ -22,14 +22,44 @@ enum ACPConnectionState: Equatable {
 }
 
 struct ACPConfiguration: Codable, Equatable {
+    struct EnvironmentValue: Codable, Equatable {
+        var value: String?
+        var secret: UUID?
+    }
+    struct EnvironmentEdit {
+        let name: String
+        let value: String
+        let secret: Bool
+    }
+
     var executable = ""
     var arguments: [String] = []
     var directory = ""
     var enabled = false
     var preset: ACPDiscovery.Preset?
+    var customType: Bool?
+    var environment: [String: EnvironmentValue]?
 
     var iconPreset: String {
         ACPDiscovery.Preset.allCases.first { $0.matches(self, resolveAliases: false) }?.rawValue ?? ""
+    }
+
+    func launchEnvironment(readSecret: (UUID) throws -> String?) throws -> [String: String] {
+        let executable = URL(fileURLWithPath: executable)
+        var result = preset == nil ? ProcessInfo.processInfo.environment : ACPDiscovery.launchEnvironment(executable)
+        for (name, entry) in environment ?? [:] {
+            if let secret = entry.secret {
+                guard let value = try readSecret(secret) else {
+                    throw PerchError("环境变量 \(name) 的密钥不可用，请在 Agent 设置中重新输入。")
+                }
+                result[name] = value
+            } else { result[name] = entry.value }
+        }
+        return result
+    }
+
+    static func validEnvironmentName(_ name: String) -> Bool {
+        name.utf8.count <= 128 && name.range(of: #"\A[A-Za-z_][A-Za-z0-9_]*\z"#, options: .regularExpression) != nil
     }
 
     func validate(checkExecutable: Bool = false) throws {
@@ -39,6 +69,11 @@ struct ACPConfiguration: Codable, Equatable {
               executable.utf8.count + directory.utf8.count + arguments.reduce(0, { $0 + $1.utf8.count }) <= 32768 else {
             throw PerchError("Agent 需要绝对程序路径、绝对工作目录和有效的参数数组。")
         }
+        let variables = environment ?? [:]
+        guard variables.count <= 32, variables.allSatisfy({ name, entry in
+            Self.validEnvironmentName(name) && (entry.secret == nil) != (entry.value == nil) &&
+                (entry.value.map { $0.utf8.count <= 4096 && !$0.contains("\0") } ?? true)
+        }) else { throw PerchError("Agent 环境变量无效。") }
         if checkExecutable {
             var isDirectory: ObjCBool = false
             guard FileManager.default.isExecutableFile(atPath: executable),

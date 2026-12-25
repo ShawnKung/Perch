@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 final class ACPRuntime {
     let configuration: ACPConfiguration
+    private let readSecret: (UUID, UUID) throws -> String?
     private var connection: ACPConnection?
     private let browser = ACPBrowserServer()
     private var sessionID: String?
@@ -37,7 +38,10 @@ final class ACPRuntime {
     }
     var stateChanged: (() -> Void)?
 
-    init(_ configuration: ACPConfiguration) { self.configuration = configuration }
+    init(_ configuration: ACPConfiguration, readSecret: @escaping (UUID, UUID) throws -> String?) {
+        self.configuration = configuration
+        self.readSecret = readSecret
+    }
 
     func connect(providerID: UUID, binding: ACPSessionBinding?) async throws -> ACPSessionBinding {
         connectionState = .connecting
@@ -61,7 +65,7 @@ final class ACPRuntime {
             }
         }
         if connection?.closed != false {
-            connection = try ACPConnection(configuration)
+            connection = try ACPConnection(configuration) { try readSecret(providerID, $0) }
             guard let connection else { throw PerchError("无法启动 Agent。") }
             connection.didClose = { [weak self] error in
                 self?.detachChildren()

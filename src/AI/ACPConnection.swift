@@ -16,15 +16,15 @@ final class ACPConnection {
     var notification: ((String, [String: Any]) throws -> Void)?
     var request: ((Any, String, [String: Any]) throws -> Void)?
 
-    init(_ configuration: ACPConfiguration) throws {
+    init(_ configuration: ACPConfiguration, readSecret: (UUID) throws -> String? = { _ in nil }) throws {
         try configuration.validate(checkExecutable: true)
         guard configuration.enabled else { throw PerchError("请先在设置中保存并启用此 Agent。") }
         let executable = URL(fileURLWithPath: configuration.executable)
         process.executableURL = executable
         process.arguments = configuration.arguments
         process.currentDirectoryURL = URL(fileURLWithPath: configuration.directory, isDirectory: true)
-        if configuration.preset != nil {
-            process.environment = ACPDiscovery.launchEnvironment(executable)
+        if configuration.preset != nil || configuration.environment?.isEmpty == false {
+            process.environment = try configuration.launchEnvironment(readSecret: readSecret)
         }
         process.standardInput = input; process.standardOutput = output; process.standardError = errors
         // A child closing stdin must fail the write, never deliver SIGPIPE to Perch.

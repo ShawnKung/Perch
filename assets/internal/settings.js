@@ -129,14 +129,14 @@
     button.classList.add('settings-back');button.prepend(icon);return button;
   }
   let openMenu, openHint;
-  function hintPopup(...content) {
+  function hintPopup({label, click = false}, ...content) {
     const wrap=make('span','','hint'), trigger=make('button','','hint-trigger'), popup=make('span','','hint-popup'),
       svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),
       ring=document.createElementNS(svg.namespaceURI,'circle'),
       stem=document.createElementNS(svg.namespaceURI,'path'),
       dot=document.createElementNS(svg.namespaceURI,'circle');
     trigger.type='button';
-    trigger.setAttribute('aria-label','查看缺少的依赖与安装方式');
+    trigger.setAttribute('aria-label',label);
     trigger.setAttribute('aria-expanded','false');
     svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');
     ring.setAttribute('cx','8');ring.setAttribute('cy','8');ring.setAttribute('r','6.25');
@@ -174,10 +174,13 @@
       window.perchFadePopup(popup,open,{immediate,duration:open?160:200});
     }
     const schedule=()=>{clearTimeout(hideTimer);hideTimer=setTimeout(()=>setOpen(false),320);};
-    wrap.addEventListener('pointerenter',()=>setOpen(true));
-    wrap.addEventListener('pointerleave',schedule);
-    wrap.addEventListener('focusin',()=>setOpen(true));
-    wrap.addEventListener('focusout',event=>{if(!wrap.contains(event.relatedTarget))schedule();});
+    if(click) trigger.addEventListener('click',()=>setOpen(openHint!==hint));
+    else {
+      wrap.addEventListener('pointerenter',()=>setOpen(true));
+      wrap.addEventListener('pointerleave',schedule);
+      wrap.addEventListener('focusin',()=>setOpen(true));
+      wrap.addEventListener('focusout',event=>{if(!wrap.contains(event.relatedTarget))schedule();});
+    }
     return hint;
   }
   function dropdown(node, trigger, panel, position) {
@@ -287,6 +290,24 @@
     const label = make('label', title, 'entry-field');
     label.append(control); return label;
   }
+  function advancedSection(id, title, content) {
+    const advanced=make('div','','ai-advanced'), body=make('div','','ai-advanced-body'),
+      clip=make('div');
+    body.id=id;body.inert=true;
+    const toggle=act(title,()=>{
+      const open=toggle.getAttribute('aria-expanded')!=='true';
+      toggle.setAttribute('aria-expanded',String(open));
+      body.toggleAttribute('data-expanded',open);body.inert=!open;
+    });
+    toggle.classList.add('ai-advanced-toggle');
+    toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls',id);
+    const chevron=document.createElementNS('http://www.w3.org/2000/svg','svg'),
+      path=document.createElementNS(chevron.namespaceURI,'path');
+    chevron.setAttribute('viewBox','0 0 10 16');chevron.setAttribute('aria-hidden','true');
+    path.setAttribute('d','m2 2 6 6-6 6');chevron.append(path);toggle.prepend(chevron);
+    clip.append(content);body.append(clip);advanced.append(toggle,body);
+    return advanced;
+  }
   function buildAI() {
     const overview=make('div','','ai-overview'), editor=make('div','','ai-editor');
     editor.hidden=true; $('content').append(overview,editor);
@@ -374,9 +395,8 @@
       customAgent.disabled=state.ai.preparingAgent;
       if(agentAdd.hidden&&openMenu===agentMenu)agentMenu.setOpen(false,true);
       (state.ai.agentTemplates||[]).forEach((p,i)=>{
-        agentChoices[i].disabled=p.added||state.ai.preparingAgent;
-        agentChoices[i].classList.toggle('is-added',p.added);
-        agentChoices[i].lastElementChild.textContent=p.added?`${p.name} · 已添加`:p.name;
+        agentChoices[i].disabled=state.ai.preparingAgent;
+        agentChoices[i].lastElementChild.textContent=p.name;
       });
     });
     replaceIfChanged(agentCards,()=>state.ai.providers.filter(p=>p.agent),items=>items.map(p=>{
@@ -479,7 +499,7 @@
       return null;
     }
     function openAgentTemplate(template) {
-      let rendered;
+      let rendered, openingDraft=false;
       const cancel=act('取消',()=>{
         if(state.ai.preparingAgent)return;
         send('cancelAgentTemplate');
@@ -494,7 +514,9 @@
         if(state.ai.agentTemplate!==template.id){
           refreshTemplate=null;
           if(openHint&&agentSetup.contains(openHint.wrap))openHint.setOpen(false,true);
-          agentSetup.hidden=true;agentSetup.replaceChildren();return;
+          agentSetup.hidden=true;agentSetup.replaceChildren();
+          if(openingDraft&&state.ai.draftProvider?.agent?.brand===template.id)openAgentEditor(state.ai.draftProvider);
+          return;
         }
         const p=state.ai.agentCandidate, busy=state.ai.preparingAgent;
         const key=JSON.stringify([p,busy]);
@@ -504,7 +526,9 @@
         const description=busy?'正在准备…':!p?'正在检测…':p.canPrepare&&p.needsNode?'需要 Node.js':
           p.canPrepare&&p.needsNPM?'需要 npm':!p.detected?(p.canPrepare?'可安装到 Perch':'未检测到，请先安装 CLI。'):
           p.needsAdapter?'首次使用时安装 ACP 适配器':'已检测到';
-        const use=act(p?.needsAdapter?'安装并添加':'添加',()=>send('useDetectedAgent',{preset:template.id}),'primary');
+        const use=act(p?.needsAdapter?'安装并配置':'配置',()=>{
+          openingDraft=true;send('useDetectedAgent',{preset:template.id});
+        },'primary');
         use.disabled=busy;
         const actions=p?.canPrepare&&!p.needsNode&&!p.needsNPM?[cancel,use]:[cancel];
         const hint=busy||!p?null:agentHint(template,p);
@@ -513,7 +537,7 @@
         meta.append(make('strong',template.name));
         if(hint) {
           const row=make('div','','desc-row');
-          row.append(hintPopup(...hint).wrap,desc);
+          row.append(hintPopup({label:'查看缺少的依赖与安装方式'},...hint).wrap,desc);
           meta.append(row);
         } else meta.append(desc);
         const card=make('div','','ai-panel');
@@ -528,27 +552,93 @@
       const isNew=!state.ai.providers.some(v=>v.id===p.id);
       const name=field('text',p.name), executable=field('text',p.agent.executable),
         directory=field('text',p.agent.directory), args=field('text',JSON.stringify(p.agent.arguments)),
-        enabled=field('checkbox',p.agent.enabled), note=make('small','','desc');
+        enabled=field('checkbox',p.agent.enabled), note=make('small','','desc'),
+        type=picker([...state.ai.agentTemplates.map(item=>[item.id,item.name]),['custom','自定义']],p.agent.brand||'custom');
       executable.placeholder='/absolute/path/to/acp-agent';directory.placeholder='/absolute/path/to/workspace';
       args.placeholder='["--flag","value"]';
       const grid=make('div','','ai-grid');
+      const launch=make('div','','ai-grid'), variables=make('div','','agent-env-list');
+      type.classList.add('agent-type-picker');
+      for(const input of [executable,args,directory]) {
+        input.classList.add('agent-code');input.spellcheck=false;
+      }
+      const rows=[];
+      const addRow=(entry={},focus=false)=>{
+        const row=make('div','','agent-env-row'), key=field('text',entry.name), value=field('text',entry.value),
+          secret=field('checkbox',entry.secret);
+        key.classList.add('agent-code');value.classList.add('agent-code');
+        key.placeholder='变量名';key.setAttribute('aria-label','环境变量名');key.spellcheck=false;
+        value.setAttribute('aria-label','环境变量值');value.spellcheck=false;
+        const sync=()=>{
+          value.type=secret.checked?'password':'text';value.autocomplete='off';
+          value.placeholder=secret.checked&&entry.secret&&key.value.trim()===entry.name?'已保存，留空保留':'变量值';
+        };
+        key.addEventListener('input',()=>{
+          if(/(?:^|_)(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)(?:_|$)/i.test(key.value))secret.checked=true;
+          sync();
+        });
+        secret.addEventListener('change',()=>{if(!secret.checked)value.value='';sync();});
+        const record={key,value,secret};
+        const remove=act('移除',()=>{
+          const index=rows.indexOf(record);
+          rows.splice(index,1);row.remove();addVariable.disabled=false;
+          (rows[index]?.key??rows[index-1]?.key??addVariable).focus();
+        });
+        const privateLabel=make('label','密钥','agent-env-secret');
+        privateLabel.prepend(secret);
+        row.append(key,value,privateLabel,remove);variables.append(row);rows.push(record);
+        addVariable.disabled=rows.length>=32;
+        sync();if(focus)key.focus();
+      };
+      const addVariable=act('＋ 添加变量',()=>addRow({},true));
+      (p.agent.environment??[]).forEach(entry=>addRow(entry));
+      const envGroup=make('div','','entry-field agent-env-group');
+      const envTitle=make('span','环境变量');envTitle.id=`agent-env-${p.id}`;
+      envGroup.setAttribute('role','group');envGroup.setAttribute('aria-labelledby',envTitle.id);
+      const envFields=make('div','','agent-env-fields');
+      envFields.append(variables,group(addVariable));envGroup.append(envTitle,envFields);
+      const example=(title,value)=>{
+        const item=make('span','','agent-args-example');
+        item.append(make('span',title),make('code',value,'agent-code'));return item;
+      };
+      const help=hintPopup({label:'参数填写说明',click:true},make('strong','参数怎么填'),
+        make('span','使用 JSON 字符串数组。按启动顺序填写，每个参数单独用双引号括起来；选项和值通常分成两项。'),
+        example('带选项和值','["--profile", "acp"]'),
+        example('带空格的路径是一项','["/opt/My Tools/agent.js"]'),
+        example('没有参数','[]'));
+      help.wrap.classList.add('agent-args-help');
+      help.popup.id='agent-args-help';
+      help.trigger.setAttribute('aria-controls',help.popup.id);
+      const argsRow=make('div','','entry-field'), argsLabel=make('span','','agent-args-label'),
+        label=make('label','参数');
+      args.id='agent-args';label.htmlFor=args.id;
+      argsLabel.append(label,help.wrap);argsRow.append(argsLabel,args);
+      launch.append(labeled('程序绝对路径',executable),argsRow,
+        labeled('默认工作目录',directory),envGroup);
       const main=$('content').parentElement, top=main.scrollTop;
       const close=()=>{
         if(pending)return;
+        help.setOpen(false,true);
         send('cancelEdit',{id:p.id});
         refreshEditor=null;editor.replaceChildren();editor.hidden=true;overview.hidden=false;
         $('title').hidden=false;$('search').disabled=false;filter();main.scrollTop=top;
       };
       const save=done=>command('saveAgent',{id:p.id,name:name.value,executable:executable.value,
-        directory:directory.value,arguments:args.value,enabled:enabled.checked},()=>{note.textContent='已保存';done?.();});
+        directory:directory.value,arguments:args.value,enabled:enabled.checked,type:type.value,
+        environment:rows.filter(r=>r.key.value.trim()||r.value.value||r.secret.checked)
+          .map(r=>({name:r.key.value,value:r.value.value,secret:r.secret.checked}))},()=>{note.textContent='已保存';done?.();});
       const heading=editorHeading(isNew?'添加外部 Agent':'编辑外部 Agent',close);
-      grid.append(labeled('显示名称',name),labeled('程序绝对路径',executable),
-        labeled('参数（JSON 数组）',args),labeled('默认工作目录',directory),labeled('启用',enabled));
+      grid.append(labeled('显示名称',name),labeled('Agent 类型',type),labeled('启用',enabled));
       const confirm=act('确定',()=>save(close),'primary');confirm.dataset.action='confirm-settings';
       const footer=group(confirm,
         ...(!isNew?[act('打开聊天',()=>{if(pending)return;close();send('chat');})]:[]),note);
       footer.classList.add('ai-save-actions');note.setAttribute('role','status');
-      editor.replaceChildren(heading,grid,footer);
+      const launchGroup=make('section','','agent-launch-group'), title=make('h3','启动设置');
+      title.id='agent-launch-title';launchGroup.setAttribute('aria-labelledby',title.id);
+      launchGroup.append(title,launch);
+      const form=make('div','','agent-editor-fields');
+      form.append(grid,launchGroup,footer);
+      editor.replaceChildren(heading,form);
       overview.hidden=true;editor.hidden=false;$('title').hidden=true;$('search').disabled=true;
       filter();main.scrollTop=0;name.focus();
     }
@@ -662,21 +752,8 @@
         manual.addEventListener('input',()=>{addModelButton.disabled=!manual.value.trim()||manual.value.trim().length>512;});
         manual.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addModel();}});
         grid.append(labeled('模型',group(load)));
-        const advanced=make('div','','ai-advanced'), advancedBody=make('div','','ai-advanced-body'),
-          clip=make('div'), advancedGrid=make('div','','ai-grid');
-        advancedBody.id=`ai-advanced-${p.id}`;advancedBody.inert=true;
-        const toggle=act('高级设置',()=>{
-          const open=toggle.getAttribute('aria-expanded')!=='true';
-          toggle.setAttribute('aria-expanded',String(open));
-          advancedBody.toggleAttribute('data-expanded',open);advancedBody.inert=!open;
-        });
-        toggle.classList.add('ai-advanced-toggle');
-        toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls',advancedBody.id);
-        const chevron=document.createElementNS('http://www.w3.org/2000/svg','svg'),
-          path=document.createElementNS(chevron.namespaceURI,'path');
-        chevron.setAttribute('viewBox','0 0 10 16');chevron.setAttribute('aria-hidden','true');
-        path.setAttribute('d','m2 2 6 6-6 6');chevron.append(path);toggle.prepend(chevron);
-        clip.append(advancedGrid);advancedBody.append(clip);advanced.append(toggle,advancedBody);
+        const advancedGrid=make('div','','ai-grid'),
+          advanced=advancedSection(`ai-advanced-${p.id}`,'高级设置',advancedGrid);
         const syncSearch=(preferred=search.value)=>{
           const choices=ai.searchCompatibility[api.value==='automatic'?p.protocol:api.value]??[];
           search.replaceChildren(option('automatic','自动检测'),option('none','关闭'),

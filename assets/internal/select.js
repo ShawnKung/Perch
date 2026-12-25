@@ -80,6 +80,7 @@
     select.focus({preventScroll: true});
     list = document.createElement('div');
     list.className = 'perch-select-options';
+    if (select.classList.contains('agent-type-picker')) list.classList.add('agent-type-options');
     list.id = 'perch-select-options';
     list.setAttribute('role', 'listbox');
     list.setAttribute('aria-label', select.getAttribute('aria-label') || select.labels?.[0]?.textContent.trim() || '选项');

@@ -201,6 +201,20 @@ enum ACPIntegrationCheck {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         try discovery(directory: directory)
+        let secret = UUID()
+        let environmentProbe = ACPConfiguration(executable: python, arguments: ["-c", """
+            import json, os, sys
+            req = json.loads(sys.stdin.readline())
+            result = {key: os.environ.get(key) for key in ("PERCH_TEST_ENV", "PERCH_TEST_SECRET")}
+            print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":result}), flush=True)
+            sys.stdin.read()
+            """], directory: directory.path, enabled: true, preset: .dsh,
+            environment: ["PERCH_TEST_ENV": .init(value: "two words"), "PERCH_TEST_SECRET": .init(secret: secret)])
+        let environmentConnection = try ACPConnection(environmentProbe) { $0 == secret ? "fixture-secret" : nil }
+        let received = try await environmentConnection.call("probe", [:], timeout: 5)
+        environmentConnection.close()
+        precondition(received["PERCH_TEST_ENV"] as? String == "two words")
+        precondition(received["PERCH_TEST_SECRET"] as? String == "fixture-secret")
         try localFileResolution(directory: directory)
         try await directoryLifecycle(python: python, script: script, base: directory)
         try await standardChildren(python: python, script: script, root: directory)

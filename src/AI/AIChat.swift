@@ -71,7 +71,7 @@ final class AIController: ObservableObject {
     @MainActor private final class PreparedAgent {
         let runtime: ACPRuntime
         var task: Task<ACPSessionBinding?, Never>?
-        init(_ configuration: ACPConfiguration) { runtime = ACPRuntime(configuration) }
+        init(_ runtime: ACPRuntime) { self.runtime = runtime }
     }
     private var preparedAgents: [UUID: PreparedAgent] = [:]
     private var activeAgentOwners: Set<UUID> = []
@@ -899,6 +899,57 @@ final class AIController: ObservableObject {
         providers.append(value); configuration = value; hasKey = false
         do { try persist() } catch { settingsError = error.localizedDescription }
     }
+
+    private static func agentSecretAccount(_ provider: UUID, _ secret: UUID) -> String {
+        "agent-env|\(provider.uuidString)|\(secret.uuidString)"
+    }
+
+    private func removeAgentSecrets(_ secrets: some Sequence<UUID>, providerID: UUID) {
+        for id in secrets { try? keys.write(nil, account: Self.agentSecretAccount(providerID, id)) }
+    }
+
+    func agentLaunchEnvironment(_ agent: ACPConfiguration, providerID: UUID) throws -> [String: String] {
+        try agent.launchEnvironment { try keys.read(Self.agentSecretAccount(providerID, $0)) }
+    }
+
+    func saveAgent(_ value: AIConfiguration, environment edits: [ACPConfiguration.EnvironmentEdit]) throws {
+        guard var agent = value.agent, edits.count <= 32 else { throw PerchError("最多可添加 32 个环境变量。") }
+        let old = agent.environment ?? [:]
+        var environment: [String: ACPConfiguration.EnvironmentValue] = [:]
+        var newSecrets: [UUID: String] = [:]
+        for edit in edits {
+            let name = edit.name.trimmingCharacters(in: .whitespaces)
+            guard ACPConfiguration.validEnvironmentName(name), environment[name] == nil,
+                  edit.value.utf8.count <= 4096, !edit.value.contains("\0") else {
+                throw PerchError("环境变量名须由字母、数字或下划线组成，不能以数字开头或重复；值最多 4096 字节。")
+            }
+            if edit.secret {
+                if edit.value.isEmpty, let previous = old[name], previous.secret != nil {
+                    environment[name] = previous
+                } else {
+                    guard !edit.value.isEmpty, !edit.value.contains("\n"), !edit.value.contains("\r") else {
+                        throw PerchError("请输入 \(name) 的密钥值，密钥不能包含换行。")
+                    }
+                    let secret = UUID()
+                    newSecrets[secret] = edit.value
+                    environment[name] = .init(secret: secret)
+                }
+            } else { environment[name] = .init(value: edit.value) }
+        }
+        agent.environment = environment.isEmpty ? nil : environment
+        try agent.validate(checkExecutable: agent.enabled)
+        var next = value; next.agent = agent
+        do {
+            for (id, secret) in newSecrets { try keys.write(secret, account: Self.agentSecretAccount(value.id, id)) }
+            guard saveAgent(next) else { throw PerchError(settingsError ?? "无法保存 Agent。") }
+        } catch {
+            removeAgentSecrets(newSecrets.keys, providerID: value.id)
+            throw error
+        }
+        let retained = Set(environment.values.compactMap(\.secret))
+        removeAgentSecrets(Set(old.values.compactMap(\.secret)).subtracting(retained), providerID: value.id)
+    }
+
     @discardableResult
     func saveAgent(_ value: AIConfiguration) -> Bool {
         do {
@@ -929,10 +980,16 @@ final class AIController: ObservableObject {
         if agents[sessionID]?.configuration != agent {
             agents.removeValue(forKey: sessionID)?.close()
         }
-        let runtime = agents[sessionID] ?? ACPRuntime(agent)
+        let runtime = agents[sessionID] ?? makeAgentRuntime(agent)
         agents[sessionID] = runtime
         observeAgent(runtime, sessionID: sessionID)
         return runtime
+    }
+
+    private func makeAgentRuntime(_ agent: ACPConfiguration) -> ACPRuntime {
+        ACPRuntime(agent) { [keys] providerID, secret in
+            try keys.read(Self.agentSecretAccount(providerID, secret))
+        }
     }
     private func observeAgent(_ runtime: ACPRuntime, sessionID: UUID? = nil) {
         runtime.stateChanged = { [weak self] in self?.agentStateRevision += 1 }
@@ -997,7 +1054,7 @@ final class AIController: ObservableObject {
     }
     private func prepareAgent(_ provider: AIConfiguration) {
         guard let config = provider.agent, config.enabled else { return }
-        let prepared = PreparedAgent(config)
+        let prepared = PreparedAgent(makeAgentRuntime(config))
         preparedAgents[provider.id] = prepared
         observeAgent(prepared.runtime)
         prepared.task = Task {
@@ -1146,6 +1203,7 @@ final class AIController: ObservableObject {
             providers.removeAll { $0.id == id }
             if configuration.id == id { configuration = providers.first ?? AIConfiguration() }
             try persist(); refreshKey()
+            removeAgentSecrets(value.agent?.environment?.values.compactMap(\.secret) ?? [], providerID: id)
             refreshAgents()
         } catch { settingsError = error.localizedDescription }
     }

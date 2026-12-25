@@ -24,6 +24,7 @@ enum ACPDiscovery {
         func matches(_ config: ACPConfiguration) -> Bool { matches(config, resolveAliases: true) }
 
         func matches(_ config: ACPConfiguration, resolveAliases: Bool) -> Bool {
+            if config.customType == true { return false }
             if let preset = config.preset { return preset == self }
             let executable = URL(fileURLWithPath: config.executable)
             let names = [executable.lastPathComponent] + (resolveAliases ? [executable.resolvingSymlinksInPath().lastPathComponent] : [])
@@ -248,6 +249,8 @@ enum ACPDiscovery {
     }
 
     static func loginCommand(_ config: ACPConfiguration) -> [String]? {
+        // Terminal login uses a temporary command file; never write Keychain values there.
+        guard config.environment?.values.contains(where: { $0.secret != nil }) != true else { return nil }
         switch config.preset {
         case .traex: return [config.executable, "login"]
         case .codex:
@@ -268,12 +271,12 @@ enum ACPDiscovery {
         }
     }
 
-    static func claudeNeedsLogin(_ config: ACPConfiguration) -> Bool? {
+    static func claudeNeedsLogin(_ config: ACPConfiguration, environment: [String: String]) -> Bool? {
         guard config.preset == .claude else { return nil }
         let executable = URL(fileURLWithPath: config.executable)
         let status = try? exitStatus(executable, config.arguments + ["--cli", "auth", "status"],
                                      directory: URL(fileURLWithPath: config.directory),
-                                     environment: launchEnvironment(executable), timeout: 5)
+                                     environment: environment, timeout: 5)
         switch status {
         case 0: return false
         case 1: return true
