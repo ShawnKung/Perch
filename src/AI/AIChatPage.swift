@@ -165,7 +165,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     let markdown = AIMarkdownView.Coordinator(height: .constant(0))
     private var ai: AIController { controllerAI! }
     private var session: AISession { ai.sessions[owner] ?? AISession(id: owner) }
-    private var canEdit: Bool { session.isArchived != true }
+    private var canEdit: Bool { session.isArchived != true && ai.removedAgent(for: owner) == nil }
 
     func bind(store: Store, ai: AIController, owner: UUID, fullPage: Bool) {
         if self.owner != owner {
@@ -354,6 +354,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["fullPage"] = fullPage
         state["filePreviewPolicy"] = AIFilePreviewWindow.policy
         state["ready"] = ai.ready(for: owner)
+        if let id = ai.removedAgent(for: owner) {
+            state["removedAgent"] = AIHistoryGroup.removedAgentName(id, session: value, removedAgents: ai.removedAgents)
+            state["canRestoreRemovedAgent"] = ai.removedAgents[id]?.agent != nil || value.agentBinding != nil
+        }
         state["provider"] = provider.name
         state["busy"] = value.requestID != nil
         state["agent"] = provider.agent != nil
@@ -362,6 +366,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
         state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
         state["agentOptions"] = encoded(ai.agentOptions(for: owner))
+        state["agentRebind"] = ai.agentNeedsRebind(owner)
         state["agentCommands"] = encoded(ai.agentCommands(for: owner))
         let connection = ai.agentState(for: owner)
         state["agentConnection"] = connection.status
@@ -855,8 +860,16 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         guard web.window != nil else { return }
         switch action {
+        case "restoreRemovedAgent":
+            do { try ai.restoreRemovedAgent(for: owner); fileError = nil; update() } catch { fail(error) }
+        case "continueRemovedAgent":
+            guard let id, let destination = ai.continueRemovedAgent(for: owner, with: id) else { return }
+            if fullPage { store.openChat(conversation: destination, sourceTabID: sourceTabID) }
+            else { store.openSidebarConversation(destination, tabID: sourceTabID) }
         case "agentConfig":
             ai.configureAgent(tab: owner, option: body["option"] as? String, value: body["value"] as? String)
+        case "refreshAgent":
+            ai.refreshAgent(tab: owner)
         case "permission":
             if let id, let option = body["option"] as? String {
                 ai.answerPermission(option, permissionID: id, tab: owner)

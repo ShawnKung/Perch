@@ -464,6 +464,83 @@ enum ACPIntegrationCheck {
         let manual = try await send(resumable, "/not-listed argument", owner: commandOwner)
         precondition(manual.messages.last?.text == "Command received" && resumable.agentCommands(for: commandOwner).isEmpty)
         print("PASS: session-scoped ACP command push, replacement and removal; raw command first with separate context")
+
+        let refreshed = AIController(defaults: defaults, conversationDirectory: directory.appendingPathComponent("history"))
+        defer { refreshed.shutdown() }
+        _ = configure(refreshed, mode: "refresh")
+        let refreshOwner = UUID()
+        try await AISelfCheck.wait { refreshed.agentState(for: refreshOwner) == .ready }
+        precondition(refreshed.agentOptions(for: refreshOwner).first?.options.contains { $0.name == "Later model" } == false)
+        let catalog = directory.appendingPathComponent("agent-models")
+        try Data("Later model\n".utf8).write(to: catalog)
+        refreshed.refreshAgent(tab: refreshOwner)
+        try await AISelfCheck.wait {
+            refreshed.agentState(for: refreshOwner) == .ready &&
+                refreshed.agentOptions(for: refreshOwner).first?.options.contains { $0.name == "Later model" } == true
+        }
+        let refreshedChat = try await send(refreshed, "refresh first", owner: refreshOwner)
+        precondition(refreshedChat.error == nil, refreshedChat.error ?? "")
+        precondition(refreshedChat.agentOptions.first?.options.contains { $0.name == "Later model" } == true)
+        try Data("Another model\n".utf8).write(to: catalog)
+        let bindingBeforeRefresh = refreshedChat.agentBinding
+        refreshed.refreshAgent(tab: refreshOwner)
+        try await AISelfCheck.wait {
+            !refreshed.isConfiguringAgent(for: refreshOwner) && refreshed.agentState(for: refreshOwner) == .ready &&
+                refreshed.agentOptions(for: refreshOwner).first?.options.contains { $0.name == "Another model" } == true
+        }
+        precondition(refreshed.sessions[refreshOwner]?.agentBinding?.sessionID == bindingBeforeRefresh?.sessionID)
+        precondition(refreshed.sessions[refreshOwner]?.messages.count == refreshedChat.messages.count)
+        print("PASS: refreshing an Agent re-reads remote models for new chats and resumes bound chats with a fresh process")
+
+        let rebindDirectory = directory.appendingPathComponent("rebind")
+        try FileManager.default.createDirectory(at: rebindDirectory, withIntermediateDirectories: true)
+        let legacyCatalog = rebindDirectory.appendingPathComponent("agent-legacy")
+        try Data().write(to: legacyCatalog)
+        let rebindSuite = "dev.perch.acp.rebind.\(UUID())"
+        let rebindDefaults = UserDefaults(suiteName: rebindSuite)!
+        defer { rebindDefaults.removePersistentDomain(forName: rebindSuite) }
+        let rebind = AIController(defaults: rebindDefaults,
+            conversationDirectory: rebindDirectory.appendingPathComponent("history"))
+        rebind.addAgent()
+        var rebindConfig = rebind.configuration
+        rebindConfig.agent = ACPConfiguration(executable: python, arguments: [script, "--agent", "rebind"],
+            directory: rebindDirectory.path, enabled: true)
+        precondition(rebind.saveAgent(rebindConfig))
+        let rebindOwner = UUID()
+        try await AISelfCheck.wait { rebind.agentState(for: rebindOwner) == .ready }
+        rebind.configureAgent(tab: rebindOwner, option: "model", value: "legacy")
+        try await AISelfCheck.wait {
+            !rebind.isConfiguringAgent(for: rebindOwner) &&
+                rebind.agentOptions(for: rebindOwner).first?.currentValue == "legacy"
+        }
+        let legacyChat = try await send(rebind, "legacy chat", owner: rebindOwner)
+        precondition(legacyChat.error == nil, legacyChat.error ?? "")
+        let legacySession = legacyChat.agentBinding!.sessionID
+        try FileManager.default.removeItem(at: legacyCatalog)
+        rebind.shutdown()
+        let rebound = AIController(defaults: rebindDefaults,
+            conversationDirectory: rebindDirectory.appendingPathComponent("history"))
+        defer { rebound.shutdown() }
+        try await AISelfCheck.wait { rebound.agentState(for: UUID()) == .ready }
+        rebound.restoreAgentSession(rebindOwner)
+        try await AISelfCheck.wait(timeout: 12) {
+            !rebound.isConfiguringAgent(for: rebindOwner) && rebound.agentState(for: rebindOwner).status == "failed"
+        }
+        precondition(rebound.sessions[rebindOwner]?.agentBinding?.sessionID == legacySession)
+        precondition(rebound.agentNeedsRebind(rebindOwner))
+        precondition(rebound.agentOptions(for: rebindOwner).first?.options.contains { $0.value == "smart" } == true)
+        let messagesBeforeRebind = rebound.sessions[rebindOwner]?.messages.count ?? 0
+        rebound.configureAgent(tab: rebindOwner, option: "model", value: "smart")
+        try await AISelfCheck.wait(timeout: 12) {
+            !rebound.isConfiguringAgent(for: rebindOwner) && rebound.agentState(for: rebindOwner) == .ready
+        }
+        precondition(rebound.sessions[rebindOwner]?.agentBinding?.sessionID != legacySession)
+        precondition(rebound.agentOptions(for: rebindOwner).first?.currentValue == "smart")
+        precondition(rebound.sessions[rebindOwner]?.messages.count == messagesBeforeRebind)
+        let reboundFollowup = try await send(rebound, "rebind followup", owner: rebindOwner)
+        precondition(reboundFollowup.error == nil, reboundFollowup.error ?? "")
+        precondition(reboundFollowup.messages.count == messagesBeforeRebind + 2)
+        print("PASS: a session whose model was removed exposes current models and rebuilds the Agent session with local history")
         guard desktop else { return }
 
         let uiSuite = "dev.perch.acp.ui.\(UUID())", uiDefaults = UserDefaults(suiteName: uiSuite)!
@@ -640,7 +717,7 @@ enum ACPIntegrationCheck {
             """, "Agent 的模型子菜单混入了其他执行器")
         try await AIChatPageSelfCheck.waitFor(web, "!!document.querySelector('[data-config-value=\"smart\"]')")
         try await AIChatPageSelfCheck.check(web,
-            "document.querySelector('[data-agent-connection=\"ready\"]')?.textContent==='已连接' && !document.querySelector('[data-agent-connect]')",
+            "document.querySelector('[data-agent-connection=\"ready\"]')?.textContent.includes('已连接') && !!document.querySelector('[data-agent-refresh]') && !document.querySelector('[data-agent-connect]')",
             "后台配置未自动显示或仍需手动连接")
         precondition(store.ai.sessions[uiOwner]?.messages.isEmpty == true)
         try await AIChatPageSelfCheck.check(web, "!document.body.textContent.includes('Agent 默认')", "虚假的 Agent 默认模型仍在显示")

@@ -22,6 +22,8 @@
     for (const card of cards.values()) card.root.classList.toggle('hovered',card.root === target?.closest('.message'));
     for (const element of messages.querySelectorAll('.icon-button,.followup-send,.markdown pre'))
       element.classList.toggle('hovered',!!target && element.contains(target));
+    const refresh = $('model-list').querySelector('.model-refresh');
+    if (refresh) refresh.classList.toggle('hovered', target === refresh);
     trackTimestamp(target?.closest('.message time[data-full]') || null);
     return !!target?.closest('#toolbar') || (!!target?.closest('#models') && !target.closest('#model-search'));
   };
@@ -69,6 +71,7 @@
     bubble:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 11h.01M12 11h.01M17 11h.01',
     quoteBubble:'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h3v4H7v-1m7-3h3v4h-3v-1',
     removeFile:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+    refresh:'M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5',
     spark:'M10 3c1 4.5 3.5 7 8 8-4.5 1-7 3.5-8 8-1-4.5-3.5-7-8-8 4.5-1 7-3.5 8-8Zm10 0v5m-2.5-2.5h5',
     pencil:'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM14 7l3 3',
     target:'M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5m-5 0 8-8m-4 0h4v4', pause:'M8 5v14M16 5v14', play:'M8 5v14l11-7Z',
@@ -966,10 +969,10 @@
       card.badge.dataset.brand = brand;
       card.agentIcon.dataset.brand = brand;
     }
-    preserve('signature',card.actions,signature([value.role,state.archived,!!state.child,!!value.text,!!value.command,!!value.goalPrompt,value.canRewind]),() => {
+    preserve('signature',card.actions,signature([value.role,state.archived,!!state.removedAgent,!!state.child,!!value.text,!!value.command,!!value.goalPrompt,value.canRewind]),() => {
       card.actions.replaceChildren();
       if (value.goalPrompt) return;
-      if (value.role === 'user' && (!value.command || value.command === 'goal') && !state.archived && !state.child) {
+      if (value.role === 'user' && (!value.command || value.command === 'goal') && !state.archived && !state.removedAgent && !state.child) {
         if (value.canRewind ?? !state.agent) card.actions.append(
           iconButton('edit',value.command === 'goal' ? '回退到此目标' : '重新编辑这条消息',() => send('edit',{id:value.id})));
         card.actions.append(iconButton('fork',value.command === 'goal' ? '从此目标 Fork 新对话' : '从这轮 Fork 新对话',() => send('fork',{id:value.id})));
@@ -2192,7 +2195,7 @@
     if(modelPane==='reasoning'&&(state.agent||!state.reasoningLevels?.length))modelPane='root';
     const menu=$('models'), list=$('model-list'), height=menu.getBoundingClientRect().height;
     const query = $('model-search').value.trim().toLocaleLowerCase();
-    const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
+    const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.agentRebind,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
     const changed=menu.dataset.pane!==modelPane||list.signature!==contentSignature;
     if(changed){paneAnimation?.cancel();paneAnimation=null;menu.style.height='';}
     $('models').dataset.pane=modelPane;
@@ -2216,17 +2219,28 @@
       const status=state.agentConnection||'idle';
       const label=status==='connecting'?'正在连接…':status==='ready'?'已连接':status==='failed'?'连接失败 · 重试':'未连接';
       const row=status==='failed'?button(label,()=>send('agentConfig'),'model-provider error'):
-        node('div','model-group small muted',label);
+        node('div','model-group small muted'+(status==='ready'?' model-status':''),label);
       row.dataset.agentConnection=status;
       if(status==='connecting') {const spinner=node('span','spinner');spinner.setAttribute('aria-hidden','true');row.append(spinner);}
       if(status==='failed') {
         row.dataset.agentConnect='true';row.disabled=state.busy||state.agentConfiguring||state.archived||!state.ready;
         row.title=state.agentConnectionError||'';
       }
+      if(status==='ready') {
+        const refresh=button('',()=>send('refreshAgent'),'model-refresh');
+        refresh.append(icon('refresh'));
+        refresh.dataset.agentRefresh='true';
+        refresh.disabled=state.busy||state.agentConfiguring||state.archived||!state.ready;
+        refresh.title='刷新模型与配置';
+        refresh.setAttribute('aria-label','刷新模型与配置');
+        row.append(refresh);
+      }
       row.setAttribute('role',status==='failed'?'button':'status');
       $('model-list').append(row);
       if(status==='failed'&&state.agentConnectionError)
         $('model-list').append(node('div','model-group small error',state.agentConnectionError));
+      if(state.agentRebind)
+        $('model-list').append(node('div','model-group small muted','选择模型将以新会话继续，本地历史保留'));
     }
     if(modelPane==='root') {
       const row=(label,value,pane,modelName,modelID)=>{
@@ -2498,12 +2512,30 @@
       ? [...agents,{id:state.providerID,name:state.provider,brand:state.agentBrand,disabled:true}] : agents;
     executorPicker.update(choices, state.agent?state.providerID:'', !state.newConversation||state.archived,
       state.busy||state.agentConfiguring);
-    const statusText=state.error || '';
+    const statusText=state.removedAgent ? `${state.removedAgent} 已移除。原对话仍可查看。` : state.error || '';
     detail.hidden=!statusText&&!state.retryConnection;
-    preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring]),()=>{
+    preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring,
+      state.removedAgent,state.canRestoreRemovedAgent,state.removedAgent ? agents : null,state.removedAgent ? state.fileError : '']),()=>{
       detail.replaceChildren(node('span','',statusText));
       detail.className=state.error ? 'error detail' : 'muted detail';
-      if (state.retryConnection) {
+      if (state.removedAgent) {
+        detail.className='removed-agent-status detail';
+        if (state.fileError) detail.append(node('span','error',state.fileError));
+        if (state.archived) return;
+        const actions=node('div','removed-agent-actions');
+        if (state.canRestoreRemovedAgent) actions.append(button('恢复原配置',()=>send('restoreRemovedAgent')));
+        if (agents.length) {
+          const select=node('select');
+          select.setAttribute('aria-label','选择 Agent 继续');
+          select.append(new Option('选择 Agent…',''));
+          for (const agent of agents) select.append(new Option(agent.name,agent.id));
+          const resume=button('新建对话继续',()=>send('continueRemovedAgent',{id:select.value}));
+          resume.disabled=true;select.onchange=()=>{resume.disabled=!select.value;};
+          actions.append(select,resume);
+        }
+        if (actions.childElementCount) detail.append(actions);
+        if (agents.length) detail.append(node('small','muted','换用其他 Agent 时，只带入可见历史。'));
+      } else if (state.retryConnection) {
         const retry=button(state.archived?'恢复并重试连接':'重试连接',()=>send('retryConnection'));
         retry.id='retry-connection';retry.disabled=state.agentConfiguring;detail.append(retry);
       }
@@ -2519,8 +2551,8 @@
       if (document.activeElement === composer || selection?.focused) applyComposerSelection(start,end);
       composer.scrollTop=selection?.scroll || 0;
     }
-    composer.contentEditable=String(!(state.archived||!!state.acpChild));
-    $('composer-box').hidden=!!state.acpChild;
+    composer.contentEditable=String(!(state.archived||state.removedAgent||!!state.acpChild));
+    $('composer-box').hidden=!!state.acpChild||!!state.removedAgent;
     $('acp-child-controls').hidden=!state.acpChild;
     $('acp-child-stop').hidden=!state.childCanStop;
     text($('acp-child-mode'),['子会话 · 仅查看',state.childModelLabel].filter(Boolean).join(' · '));

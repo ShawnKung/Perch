@@ -405,8 +405,8 @@
         a.connection==='connecting'?'正在连接…':a.connection==='ready'?'已连接':a.automatic?'已添加':(a.executable||'尚未配置程序');
       const card=panel(p.name,description,
         ...(a.enabled&&a.canLogin?[act('登录',()=>send('loginAgent',{id:p.id}))]:[]),
-        ...(a.enabled&&a.connection==='failed'?[act('重试',retry)]:[]),
-        act('编辑',()=>openAgentEditor(p)),act('删除',()=>{if(confirm('删除此 Agent 配置？'))send('deleteProvider',{id:p.id});},'danger'));
+        ...(a.enabled?(a.connection==='failed'?[act('重试',retry)]:[Object.assign(act('刷新',retry),{disabled:a.connection==='connecting'})]):[]),
+        act('编辑',()=>openAgentEditor(p)),act('移除',()=>{if(confirm('移除这个 Agent？已有对话仍可查看。'))send('deleteProvider',{id:p.id});},'danger'));
       const meta=make('div','','ai-agent-meta'), text=card.firstElementChild;
       text.replaceWith(meta);meta.append(agentIcon(a.brand),text);
       return card;

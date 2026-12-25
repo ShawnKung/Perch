@@ -560,6 +560,7 @@ struct AIChatSidebar: View {
                           rename: { ai.renameConversation($0, title: $1) },
                           pin: { ai.pinConversations($0, pinned: $1) },
                           export: { page.exportMarkdown(conversation: $0) }, providers: ai.providers,
+                          removedAgents: ai.removedAgents,
                           directoryPreferences: ai.directoryPreferences,
                           pinDirectory: { ai.setDirectoryPreference($0, pinned: $1) },
                           removeDirectory: { ai.setDirectoryPreference($0, hidden: true) },

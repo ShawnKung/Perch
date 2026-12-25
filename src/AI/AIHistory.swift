@@ -490,6 +490,7 @@ enum AIHistoryGroup: Hashable {
     case pinned, chat, web, recent
     case agent(UUID)
     case directory(UUID, String?)
+    case removed, removedAgent(UUID)
     var rawValue: String {
         switch self {
         case .pinned: return "pinned"
@@ -498,6 +499,8 @@ enum AIHistoryGroup: Hashable {
         case .recent: return "recent"
         case .agent(let id): return "agent:\(id)"
         case .directory(let id, let path): return "directory:\(id):\(path ?? "")"
+        case .removed: return "removedAgents"
+        case .removedAgent(let id): return "removedAgent:\(id)"
         }
     }
     var title: String {
@@ -508,9 +511,13 @@ enum AIHistoryGroup: Hashable {
         case .recent: return "最近会话"
         case .agent: return "Agent"
         case .directory(_, let path): return path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "目录未知"
+        case .removed: return "已移除的 Agent"
+        case .removedAgent: return "原 Agent · 已移除"
         }
     }
-    var depth: Int { if case .directory = self { return 1 }; return 0 }
+    var depth: Int {
+        switch self { case .directory, .removedAgent: return 1; default: return 0 }
+    }
     var parentGroup: Self? {
         if case .directory(let id, _) = self { return .agent(id) }
         return nil
@@ -519,8 +526,25 @@ enum AIHistoryGroup: Hashable {
         let path = session.agentBinding?.configuration.directory ?? session.agentDirectory ?? provider?.agent?.directory
         return path.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
     }
-    static func group(for session: AISession, archived: Bool, providers: [AIConfiguration] = []) -> Self {
+    static func removedAgentID(for session: AISession, providers: [AIConfiguration],
+                               removedAgents: [UUID: AIConfiguration]) -> UUID? {
+        guard let id = session.agentBinding?.providerID ?? session.providerID,
+              !providers.contains(where: { $0.id == id }),
+              session.agentBinding != nil || removedAgents[id] != nil else { return nil }
+        return id
+    }
+    static func removedAgentName(_ id: UUID, session: AISession?, removedAgents: [UUID: AIConfiguration]) -> String {
+        if let name = removedAgents[id]?.name, !name.isEmpty { return name }
+        if let label = session?.messages.first(where: { $0.role == "assistant" && $0.providerName?.contains(" · ") == true })?.providerName,
+           let separator = label.range(of: " · ") { return String(label[..<separator.lowerBound]) }
+        if let brand = session?.agentBinding?.configuration.iconPreset,
+           let preset = ACPDiscovery.Preset(rawValue: brand) { return preset.title }
+        return "原 Agent"
+    }
+    static func group(for session: AISession, archived: Bool, providers: [AIConfiguration] = [],
+                      removedAgents: [UUID: AIConfiguration] = [:]) -> Self {
         if !archived && session.isPinned == true { return .pinned }
+        if let id = removedAgentID(for: session, providers: providers, removedAgents: removedAgents) { return .removedAgent(id) }
         if let id = session.agentBinding?.providerID ??
             session.providerID.flatMap({ id in providers.contains(where: { $0.id == id && $0.agent != nil }) ? id : nil }) {
             return .agent(id)
@@ -558,6 +582,7 @@ struct AIHistoryList: NSViewRepresentable {
     var pin: (Set<UUID>, Bool) -> Void = { _, _ in }
     var export: (UUID) -> Void = { _ in }
     var providers: [AIConfiguration] = []
+    var removedAgents: [UUID: AIConfiguration] = [:]
     var directoryPreferences: [AIDirectoryPreference] = []
     var pinDirectory: (AIHistoryGroup, Bool) -> Void = { _, _ in }
     var removeDirectory: (AIHistoryGroup) -> Void = { _ in }
@@ -626,7 +651,7 @@ struct AIHistoryList: NSViewRepresentable {
         var theme: ThemeColor = .blue
         weak var table: AIHistoryTable?
         var rows: [AIHistoryEntry] = []
-        var collapsed: Set<AIHistoryGroup> = []
+        var collapsed: Set<AIHistoryGroup> = [.removed]
         private static let initialLimit = 5
         var pageLimits: [AIHistoryGroup: Int] = [:]
         private var pageWipes: [AIHistoryGroup: Range<Int>] = [:]
@@ -661,6 +686,11 @@ struct AIHistoryList: NSViewRepresentable {
         init(_ parent: AIHistoryList) { self.parent = parent }
         deinit { animations.values.forEach { $0.stop() } }
         func title(for group: AIHistoryGroup) -> String {
+            if case .removedAgent(let id) = group {
+                return AIHistoryGroup.removedAgentName(id, session: parent.conversations.first {
+                    ($0.agentBinding?.providerID ?? $0.providerID) == id
+                }, removedAgents: parent.removedAgents) + " · 已移除"
+            }
             if case .directory(let id, let path) = group {
                 guard let path else { return group.title }
                 let peers = (animations.isEmpty ? rows : layoutRows).filter { $0.isHeader }.compactMap { entry -> String? in
@@ -680,6 +710,10 @@ struct AIHistoryList: NSViewRepresentable {
             return parent.providers.first(where: { $0.id == id })?.name ?? group.title
         }
         func sourceTitle(_ session: AISession, in origin: AIHistoryGroup) -> String? {
+            if origin == .recent, let id = AIHistoryGroup.removedAgentID(for: session, providers: parent.providers,
+                                                                       removedAgents: parent.removedAgents) {
+                return AIHistoryGroup.removedAgentName(id, session: session, removedAgents: parent.removedAgents) + " · 已移除"
+            }
             if origin == .recent,
                case .agent(let id) = AIHistoryGroup.group(for: session, archived: true, providers: parent.providers) {
                 let provider = parent.providers.first { $0.id == id }
@@ -711,6 +745,7 @@ struct AIHistoryList: NSViewRepresentable {
                 let providerBrand = parent.providers.first { $0.id == id }?.agent?.iconPreset
                 brand = providerBrand?.isEmpty == false ? providerBrand : session?.agentBinding?.configuration.iconPreset
             case .directory: symbol = "folder"
+            case .removed, .removedAgent: symbol = "archivebox"
             }
             let logo = brand.flatMap { InternalPage.agentImage($0, monochrome: muted) }
             let scale: CGFloat
@@ -802,6 +837,12 @@ struct AIHistoryList: NSViewRepresentable {
                 let left = $0.userActivity ?? $0.updated, right = $1.userActivity ?? $1.updated
                 return left == right ? $0.id.uuidString < $1.id.uuidString : left > right
             }
+            let removed = Dictionary(grouping: sorted.compactMap { session -> (AIHistoryGroup, AISession)? in
+                let group = AIHistoryGroup.group(for: session, archived: parent.archived, providers: parent.providers,
+                                                 removedAgents: parent.removedAgents)
+                if case .removedAgent = group { return (group, session) }
+                return nil
+            }, by: { $0.0 }).mapValues { $0.map { $0.1 } }
             moreRanges.removeAll()
             func visible(_ group: AIHistoryGroup) -> Bool {
                 !collapsed.contains(group) || progress[.disclosure(group)] != nil
@@ -818,7 +859,8 @@ struct AIHistoryList: NSViewRepresentable {
                 }
             }
             rows = []
-            let defaultSections = [.pinned, .chat, .web] + agentGroups + (parent.archived ? [] : [.recent])
+            let defaultSections = [.pinned, .chat, .web] + agentGroups + (parent.archived ? [] : [.recent]) +
+                (removed.isEmpty ? [] : [.removed])
             let savedSections = parent.sectionOrder.compactMap { key in defaultSections.first { $0.rawValue == key } }
             let sections = (savedSections.contains(.pinned) ? [] : [.pinned]) + savedSections +
                 defaultSections.filter { $0 != .pinned && !savedSections.contains($0) }
@@ -828,6 +870,13 @@ struct AIHistoryList: NSViewRepresentable {
                 if origin == .pinned && sessions.isEmpty { continue }
                 rows.append(AIHistoryEntry(origin: origin))
                 guard visible(origin) else { continue }
+                if origin == .removed {
+                    for group in removed.keys.sorted(by: { (title(for: $0), $0.rawValue) < (title(for: $1), $1.rawValue) }) {
+                        rows.append(AIHistoryEntry(origin: group))
+                        if visible(group) { appendSessions(removed[group] ?? [], to: group) }
+                    }
+                    continue
+                }
                 if case .agent(let id) = origin {
                     let provider = parent.providers.first { $0.id == id }
                     let directories = Dictionary(grouping: sessions) { AIHistoryGroup.directory(for: $0, provider: provider) }
@@ -1062,7 +1111,9 @@ struct AIHistoryList: NSViewRepresentable {
                 cell.setDisclosure(expanded: !collapsed.contains(entry.origin), animated: false)
             }
             if entry.isHeader && !directory || entry.origin == .recent && entry.session != nil {
-                let sourceGroup = entry.session.map { AIHistoryGroup.group(for: $0, archived: true, providers: parent.providers) }
+                let sourceGroup = entry.session.map {
+                    AIHistoryGroup.group(for: $0, archived: true, providers: parent.providers, removedAgents: parent.removedAgents)
+                }
                 let icon = groupIcon(sourceGroup ?? entry.origin, session: entry.session, muted: sourceGroup != nil)
                 textContainer.addSubview(icon)
                 titlePrefix = icon
@@ -1113,6 +1164,8 @@ struct AIHistoryList: NSViewRepresentable {
             }
             let canCreate: Bool = {
                 if case .directory(_, nil) = entry.origin { return false }
+                if case .removedAgent = entry.origin { return false }
+                if entry.origin == .removed { return false }
                 return entry.isHeader && !parent.archived
             }()
             if canCreate {
@@ -1322,6 +1375,13 @@ struct AIHistoryList: NSViewRepresentable {
         func menu(_ row: Int) -> NSMenu? {
             guard let table, rows.indices.contains(row) else { return nil }
             let entry = rows[row]
+            if entry.isHeader, !parent.archived, case .removedAgent(let id) = entry.origin {
+                let menu = NSMenu()
+                let archive = NSMenuItem(title: "归档这个 Agent 的对话", action: #selector(archiveRemovedAgent(_:)), keyEquivalent: "")
+                archive.target = self; archive.representedObject = id
+                menu.addItem(archive)
+                return menu
+            }
             if entry.isHeader, case .directory(_, let path) = entry.origin {
                 let menu = NSMenu()
                 let pinned = parent.directoryPreferences.contains { $0.group == entry.origin && $0.pinned }
@@ -1348,9 +1408,11 @@ struct AIHistoryList: NSViewRepresentable {
                 rename.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)
                 rename.target = self; menu.addItem(rename)
             }
-            let copy = NSMenuItem(title: "复制会话", action: #selector(copyConversation), keyEquivalent: "")
-            copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-            copy.target = self; menu.addItem(copy)
+            if AIHistoryGroup.removedAgentID(for: session, providers: parent.providers, removedAgents: parent.removedAgents) == nil {
+                let copy = NSMenuItem(title: "复制会话", action: #selector(copyConversation), keyEquivalent: "")
+                copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+                copy.target = self; menu.addItem(copy)
+            }
             if menuSelection.count == 1 && !session.messages.isEmpty {
                 let export = NSMenuItem(title: "导出为 Markdown", action: #selector(exportConversation), keyEquivalent: "")
                 export.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
@@ -1395,6 +1457,12 @@ struct AIHistoryList: NSViewRepresentable {
         }
         @objc func removeDirectory(_ sender: NSMenuItem) {
             if let group = sender.representedObject as? AIHistoryGroup { parent.removeDirectory(group) }
+        }
+        @objc func archiveRemovedAgent(_ sender: NSMenuItem) {
+            guard let id = sender.representedObject as? UUID else { return }
+            parent.delete(Set(parent.conversations.filter {
+                AIHistoryGroup.removedAgentID(for: $0, providers: parent.providers, removedAgents: parent.removedAgents) == id
+            }.map(\.id)))
         }
         func beginDirectoryDrag(_ row: Int) -> Bool {
             guard rows.indices.contains(row), rows[row].isHeader,

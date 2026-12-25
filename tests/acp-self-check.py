@@ -29,15 +29,27 @@ def agent():
     efforts = {}
     cursors = {}
 
+    def models():
+        if mode == "rebind":
+            result = [{"value": "fast", "name": "Fast"}, {"value": "smart", "name": "Smart"}]
+            if pathlib.Path("agent-legacy").exists():
+                result.append({"value": "legacy", "name": "Legacy"})
+            return result
+        result = [{"value": "fast", "name": "Fast"}, {"value": "smart", "name": "Smart"},
+                  {"value": "rejected", "name": "Unavailable"}]
+        if mode == "refresh":
+            catalog = pathlib.Path("agent-models")
+            if catalog.exists():
+                result += [{"value": entry, "name": entry} for entry in catalog.read_text().splitlines() if entry]
+        return result
+
     def options():
         if mode == "no-options":
             return []
         return [
             {"id": "model", "name": "Model", "category": "model", "type": "select",
              "currentValue": (config_file / current).read_text() if (config_file / current).exists() else "fast",
-             "options": [{"group": "fixture", "name": "Fixture provider", "options": [
-                 {"value": "fast", "name": "Fast"}, {"value": "smart", "name": "Smart"},
-                 {"value": "rejected", "name": "Unavailable"}]}]},
+             "options": [{"group": "fixture", "name": "Fixture provider", "options": models()}]},
             {"id": "effort", "name": "Reasoning", "category": "thought_level", "type": "select",
              "currentValue": efforts.get(current, ""), "options": [{"value": "", "name": "Default"}, {"value": "high", "name": "High"}]},
             {"id": "future", "type": "unsupported"}]
@@ -99,6 +111,10 @@ def agent():
                     send({"id": request["id"], "error": {"code": -32001, "message": "missing session"}})
                     continue
                 turns = int((saved / current).read_text())
+                if mode == "rebind" and (config_file / current).exists() and \
+                        (config_file / current).read_text() == "legacy" and not pathlib.Path("agent-legacy").exists():
+                    send({"id": request["id"], "error": {"code": -32603, "message": "Internal error"}})
+                    continue
                 if method == "session/load":
                     text("HISTORY_REPLAY_MUST_NOT_APPEND")
                     if mode == "children":
@@ -128,7 +144,7 @@ def agent():
                 assert params["value"] in ("", "high")
                 efforts[current] = params["value"]
             else:
-                assert params["configId"] == "model" and params["value"] in ("fast", "smart")
+                assert params["configId"] == "model" and params["value"] in [m["value"] for m in models()]
                 (config_file / current).write_text(params["value"])
             update("config_option_update", configOptions=options())
             answer(request, {"configOptions": options()})

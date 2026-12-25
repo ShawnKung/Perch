@@ -486,6 +486,7 @@ struct AIConversationArchive: Codable {
     var modelReasoningEfforts: [UUID: [String: String]]?
     var directoryPreferences: [AIDirectoryPreference]?
     var historySectionOrder: [String]?
+    var removedAgents: [UUID: AIConfiguration]?
 }
 
 struct AIDirectoryPreference: Codable, Equatable {
