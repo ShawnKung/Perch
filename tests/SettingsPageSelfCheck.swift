@@ -224,6 +224,19 @@ enum SettingsPageSelfCheck {
             precondition(store.selected == id && panel.attachedSheet == nil)
         }
         try await route(.appearance, "Boolean(document.querySelector('#chatFontSize'))")
+        for key in ["mainBarIconMode", "defaultGroupBarIconMode"] {
+            _ = try await web.callAsyncJavaScript("""
+                const control = document.getElementById(key);
+                control.value = 'defaultIcon';
+                control.dispatchEvent(new Event('change', {bubbles:true}));
+                """, arguments: ["key": key], in: nil, contentWorld: .defaultClient)
+            try await AISelfCheck.wait {
+                key == "mainBarIconMode" ? store.settings.mainBarIconMode == .defaultIcon :
+                    store.settings.defaultGroupBarIconMode == .defaultIcon
+            }
+        }
+        let iconSettings = Store(defaults: defaults).settings
+        precondition(iconSettings.mainBarIconMode == .defaultIcon && iconSettings.defaultGroupBarIconMode == .defaultIcon)
         let originalTheme = store.settings.theme
         for color in ThemeColor.allCases {
             try await AIChatPageSelfCheck.clickDOM(".swatch[data-theme='\(color.rawValue)']", web: web)

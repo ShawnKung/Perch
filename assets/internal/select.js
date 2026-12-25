@@ -49,7 +49,7 @@
     const option = select.options[next];
     const allowed = option && !option.matches(':disabled') && select === field(select) && select.isConnected;
     close();
-    if (allowed && select.selectedIndex !== next) {
+    if (allowed && (select.selectedIndex !== next || option.hasAttribute('data-reselect'))) {
       select.selectedIndex = next;
       select.dispatchEvent(new Event('input', {bubbles: true}));
       select.dispatchEvent(new Event('change', {bubbles: true}));

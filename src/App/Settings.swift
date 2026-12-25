@@ -168,6 +168,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             "route": route.rawValue, "error": error, "values": [
                 "showWindowOnLaunch": settings.showWindowOnLaunch, "showInDock": settings.showInDock,
                 "followMouseOnShow": settings.followMouseOnShow,
+                "mainBarIconMode": settings.mainBarIconMode.rawValue,
+                "mainBarIconSymbol": IconLibrary.title(for: settings.mainBarIconSymbol) ?? "",
+                "defaultGroupBarIconMode": settings.defaultGroupBarIconMode.rawValue,
                 "login": login == .enabled || login == .requiresApproval, "savePasswords": settings.savePasswords,
                 "linkPreviewEnabled": settings.linkPreviewEnabled, "linkPreviewDelay": settings.linkPreviewDelay,
                 "searchEngine": settings.searchEngine, "customSearchURL": settings.customSearchURL,
@@ -241,6 +244,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                     previewingTheme = true
                     PerchTheme.shared.selection = color
                 } else { endThemePreview() }
+            case (.appearance, "chooseMainBarIcon"):
+                store.chooseMainBarIcon()
             case (_, "change"):
                 guard let key = body["key"] as? String else { return }
                 let value = body["value"]
@@ -265,6 +270,12 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                     endThemePreview()
                     next.theme = theme
                 case (.appearance, "chatFontSize", let v as Double): next.chatFontSize = v
+                case (.appearance, "mainBarIconMode", let v as String):
+                    guard let mode = BarIconMode(rawValue: v), mode != .fixed else { return }
+                    next.mainBarIconMode = mode
+                case (.appearance, "defaultGroupBarIconMode", let v as String):
+                    guard let mode = BarIconMode(rawValue: v), mode != .fixed else { return }
+                    next.defaultGroupBarIconMode = mode
                 case (.ai, "aiSendWithCommand", let v as Bool): next.aiSendWithCommand = v
                 case (.ai, "aiExportSubagents", let v as Bool): next.aiExportSubagents = v
                 case (.ai, "aiExpandTaskProcess", let v as Bool): next.aiExpandTaskProcess = v

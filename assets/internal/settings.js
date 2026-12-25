@@ -1231,6 +1231,30 @@
       const reset=act('恢复默认',()=>send('change',{key:'chatFontSize',value:14}));
       reset.id='reset-chat-font';
       section('字体')('Chat 字号（pt）', group(numeric('chatFontSize',11,22),reset), '默认 14 pt');
+      const icons = section('菜单栏图标');
+      const styles = [['silhouette','标签页剪影'],['defaultIcon','默认图标']];
+      const mode = picker([...styles,['fixed','从图标库选择…']]);
+      mode.id = 'mainBarIconMode';
+      const groupMode = select('defaultGroupBarIconMode',styles);
+      for (const control of [mode, groupMode]) control.classList.add('bar-icon-mode');
+      const libraryOption = mode.options[2];
+      libraryOption.dataset.reselect = '';
+      const updateMode = () => {
+        libraryOption.textContent = state.values.mainBarIconMode === 'fixed' && state.values.mainBarIconSymbol
+          ? `图库：${state.values.mainBarIconSymbol}` : '从图标库选择…';
+        mode.value = state.values.mainBarIconMode;
+      };
+      mode.addEventListener('change', () => {
+        if (mode.value === 'fixed') {
+          updateMode();
+          send('chooseMainBarIcon');
+        } else {
+          send('change', {key:'mainBarIconMode',value:mode.value});
+        }
+      });
+      bind(updateMode);
+      icons('主窗口',mode);
+      icons('独立分组默认图标',groupMode);
       break;
     }
     case 'ai': buildAI(); break;
