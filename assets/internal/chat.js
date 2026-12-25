@@ -1355,8 +1355,18 @@
   function autosizeComposer() {
     const limit = Math.min(240, Math.max(120, Math.round(innerHeight * 0.38)));
     composer.style.maxHeight = limit + 'px';
-    composer.style.height = 'auto';
-    composer.style.height = Math.min(Math.max(composer.scrollHeight, 64), limit) + 'px';
+    // Measure on an out-of-flow copy so the transcript viewport never changes mid-measurement.
+    const computed = getComputedStyle(composer), probe = composer.cloneNode(true);
+    probe.removeAttribute('id'); probe.removeAttribute('contenteditable'); probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;left:0;top:0;` +
+      `width:${composer.clientWidth}px;height:auto;min-height:0;max-height:none;margin:0;box-sizing:${computed.boxSizing};` +
+      `padding:${computed.padding};border:${computed.border};font:${computed.font};line-height:${computed.lineHeight};` +
+      `letter-spacing:${computed.letterSpacing};white-space:${computed.whiteSpace};` +
+      `overflow-wrap:${computed.overflowWrap};word-break:${computed.wordBreak};`;
+    composer.parentElement.append(probe);
+    const next = Math.min(Math.max(probe.scrollHeight, 64), limit);
+    probe.remove();
+    composer.style.height = next + 'px';
   }
   function cleanEmptyTextNodes(parent) {
     for (const child of Array.from(parent.childNodes)) {

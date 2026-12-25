@@ -726,6 +726,21 @@ enum AIChatPageSelfCheck {
         try await check(web, "document.getElementById('composer').getBoundingClientRect().height===64",
                         "完整聊天输入框没有收紧")
         try await check(web, """
+            (()=>{
+                const scroll=document.getElementById('scroll'), messages=document.getElementById('messages'),
+                    composer=document.getElementById('composer'), text=composer.textContent, padding=messages.style.paddingBottom;
+                messages.style.paddingBottom='3000px';scroll.scrollTop=scroll.scrollHeight;
+                const bottom=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop;
+                composer.textContent=text+'字';
+                composer.dispatchEvent(new Event('input',{bubbles:true}));
+                const moved=scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop;
+                composer.textContent=text;
+                composer.dispatchEvent(new Event('input',{bubbles:true}));
+                messages.style.paddingBottom=padding;scroll.scrollTop=scroll.scrollHeight;
+                return Math.abs(bottom)<1 && moved<1;
+            })()
+            """, "输入文字改变了聊天底部滚动位置")
+        try await check(web, """
             (()=>{const message=document.querySelector('.message.user'),body=message.querySelector('.plain-text');
                 const footer=message.querySelector('footer');
                 const frame=message.getBoundingClientRect(),text=body.getBoundingClientRect();
