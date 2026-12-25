@@ -1045,10 +1045,10 @@ enum ACPIntegrationCheck {
               const items=[...section.querySelectorAll('.agent-template .perch-agent-icon')];
               const codex=items.find(icon=>icon.dataset.brand==='codex');
               const image=icon=>getComputedStyle(icon,'::before').backgroundImage;
-              return !!card && items.length===5 && codex.parentElement.disabled &&
-                codex.parentElement.textContent==='Codex · 已添加' && image(card).startsWith('url(') && image(card)===image(codex);
+              return !!card && items.length===5 && !codex.parentElement.disabled &&
+                codex.parentElement.textContent==='Codex' && image(card).startsWith('url(') && image(card)===image(codex);
             })()
-            """, "The Agent card and unavailable template must share the branded SVG")
+            """, "The Agent card and added template must share the branded SVG")
         _ = try await settingsWeb.callAsyncJavaScript("""
             const menu=document.querySelector('[data-section=agents] .ai-add');
             [...menu.querySelectorAll('.controls button')].find(b=>b.textContent==='自定义').click();
@@ -1056,12 +1056,13 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
-            const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'参数（JSON 数组）':args,'默认工作目录':directory};
+            const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'默认工作目录':directory};
             for(const label of document.querySelectorAll('.ai-editor label')) {
                 const title=label.firstChild.textContent, input=label.querySelector('input');
                 if(title in values) input.value=values[title];
                 if(title==='启用')input.dataset.testEnabled='true';
             }
+            document.getElementById('agent-args').value=args;
             """, arguments: ["executable": python, "args": "[not valid JSON", "directory": directory.path], in: nil, contentWorld: .defaultClient)
         try await fixture.click("[data-test-enabled]", web: settingsWeb)
         try await AIChatPageSelfCheck.check(settingsWeb,
@@ -1070,8 +1071,7 @@ enum ACPIntegrationCheck {
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.body.textContent.includes('参数需为 JSON 字符串数组')")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
         _ = try await settingsWeb.callAsyncJavaScript("""
-            const label=[...document.querySelectorAll('.ai-editor label')].find(x=>x.firstChild.textContent==='参数（JSON 数组）');
-            label.querySelector('input').value=JSON.stringify([script,'--agent','normal']);
+            document.getElementById('agent-args').value=JSON.stringify([script,'--agent','normal']);
             """, arguments: ["script": script], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.clickDOM(".ai-editor button", label: "确定", web: settingsWeb)
         do {
