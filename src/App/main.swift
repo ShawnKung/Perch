@@ -48,6 +48,26 @@ extension NSMenuItem {
     }
 }
 
+extension NSMenu {
+    static let contextMenuIconSpacer = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }
+
+    @discardableResult func alignContextMenuIcons() -> Self {
+        let rows = items.filter { !$0.isSeparatorItem && !$0.isHidden && $0.view == nil }
+        // 原生菜单可能按分隔线分段排版；为整级菜单保留同一图标列。
+        let hasIcons = rows.contains { $0.image != nil && $0.image !== Self.contextMenuIconSpacer }
+        for item in rows {
+            if hasIcons && item.image == nil {
+                item.image = Self.contextMenuIconSpacer
+                item.showImageIfSupported()
+            } else if !hasIcons && item.image === Self.contextMenuIconSpacer {
+                item.image = nil
+            }
+        }
+        for item in items { item.submenu?.alignContextMenuIcons() }
+        return self
+    }
+}
+
 final class PageWebView: WKWebView {
     var extendMenu: ((NSMenu) -> Void)?
     private let scrollRouting = ScrollRouting()
@@ -65,6 +85,7 @@ final class PageWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         extendMenu?(menu)
+        menu.alignContextMenuIcons()
     }
 }
 

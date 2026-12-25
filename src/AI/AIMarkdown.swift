@@ -215,6 +215,7 @@ final class AIMarkdownWindowWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         extendMenu?(menu)
+        menu.alignContextMenuIcons()
     }
 }
 
@@ -233,6 +234,7 @@ final class AIMarkdownWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         extendMenu?(menu)
+        menu.alignContextMenuIcons()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

@@ -70,6 +70,7 @@ final class AIChatWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         controller?.extendContextMenu(menu)
+        menu.alignContextMenuIcons()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1098,7 +1099,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 let board = NSPasteboard.general; board.clearContents(); board.setString(text, forType: .string)
             }
         }
-        return menu
+        return menu.alignContextMenuIcons()
     }
     private func localFileMenu(_ url: URL) -> NSMenu {
         let menu = NSMenu()
