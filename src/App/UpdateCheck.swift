@@ -26,12 +26,6 @@ final class UpdateIndicatorButton: NSButton {
     }
     required init?(coder: NSCoder) { nil }
 
-    override func makeBackingLayer() -> CALayer {
-        let layer = CALayer()
-        layer.cornerRadius = 8
-        layer.masksToBounds = true
-        return layer
-    }
     override var isEnabled: Bool {
         didSet {
             syncHover(animated: false)
@@ -67,6 +61,9 @@ final class UpdateIndicatorButton: NSButton {
             CATransaction.setAnimationDuration(0.12)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         }
+        layer.cornerRadius = Style.chromeRadius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
         layer.backgroundColor = color
         CATransaction.commit()
     }

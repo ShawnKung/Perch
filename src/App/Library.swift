@@ -144,8 +144,10 @@ struct TabSidebar: View, Animatable {
                         store.performUpdateAction()
                     }
                     .disabled(!store.updatePhase.allowsUpdateAction)
+                    .frame(height: TabSelectionRow.highlightHeight(width: geometry.size.width,
+                        rowHeight: TabSelectionRow.rowHeight, compact: compact))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 36)
+                    .frame(height: TabSelectionRow.rowHeight)
                 }
             }
             .padding(.bottom, 4)
