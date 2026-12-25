@@ -1702,7 +1702,8 @@ final class Store: ObservableObject {
 
     func toggleTabGroup(_ id: UUID) {
         guard let index = tabGroups.firstIndex(where: { $0.id == id }) else { return }
-        tabGroups[index].collapsed.toggle(); persistTabs()
+        tabGroups[index].collapsed.toggle()
+        persist(tabGroups, key: "tabGroups")
     }
 
     func ungroup(_ id: UUID) {

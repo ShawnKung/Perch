@@ -1440,11 +1440,13 @@ struct NativeTabList: NSViewRepresentable {
                     table.removeRows(at: removed, withAnimation: [])
                     table.insertRows(at: inserted, withAnimation: [])
                     table.endUpdates()
-                    for (destination, id) in newIDs.enumerated() {
-                        let source = previous.firstIndex(of: id)!
-                        if source != destination {
-                            previous.insert(previous.remove(at: source), at: destination)
-                            table.moveRow(at: source, to: destination)
+                    if previous != newIDs {
+                        for (destination, id) in newIDs.enumerated() {
+                            let source = previous.firstIndex(of: id)!
+                            if source != destination {
+                                previous.insert(previous.remove(at: source), at: destination)
+                                table.moveRow(at: source, to: destination)
+                            }
                         }
                     }
                 } completionHandler: { [weak self, weak table] in
