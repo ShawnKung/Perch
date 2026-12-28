@@ -168,6 +168,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             "route": route.rawValue, "error": error, "values": [
                 "showWindowOnLaunch": settings.showWindowOnLaunch, "showInDock": settings.showInDock,
                 "followMouseOnShow": settings.followMouseOnShow,
+                "newTabPlacement": settings.newTabPlacement.rawValue,
                 "mainBarIconMode": settings.mainBarIconMode.rawValue,
                 "mainBarIconSymbol": IconLibrary.title(for: settings.mainBarIconSymbol) ?? "",
                 "defaultGroupBarIconMode": settings.defaultGroupBarIconMode.rawValue,
@@ -254,6 +255,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 case (.general, "showWindowOnLaunch", let v as Bool): next.showWindowOnLaunch = v
                 case (.general, "showInDock", let v as Bool): next.showInDock = v
                 case (.general, "followMouseOnShow", let v as Bool): next.followMouseOnShow = v
+                case (.general, "newTabPlacement", let v as String):
+                    guard let placement = NewTabPlacement(rawValue: v) else { return }
+                    next.newTabPlacement = placement
                 case (.general, "login", let v as Bool): try LaunchAtLogin.set(v); update(); return
                 case (.general, "linkPreviewEnabled", let v as Bool): next.linkPreviewEnabled = v
                 case (.general, "linkPreviewDelay", let v as Double): next.linkPreviewDelay = v
@@ -592,6 +596,10 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+enum NewTabPlacement: String, Codable {
+    case afterCurrent, bottom
+}
+
 enum AIHistoryPageSize: String, Codable {
     case ten = "10", twenty = "20", all
 
@@ -634,6 +642,7 @@ struct BrowserSettings: Codable, Equatable {
     var showWindowOnLaunch = false
     var showInDock = false
     var followMouseOnShow = false
+    var newTabPlacement: NewTabPlacement = .afterCurrent
     var historyRecordingEnabled = true
     private var shortcutDefaultsVersion = 1
 
@@ -641,7 +650,7 @@ struct BrowserSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case uaMode, customUA, openKey, closeKey, toggleKey, searchEngine, customSearchURL, savePasswords
         case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch, showInDock
-        case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
+        case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow, newTabPlacement
         case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents, aiExpandTaskProcess
         case mainBarIconMode, mainBarIconSymbol, defaultGroupBarIconMode
     }
@@ -686,6 +695,7 @@ struct BrowserSettings: Codable, Equatable {
         showWindowOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showWindowOnLaunch) ?? false
         showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
         followMouseOnShow = try c.decodeIfPresent(Bool.self, forKey: .followMouseOnShow) ?? false
+        newTabPlacement = try c.decodeIfPresent(NewTabPlacement.self, forKey: .newTabPlacement) ?? .afterCurrent
         historyRecordingEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyRecordingEnabled) ?? true
         chatFontSize = try c.decodeIfPresent(Double.self, forKey: .chatFontSize) ?? Self.defaultChatFontSize
         guard chatFontSize.isFinite, Self.chatFontSizeRange.contains(chatFontSize) else {

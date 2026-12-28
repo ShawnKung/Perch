@@ -159,6 +159,31 @@ enum SelfTests {
         print("PASS: workspace scoping, MRU routing, close fallback, restart persistence, cross-workspace drag preservation, deletion and silhouette generation")
     }
 
+    @MainActor
+    static func newTabPlacement() throws {
+        let legacy = try JSONDecoder().decode(BrowserSettings.self, from: Data("{}".utf8))
+        precondition(legacy.newTabPlacement == .afterCurrent)
+        let suite = "dev.perch.new-tab-placement.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        store.newTab(title: "A"); let a = store.selected!
+        store.newTab(title: "B"); let b = store.selected!
+        store.newTab(title: "C"); let c = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, b, c])
+        store.activate(a)
+        store.newTab(title: "X"); let x = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, x, b, c])
+        var settings = store.settings
+        settings.newTabPlacement = .bottom
+        try store.saveSettings(settings)
+        store.activate(b)
+        store.newTab(title: "Y"); let y = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, x, b, c, y])
+        precondition(Store(defaults: defaults).settings.newTabPlacement == .bottom)
+        print("PASS: new tab placement defaults below the current tab, supports the bottom and persists")
+    }
+
     @MainActor static func tabContents() throws {
         let suite = "dev.perch.content-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -254,6 +279,7 @@ enum SelfTests {
         try databaseSnapshot()
         try tabContents()
         try workspaces()
+        try newTabPlacement()
         try bookmarkOrdering()
         let source = NSRect(x: 0, y: 25, width: 1440, height: 875)
         let target = NSRect(x: -1920, y: 100, width: 1920, height: 1040)

@@ -113,6 +113,26 @@ enum SettingsPageSelfCheck {
         }
         try await fixture.click("#showWindowOnLaunch", web: web)
         try await AISelfCheck.wait { store.settings.showWindowOnLaunch }
+        precondition(store.settings.newTabPlacement == .afterCurrent)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            (()=>{
+                const control=document.getElementById('newTabPlacement');
+                return control.value==='afterCurrent' &&
+                    Array.from(control.options).map(option=>[option.value,option.textContent].join(':')).join(',')===
+                        'afterCurrent:当前所选下方,bottom:底部';
+            })()
+            """)
+        _ = try await web.callAsyncJavaScript("""
+            const control=document.getElementById('newTabPlacement');
+            control.value='bottom';control.dispatchEvent(new Event('change'));
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { store.settings.newTabPlacement == .bottom }
+        precondition(Store(defaults: defaults).settings.newTabPlacement == .bottom)
+        _ = try await web.callAsyncJavaScript("""
+            const control=document.getElementById('newTabPlacement');
+            control.value='afterCurrent';control.dispatchEvent(new Event('change'));
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { store.settings.newTabPlacement == .afterCurrent }
         try await fixture.click("a[href='perch://settings/ai']", web: web)
         try await AISelfCheck.wait { web.url == SettingsRoute.ai.url && !web.isLoading }
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#aiSendWithCommand')?.value==='false'")

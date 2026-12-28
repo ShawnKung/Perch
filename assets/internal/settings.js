@@ -1258,6 +1258,8 @@
       launch('在 Dock 栏里展示 Perch', input('showInDock','checkbox'), '开启后同时在 Dock 栏和切换器中显示');
       launch('主窗口跟随鼠标显示', input('followMouseOnShow','checkbox'), '在鼠标所在的屏幕附近打开窗口');
       launch('系统登录项', button('打开系统设置','loginItems'));
+      const tabs = section('标签页');
+      tabs('新建标签页位置', select('newTabPlacement', [['afterCurrent','当前所选下方'],['bottom','底部']]));
       const search = section('搜索引擎');
       search('默认搜索', select('searchEngine', [['google','Google'],['bing','Bing'],['duckduckgo','DuckDuckGo'],['custom','自定义']]));
       search('自定义搜索网址', input('customSearchURL','text'), '用 {query} 代表关键词', s => s.values.searchEngine === 'custom');

@@ -1725,7 +1725,9 @@ final class Store: ObservableObject {
                       address: address, customTitle: customTitle)
         tab.workspaceID = activeWorkspaceID ?? workspaces.first?.id
         deferInternalPageLoad(tab, select: select)
-        let source = after ?? tabs.first(where: { $0.id == selected && $0.groupID != nil })?.id
+        let selectedTab = tabs.first { $0.id == selected }
+        let source = after ?? ((settings.newTabPlacement == .afterCurrent || selectedTab?.groupID != nil)
+            ? selectedTab?.id : nil)
         if let source, let index = tabs.firstIndex(where: { $0.id == source }) {
             tab.groupID = tabs[index].groupID
             tabs.insert(tab, at: tabs[index].pinned ? tabs.filter(\.pinned).count : index + 1)
