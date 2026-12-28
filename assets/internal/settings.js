@@ -805,7 +805,9 @@
         load.disabled=p.id===discoveryID&&discovering;
         load.textContent=load.disabled?'获取中…':'获取模型列表';
         if(first||discoveryID!==p.id||discovering||discoverySource!==endpoint())return;
-        discovered=names;renderModels();
+        discovered=names;
+        if(!state.error){const available=new Set(names);for(const n of [...models])if(!available.has(n))models.delete(n);}
+        renderModels();
         if(names.length)note.textContent=`探测到 ${names.length} 个模型，请勾选需要的模型`;
       };
       refreshEditor();
