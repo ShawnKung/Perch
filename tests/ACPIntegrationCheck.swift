@@ -793,6 +793,14 @@ enum ACPIntegrationCheck {
 
         let disconnected = try await send(store.ai, "EOF fixture", owner: uiOwner)
         precondition(disconnected.error != nil)
+        let processLog = directory.appendingPathComponent("agent-processes")
+        let retrySession = disconnected.agentBinding!.sessionID
+        func retryProcesses() throws -> [String] {
+            try String(contentsOf: processLog, encoding: .utf8).components(separatedBy: "\n")
+                .filter { $0.hasPrefix(retrySession + " ") }
+        }
+        let processesBeforeRetry = try retryProcesses()
+        precondition(!processesBeforeRetry.isEmpty)
         store.ai.drafts[uiOwner] = "Unsent retry draft"
         store.ai.archiveConversations([disconnected.id])
         let retryIDs = Set(store.ai.conversations.keys)
@@ -803,14 +811,29 @@ enum ACPIntegrationCheck {
               const error=document.querySelector('#chat-status-detail').getBoundingClientRect();
               return Math.abs(error.left-message.left)<1;})()
             """, "错误提示未与助手正文左侧对齐")
+        let transientFailure = directory.appendingPathComponent(".fail-session-load")
+        try Data().write(to: transientFailure)
+        try await fixture.click("#retry-connection", web: web)
+        try await AISelfCheck.wait {
+            !store.ai.isConfiguringAgent(for: uiOwner) && store.ai.agentState(for: uiOwner).status == "failed" &&
+                store.ai.sessions[uiOwner]?.error != nil
+        }
+        precondition(store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding &&
+                     store.ai.sessions[uiOwner]?.agentOptions == disconnected.agentOptions &&
+                     store.ai.drafts[uiOwner] == "Unsent retry draft")
+        try FileManager.default.removeItem(at: transientFailure)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('retry-connection')?.textContent==='重试连接'")
         try await fixture.click("#retry-connection", web: web)
         try await AISelfCheck.wait { store.ai.agentState(for: uiOwner) == .ready && !store.ai.isConfiguringAgent(for: uiOwner) }
         precondition(store.ai.sessions[uiOwner]?.isArchived == false && store.ai.sessions[uiOwner]?.error == nil)
         precondition(store.ai.sessions[uiOwner]?.id == disconnected.id &&
                      store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding)
+        let processesAfterRetry = try retryProcesses()
+        precondition(processesAfterRetry.count == processesBeforeRetry.count + 1 &&
+                     processesAfterRetry.last != processesBeforeRetry.last, "Retry must resume in a fresh Agent process")
         precondition(Set(store.ai.conversations.keys) == retryIDs && store.ai.drafts[uiOwner] == "Unsent retry draft")
         try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && document.getElementById('composer').isContentEditable")
-        print("PASS: aligned error status and native archived restore/retry connection preserve session, history, binding and unsent draft")
+        print("PASS: native retry starts a fresh Agent process, restores the archived session and preserves history, binding and draft")
 
         let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
         if let error = timeline.error { throw PerchError("Timeline fixture: \(error)") }

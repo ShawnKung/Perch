@@ -1229,15 +1229,17 @@ final class AIController: ObservableObject {
               sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab) else { return }
         sessions[tab]?.error = nil
         guard let session = sessions[tab], session.agentBinding != nil else {
-            retryAgentSetup(provider.id)
+            if let session = sessions[tab] { agents.removeValue(forKey: session.id)?.close() }
+            if providers.first(where: { $0.id == provider.id })?.agent == agent {
+                retryAgentSetup(provider.id)
+            } else {
+                configureAgent(tab: tab)
+            }
             return
         }
         // Remote Agent configuration (models, reasoning levels) is only read when the
         // process starts, so reconnect this conversation with a fresh process.
         agents.removeValue(forKey: session.id)?.close()
-        for owner in Array(sessions.keys) where sessions[owner]?.id == session.id {
-            sessions[owner]?.agentOptions = []
-        }
         restoreAgentSession(tab)
     }
     func deleteProvider(_ id: UUID) {

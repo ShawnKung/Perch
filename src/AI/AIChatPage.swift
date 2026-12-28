@@ -1009,7 +1009,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             guard session.error != nil, session.requestID == nil, ai.provider(for: owner).agent != nil,
                   ai.agentState(for: owner) != .ready, !ai.isConfiguringAgent(for: owner) else { return }
             if session.isArchived == true { ai.restoreConversations([session.id]) }
-            ai.configureAgent(tab: owner)
+            ai.refreshAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
         case "model":

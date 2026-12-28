@@ -110,6 +110,9 @@ def agent():
                 if not (saved / current).exists():
                     send({"id": request["id"], "error": {"code": -32001, "message": "missing session"}})
                     continue
+                if mode == "normal" and pathlib.Path(".fail-session-load").exists():
+                    send({"id": request["id"], "error": {"code": -32603, "message": "temporary fixture failure"}})
+                    continue
                 turns = int((saved / current).read_text())
                 if mode == "rebind" and (config_file / current).exists() and \
                         (config_file / current).read_text() == "legacy" and not pathlib.Path("agent-legacy").exists():
@@ -122,6 +125,9 @@ def agent():
                                state={"state": "running"})
                         update("agent_message_chunk", "worker", content={"type": "text", "text": "REPLAY_DUPLICATE"})
             (saved / current).write_text(str(turns))
+            if mode == "normal":
+                with pathlib.Path("agent-processes").open("a") as processes:
+                    processes.write(f"{current} {os.getpid()}\n")
             if mode in ("normal", "commands"):
                 update("available_commands_update", "other-session",
                        availableCommands=[{"name": "foreign", "description": "Wrong session"}])
