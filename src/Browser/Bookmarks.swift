@@ -535,7 +535,7 @@ private struct BookmarkWebPreview: View {
                     if let error = browser.error, geometry.size.width >= 112, pageHeight >= 64 {
                         VStack(spacing: 10) {
                             Text(error).foregroundStyle(.secondary).lineLimit(2)
-                            Button("重试") { browser.webView.reload() }
+                            Button("重试") { browser.reload() }
                         }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Style.paper)
                     }
                 }
@@ -563,7 +563,7 @@ private struct BookmarkWebPreview: View {
                                 .disabled(!browser.canGoBack)
                         }
                         if fit.reload {
-                            GlyphButton(symbol: "arrow.clockwise", label: "重新加载", size: 28) { browser.webView.reload() }
+                            GlyphButton(symbol: "arrow.clockwise", label: "重新加载", size: 28) { browser.reload() }
                         }
                         if fit.address {
                             VStack(alignment: .leading, spacing: 1) {

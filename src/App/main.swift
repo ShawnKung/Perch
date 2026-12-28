@@ -320,7 +320,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     let favicon = FaviconLoader()
     private var observations: [NSKeyValueObservation] = []
     private var activeNavigation: WKNavigation?
+    private var stoppedNavigation: WKNavigation?
     private var mainFrameRequestURL: URL?
+    private var provisionalGET: URL?
+    private var retryURL: URL?
     private var pendingHistoryItem: WKBackForwardListItem?
     private var provisionalFailure = false
     private var nextAfterInitialLoad: URL?
@@ -405,9 +408,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             },
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 DispatchQueue.main.async {
-                    guard self?.recoveringServiceWorker != true else { return }
-                    if let url = view.url { self?.address = self?.displayAddress(url) ?? "" }
-                    self?.syncNavigationState()
+                    guard let self, !self.recoveringServiceWorker else { return }
+                    if self.retryURL == nil, let url = view.url { self.address = self.displayAddress(url) }
+                    self.syncNavigationState()
                 }
             }
         ]
@@ -500,8 +503,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         switch values[0] {
         case "back": goBack()
         case "forward": goForward()
-        case "reload": webView.reload()
-        case "stop": webView.stopLoading()
+        case "reload": reload()
+        case "stop": stopLoading()
         case "copy": clipboard.clearContents(); clipboard.setString(values[1], forType: .string)
         case "save": savePage(markdown: false)
         case "saveMarkdown": savePage(markdown: true)
@@ -511,7 +514,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    func load(_ url: URL, reuseSettings: Bool = true) {
+    func load(_ url: URL, reuseSettings: Bool = true, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) {
+        retryURL = nil
         resetServiceWorkerRecovery()
         onUserNavigation?()
         if nextAfterInitialLoad != nil && webView.backForwardList.currentItem == nil {
@@ -534,8 +538,46 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             return
         }
-        activeNavigation = webView.load(URLRequest(url: url))
+        let request = URLRequest(url: url, cachePolicy: cachePolicy)
+        provisionalGET = Self.retryableGET(request)
+        activeNavigation = webView.load(request)
         syncNavigationState()
+    }
+
+    private static func retryableGET(_ request: URLRequest) -> URL? {
+        guard request.httpMethod == "GET", let url = request.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
+    func reload(fromOrigin: Bool = false) {
+        guard !recoveringServiceWorker else { return }
+        if let retryURL {
+            load(retryURL, cachePolicy: fromOrigin ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
+        } else if fromOrigin {
+            webView.reloadFromOrigin()
+        } else {
+            webView.reload()
+        }
+    }
+
+    func stopLoading() {
+        guard !recoveringServiceWorker else { return }
+        // Ignore late callbacks from the request the user stopped.
+        rememberInterruptedNavigation()
+        nextAfterInitialLoad = nil
+        stoppedNavigation = activeNavigation
+        activeNavigation = nil
+        pendingHistoryItem = nil
+        webView.stopLoading()
+        syncNavigationState()
+    }
+
+    private func rememberInterruptedNavigation() {
+        retryURL = nextAfterInitialLoad.flatMap { Self.retryableGET(URLRequest(url: $0)) } ?? provisionalGET
+        provisionalGET = nil
+        provisionalFailure = retryURL != nil
+        if let retryURL { address = displayAddress(retryURL) }
     }
 
     private func resetServiceWorkerRecovery() {
@@ -584,7 +626,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if let target = pendingHistoryItem, target === webView.backForwardList.currentItem, webView.url == target.url {
             pendingHistoryItem = nil
         }
-        loading = webView.isLoading
+        loading = webView.isLoading && (stoppedNavigation == nil || activeNavigation != nil)
         if let target = pendingHistoryItem, let index = historyItems.firstIndex(where: { $0 === target }) {
             canGoBack = index > 0; canGoForward = index < historyItems.count - 1
         } else {
@@ -604,6 +646,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if step < 0, canCancelNewNavigation {
             guard let current = webView.backForwardList.currentItem else { return }
             onUserNavigation?()
+            retryURL = nil; provisionalGET = nil
             // Explicitly return to the committed item; stopLoading alone can miss a not-yet-started navigation.
             pendingHistoryItem = current
             activeNavigation = webView.go(to: current)
@@ -618,6 +661,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let current = pendingHistoryItem ?? webView.backForwardList.currentItem,
               let index = items.firstIndex(where: { $0 === current }), items.indices.contains(index + step) else { return }
         let target = items[index + step]
+        retryURL = nil; provisionalGET = nil
         onUserNavigation?()
         error = nil; httpAlternative = nil; provisionalFailure = false
         if target === webView.backForwardList.currentItem {
@@ -634,7 +678,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if let stoppedNavigation, navigation === stoppedNavigation { return }
         if recoveringServiceWorker, navigation === activeNavigation { return }
+        stoppedNavigation = nil
+        retryURL = nil
         resetServiceWorkerRecovery()
         activeNavigation = navigation
         selectionTracker.clear()
@@ -649,6 +696,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
         if recoveringServiceWorker { return }
+        provisionalGET = nil
         pendingHistoryItem = nil; provisionalFailure = false
         title = webView.title ?? ""
         if DownloadsPage.matches(webView.url) { downloadsPage.start() }
@@ -682,7 +730,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard navigation === activeNavigation, (error as NSError).code != NSURLErrorCancelled else { return }
         if nextAfterInitialLoad != nil { openNextAfterInitialLoad(); return }
-        pendingHistoryItem = nil; provisionalFailure = true
+        pendingHistoryItem = nil
+        if !recoveringServiceWorker { rememberInterruptedNavigation() }
+        provisionalFailure = true
         report(error)
         syncNavigationState()
     }
@@ -751,8 +801,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             decisionHandler(.cancel)
             return
         }
-        if navigationAction.targetFrame?.isMainFrame == true { mainFrameRequestURL = url }
-        decisionHandler(navigationAction.shouldPerformDownload && downloads != nil && !isAgentBackground() ? .download : .allow)
+        let download = navigationAction.shouldPerformDownload && downloads != nil && !isAgentBackground()
+        if navigationAction.targetFrame?.isMainFrame == true, !download {
+            mainFrameRequestURL = url
+            provisionalGET = Self.retryableGET(navigationAction.request)
+        }
+        decisionHandler(download ? .download : .allow)
     }
 
     private func opensInBackground(_ action: WKNavigationAction) -> Bool {
@@ -783,6 +837,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     private func restoreAfterDownload() {
         // WebKit may report a policy interruption after handing this navigation to WKDownload.
+        retryURL = nil; provisionalGET = nil
         activeNavigation = nil
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
@@ -2561,10 +2616,10 @@ final class Store: ObservableObject {
         if let groupID = tabs.first(where: { $0.id == id })?.groupID, isDetached(groupID: groupID) {
             selectDetachedTab(groupID: groupID, tabID: id)
             ensureTabLoaded(id)
-            browsers[id]?.webView.reload()
+            browsers[id]?.reload()
             return
         }
-        activate(id); browser?.webView.reload()
+        activate(id); browser?.reload()
     }
 
     private func restore<T: Decodable>(_ type: T.Type, key: String) -> T? {
@@ -3579,7 +3634,7 @@ struct BrowserAddressBar: View {
                 }
                 if fit.reload {
                     GlyphButton(symbol: browser.loading ? "xmark" : "arrow.clockwise", label: browser.loading ? "停止加载" : "重新加载", size: 28) {
-                        if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() }
+                        if browser.loading { browser.stopLoading() } else { browser.reload() }
                     }
                 }
                 HStack(spacing: 0) {
@@ -3695,7 +3750,7 @@ struct BrowserScreen: View {
                             .disabled(browser.recoveringServiceWorker)
                     }
                     Button {
-                        if let url = URLInput.parse(browser.address) { browser.load(url) }
+                        browser.reload()
                     } label: {
                         Text("重新加载").padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
@@ -5055,11 +5110,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc func reloadPage() {
         if let detached = keyDetached { detached.reload(); return }
-        activeBrowser?.webView.reload()
+        activeBrowser?.reload()
     }
     @objc func reloadFromOrigin() {
-        if let detached = keyDetached { detached.selectedBrowser?.webView.reloadFromOrigin(); return }
-        activeBrowser?.webView.reloadFromOrigin()
+        if let detached = keyDetached { detached.selectedBrowser?.reload(fromOrigin: true); return }
+        activeBrowser?.reload(fromOrigin: true)
     }
     private var navigationBrowser: Browser? {
         if let detached = keyDetached { return detached.selectedBrowser }

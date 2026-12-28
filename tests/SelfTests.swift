@@ -5026,12 +5026,50 @@ enum NavigationSelfCheck {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let browser = Browser(url: URL(string: baseURL + "/nav/a")!, dataStore: .nonPersistent(), previewDefaults: defaults)
-        func wait(_ condition: () -> Bool) async throws { try await AISelfCheck.wait(timeout: 10, condition) }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            try await AISelfCheck.wait(timeout: 10, line: line, condition)
+        }
         func load(_ path: String) async throws {
             browser.load(URL(string: baseURL + "/nav/" + path)!)
             try await wait { browser.webView.url?.lastPathComponent == path && !browser.webView.isLoading }
         }
         try await wait { browser.webView.title == "a" && !browser.webView.isLoading }
+        // Exercise WebKit and the retry target without attaching a window or clicking controls.
+        let firstURL = URL(string: baseURL + "/nav/retry?first")!
+        let firstBrowser = Browser(url: firstURL, dataStore: .nonPersistent(), previewDefaults: defaults)
+        try await wait { firstBrowser.error != nil && !firstBrowser.loading }
+        _ = try await URLSession.shared.data(from: URL(string: baseURL + "/nav/enable-retry?first")!)
+        firstBrowser.reload()
+        try await wait { firstBrowser.webView.title == "retry" && !firstBrowser.loading && firstBrowser.error == nil }
+        precondition(firstBrowser.webView.backForwardList.currentItem?.url == firstURL)
+
+        let linkURL = URL(string: baseURL + "/nav/retry?existing")!
+        _ = try await browser.webView.evaluateJavaScript("location.href = '/nav/retry?existing'; true")
+        try await wait { browser.error != nil && !browser.loading }
+        precondition(browser.address == linkURL.absoluteString && browser.webView.backForwardList.currentItem?.url.path == "/nav/a")
+        _ = try await URLSession.shared.data(from: URL(string: baseURL + "/nav/enable-retry?existing")!)
+        browser.reload(fromOrigin: true)
+        try await wait { browser.webView.title == "retry" && !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == linkURL)
+
+        let stoppedURL = URL(string: baseURL + "/nav/slow-headers")!
+        browser.load(stoppedURL)
+        try await wait { browser.loading }
+        browser.stopLoading()
+        try await wait { !browser.loading }
+        precondition(browser.address == stoppedURL.absoluteString && browser.webView.backForwardList.currentItem?.url == linkURL)
+        browser.reload()
+        try await wait { browser.webView.title == "slow-headers" && !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == stoppedURL)
+        browser.reload(fromOrigin: true)
+        try await wait { browser.loading }
+        try await wait { !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == stoppedURL)
+        browser.goBack()
+        try await wait { browser.webView.backForwardList.currentItem?.url == linkURL && !browser.loading }
+        browser.goBack()
+        try await wait { browser.webView.title == "a" && !browser.loading }
+        print("PASS: refresh retries first and subsequent failed or stopped navigation; normal reload preserves history")
         try await load("b")
         browser.load(URL(string: baseURL + "/nav/slow-headers")!)
         try await wait { browser.webView.isLoading }
