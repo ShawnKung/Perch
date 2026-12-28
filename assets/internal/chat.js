@@ -2449,7 +2449,74 @@
   });
   const updateQuotedText = () => window.updateQuotedText?.(
     Array.from(cards,([id,card])=>({id,root:card.root})),state?.quote);
-  window.perchSuspend = () => {executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
+  const chatDisplayButton = $('chat-display-button'), chatDisplayPopover = $('chat-display-popover'),
+    chatFontRange = $('chat-font-range'), chatWidthRange = $('chat-width-range'),
+    chatFontOutput = $('chat-font-output'), chatWidthOutput = $('chat-width-output'),
+    chatWidthMarks = [...document.querySelectorAll('.chat-display-tick')];
+  const CHAT_FULL_WIDTH = 1160, CHAT_SNAP_POINTS = [620, 720, 920, CHAT_FULL_WIDTH];
+  let chatDisplayPending = null, chatWidthPointer = false, paintedChatDisplay = '';
+  function chatWidthLabel(value) {
+    return value === 620 ? '窄' : value === 720 ? '标准' : value === 920 ? '宽' : '自定义';
+  }
+  function paintChatDisplay(fontSize, contentWidth) {
+    const font = Math.max(11, Math.min(22, Math.round(Number(fontSize) || 14)));
+    const width = Math.max(560, Math.min(CHAT_FULL_WIDTH, Math.round((Number(contentWidth) || 720) / 10) * 10));
+    const full = width >= CHAT_FULL_WIDTH;
+    document.documentElement.style.setProperty('--perch-chat-font-size', font + 'px');
+    document.documentElement.style.setProperty('--perch-chat-width', full ? '100%' : width + 'px');
+    chatFontRange.value = font;
+    chatWidthRange.value = width;
+    chatFontOutput.textContent = font + ' pt';
+    chatWidthOutput.textContent = full ? '铺满' : width + ' px';
+    for (const mark of chatWidthMarks) mark.classList.toggle('active', width === Number(mark.dataset.mark));
+    chatDisplayButton.setAttribute('aria-label', `Chat 页显示设置：字号 ${font} pt，页宽 ${full ? '铺满窗口' : chatWidthLabel(width) + ' ' + width + 'px'}`);
+  }
+  function sendChatDisplay(fontSize, contentWidth) {
+    chatDisplayPending = {fontSize, contentWidth};
+    send('chatDisplay', {fontSize, contentWidth});
+  }
+  function closeChatDisplay(immediate = false) {
+    if (!popupOpen(chatDisplayPopover)) return;
+    fadePopup(chatDisplayPopover, false, {immediate});
+    chatDisplayButton.setAttribute('aria-expanded', 'false');
+  }
+  chatDisplayButton.onclick = event => {
+    event.stopPropagation();
+    const open = !popupOpen(chatDisplayPopover);
+    fadePopup(chatDisplayPopover, open);
+    chatDisplayButton.setAttribute('aria-expanded', String(open));
+  };
+  chatFontRange.addEventListener('input', () => {
+    const font = Math.round(Number(chatFontRange.value));
+    paintChatDisplay(font, Number(chatWidthRange.value));
+    sendChatDisplay(font, Number(chatWidthRange.value));
+  });
+  chatWidthRange.addEventListener('pointerdown', () => {chatWidthPointer = true;});
+  chatWidthRange.addEventListener('pointerup', () => {chatWidthPointer = false;});
+  chatWidthRange.addEventListener('blur', () => {chatWidthPointer = false;});
+  chatWidthRange.addEventListener('input', () => {
+    let value = Number(chatWidthRange.value);
+    if (chatWidthPointer) {
+      const snapped = CHAT_SNAP_POINTS.find(point => Math.abs(point - value) <= 15);
+      if (snapped != null) {value = snapped; chatWidthRange.value = snapped;}
+    }
+    const full = value >= CHAT_FULL_WIDTH;
+    document.documentElement.style.setProperty('--perch-chat-width', full ? '100%' : value + 'px');
+    chatWidthOutput.textContent = full ? '铺满' : value + ' px';
+    for (const mark of chatWidthMarks) mark.classList.toggle('active', value === Number(mark.dataset.mark));
+  });
+  chatWidthRange.addEventListener('change', () => {
+    paintChatDisplay(Number(chatFontRange.value), Number(chatWidthRange.value));
+    sendChatDisplay(Number(chatFontRange.value), Number(chatWidthRange.value));
+  });
+  document.addEventListener('click', event => {
+    if (popupOpen(chatDisplayPopover) && !event.target.closest('#chat-tools')) closeChatDisplay();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && popupOpen(chatDisplayPopover)) closeChatDisplay();
+  });
+  paintChatDisplay(14, 720);
+  window.perchSuspend = () => {closeChatDisplay(true);executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
     const pathChanged = !!state && changed && state.parentConversation === next.parentConversation && !!(state.child || next.child);
@@ -2457,12 +2524,21 @@
       finishReveals();
       window.closeQuotePopover?.();
       hideReferences(true);
-      closeFileMenu(); saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
+      closeFileMenu(); closeChatDisplay(true); saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
       closeModels(false,true);executorPicker.close();composing=false;
       fadePopup($('mentions'),false,{immediate:true});
     }
     state=next;revision=Math.max(revision,state.draftRevision);window.quoteEnabled=!state.archived&&!state.child;
+    const displayFont = Math.round(Number(state.chatFontSize) || 14), displayWidth = Number(state.chatContentWidth) || 720;
+    if (chatDisplayPending && chatDisplayPending.fontSize === displayFont && chatDisplayPending.contentWidth === displayWidth) {
+      chatDisplayPending = null;
+    }
+    const displayStamp = displayFont + ':' + displayWidth;
+    if (!chatDisplayPending && displayStamp !== paintedChatDisplay) {
+      paintedChatDisplay = displayStamp;
+      paintChatDisplay(displayFont, displayWidth);
+    }
     document.documentElement.dataset.parentConversation = state.parentConversation;
     if(changed && (history.state?.child!==state.child || history.state?.parent!==state.parentConversation)) {
       history.replaceState({parent:state.parentConversation,child:state.child},'',state.child?`#subagent/${state.child}`:location.pathname || '/');

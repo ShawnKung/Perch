@@ -14,6 +14,23 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 #chat-scroll{position:relative;flex:1;min-height:0;display:flex}
 #scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain}
 #scroll:focus-visible{outline:none}
+#chat-tools{position:absolute;z-index:6;top:4px;right:8px;display:flex;justify-content:flex-end;align-items:center;pointer-events:none}
+body.sidebar #chat-tools{display:none}
+#chat-display-button{pointer-events:auto;display:grid;place-items:center;width:32px;height:28px;padding:0;border-radius:7px;background:transparent;color:var(--muted);transition:background-color .14s ease,color .14s ease}
+#chat-display-button:hover,#chat-display-button[aria-expanded=true]{background:var(--perch-hover);color:var(--ink)}
+#chat-display-button:focus-visible{outline:none}
+.aa-icon{display:inline-flex;align-items:baseline;font-weight:650;line-height:1;letter-spacing:-.02em}
+.aa-icon b{font-size:1em;font-weight:650}.aa-icon i{margin-left:.5px;font-size:calc(1em * 11 / 13.5);font-style:normal;font-weight:600}
+#chat-display-popover{position:absolute;z-index:30;top:calc(100% + 2px);right:0;width:min(264px,calc(100vw - 16px));padding:12px 13px 13px;border:1px solid var(--perch-line);border-radius:12px;background:var(--paper);box-shadow:0 8px 24px rgba(26,42,74,.16);pointer-events:auto}
+.chat-display-field+.chat-display-field{margin-top:11px}
+.chat-display-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;color:var(--muted);font-size:calc(1em * 11.5 / 13)}
+.chat-display-head output{font-size:calc(1em * 11 / 13);font-variant-numeric:tabular-nums}
+.chat-display-field input[type=range]{display:block;width:100%;margin:0;padding:0;border:0;background:transparent;accent-color:var(--perch-accent)}
+.chat-display-range-wrap{position:relative}
+.chat-display-ticks{position:absolute;inset:0;pointer-events:none}
+.chat-display-tick{position:absolute;top:4px;left:calc(8px + (100% - 16px) * var(--p));width:1px;height:8px;border-radius:1px;background:#aeb9ca;transform:translateX(-50%);transition:background-color .14s ease}
+.chat-display-tick.active{opacity:0}
+.chat-display-tick.end{top:3px;height:10px}
 #chat-path{position:relative;z-index:5;display:flex;align-items:center;gap:4px;min-height:38px;padding:4px 12px;background:var(--paper);flex:none}
 #chat-path button{display:flex;align-items:center;gap:5px;min-width:0;min-height:30px;padding:0 7px;border-radius:6px;font-weight:600}
 #chat-path button:hover,#chat-path button:focus-visible{background:var(--perch-hover)}
@@ -36,7 +53,7 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 @keyframes chat-path-reveal{from{opacity:.35;mask-position:100% 0}to{opacity:1;mask-position:0 0}}
 @keyframes chat-path-return{from{opacity:.35;mask-position:0 0}to{opacity:1;mask-position:100% 0}}
 @media(prefers-reduced-motion:reduce){.chat-path-reveal{mask:none}}
-#messages{padding:12px;width:100%;max-width:780px;margin:auto}
+#messages{padding:12px;width:100%;max-width:var(--perch-chat-width,720px);margin:auto}
 #chat-status{padding:0;text-align:left}#chat-status:has(> :not([hidden])){padding:8px 0}#chat-status-detail button{margin-left:8px;white-space:nowrap}
 #chat-status:has(#chat-executor:not([hidden])){text-align:center}
 #chat-executor,.executor-option{display:grid;grid-template-columns:22px minmax(0,1fr) 15px;gap:8px;align-items:center;min-width:0;text-align:left}
@@ -157,7 +174,7 @@ details[open]>summary .chev .arrow-down{opacity:1;transform:translate(0,0) scale
 .followup svg.icon{width:10px;height:10px;color:gray}
 #setup{height:100%;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px}#setup button{color:var(--perch-accent)}
 #setup.with-history{height:auto}
-#composer-area{width:100%;max-width:780px;margin:auto;padding:20px;flex:none;max-height:65%;overflow:auto}
+#composer-area{width:100%;max-width:var(--perch-chat-width,720px);margin:auto;padding:20px;flex:none;max-height:65%;overflow:auto}
 #composer-area>.error:empty{display:none}#composer-area>.error:not(:empty){margin-bottom:8px}
 body.sidebar #composer-area{padding:12px}#composer-box{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--perch-line);border-radius:16px;background:white;box-shadow:0 2px 6px #00000006;line-height:normal}
 #composer{display:block;flex:none;width:100%;height:64px;min-height:calc(2.4em + 8px);resize:none;border:0;outline:none;background:transparent;line-height:normal;padding:4px 5px}
@@ -252,9 +269,9 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #scroll-fade-top,#scroll-fade-bottom{position:absolute;z-index:2;left:0;right:0;height:32px;pointer-events:none;opacity:0;will-change:opacity}
 #scroll-fade-top{top:0;background:linear-gradient(to bottom,var(--paper) 0%,color-mix(in srgb,var(--paper) 85%,transparent) 8%,color-mix(in srgb,var(--paper) 52%,transparent) 25%,color-mix(in srgb,var(--paper) 22%,transparent) 50%,color-mix(in srgb,var(--paper) 6%,transparent) 75%,color-mix(in srgb,var(--paper) 0%,transparent) 100%)}
 #scroll-fade-bottom{bottom:0;background:linear-gradient(to bottom,color-mix(in srgb,var(--paper) 0%,transparent) 0%,color-mix(in srgb,var(--paper) 6%,transparent) 25%,color-mix(in srgb,var(--paper) 22%,transparent) 50%,color-mix(in srgb,var(--paper) 52%,transparent) 75%,color-mix(in srgb,var(--paper) 85%,transparent) 92%,var(--paper) 100%)}
-#messages{max-width:720px;padding:20px 16px 16px}
+#messages{max-width:var(--perch-chat-width,720px);padding:20px 16px 16px}
 #messages>.message:not(.user):has(+ #chat-status){margin-bottom:0}
-#composer-area{max-width:720px;padding:12px 16px 16px}
+#composer-area{max-width:var(--perch-chat-width,720px);padding:12px 16px 16px}
 body.sidebar #composer-area{padding:10px 12px 12px}
 #composer-box{border-color:#d5e0ee;border-radius:16px;box-shadow:0 2px 8px rgba(36,51,78,.05)}
 .message{border-radius:0;padding:0;margin-bottom:22px}
@@ -598,6 +615,27 @@ body.sidebar #composer{height:auto}
 #composer-area>.error::before{content:"";flex:none;width:13px;height:13px;background:center/13px 13px no-repeat var(--perch-danger-icon)}
 #composer-area:has(>#length-error:not(:empty),>#file-error:not(:empty)) #composer-box{border-color:var(--perch-danger);box-shadow:0 0 0 3px var(--perch-danger-surface),0 2px 8px rgba(36,51,78,.05)}
 </style></head><body>
+<div id="chat-tools">
+<button id="chat-display-button" type="button" aria-expanded="false" aria-label="Chat 页显示设置" title="Chat 页显示"><span class="aa-icon" aria-hidden="true"><b>A</b><i>a</i></span></button>
+<div id="chat-display-popover" role="dialog" aria-label="Chat 页显示设置" hidden>
+<div class="chat-display-field">
+<div class="chat-display-head"><span>字号</span><output id="chat-font-output">14 pt</output></div>
+<input id="chat-font-range" type="range" min="11" max="22" step="1" value="14" aria-label="Chat 字号">
+</div>
+<div class="chat-display-field">
+<div class="chat-display-head"><span>页宽</span><output id="chat-width-output">720 px</output></div>
+<div class="chat-display-range-wrap">
+<input id="chat-width-range" type="range" min="560" max="1160" step="10" value="720" aria-label="Chat 页宽">
+<div class="chat-display-ticks" aria-hidden="true">
+<span class="chat-display-tick" data-mark="620" style="--p:.1"></span>
+<span class="chat-display-tick" data-mark="720" style="--p:.2667"></span>
+<span class="chat-display-tick" data-mark="920" style="--p:.6"></span>
+<span class="chat-display-tick end" data-mark="1160" style="--p:1"></span>
+</div>
+</div>
+</div>
+</div>
+</div>
 <nav id="chat-path" aria-label="会话路径" hidden>
 <button id="chat-parent" type="button"><span class="truncate"></span></button>
 <span id="chat-ancestors"></span>

@@ -436,6 +436,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["paused"] = ai.pausedQueues.contains(owner)
         state["reading"] = encoded(ai.readingPosition(for: value.id))
         state["focus"] = focusRequest?.uuidString ?? ""
+        state["chatFontSize"] = store.settings.chatFontSize
+        state["chatContentWidth"] = store.settings.chatContentWidth
         state["sendWithCommand"] = store.settings.aiSendWithCommand
         state["revealDuration"] = store.settings.aiRevealDuration
         state["revealWidth"] = store.settings.aiRevealWidth
@@ -870,6 +872,21 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ai.configureAgent(tab: owner, option: body["option"] as? String, value: body["value"] as? String)
         case "refreshAgent":
             ai.refreshAgent(tab: owner)
+        case "chatDisplay":
+            var next = store.settings
+            if let fontSize = body["fontSize"] as? Double, fontSize.isFinite {
+                next.chatFontSize = max(BrowserSettings.chatFontSizeRange.lowerBound,
+                                        min(BrowserSettings.chatFontSizeRange.upperBound, fontSize))
+            }
+            if let width = body["contentWidth"] as? Double, width.isFinite {
+                let clamped = max(BrowserSettings.chatContentWidthRange.lowerBound,
+                                  min(BrowserSettings.chatContentWidthRange.upperBound, Int(width.rounded())))
+                next.chatContentWidth = clamped
+            }
+            if next != store.settings {
+                do { try store.saveSettings(next) } catch { fail(error) }
+            }
+            update()
         case "permission":
             if let id, let option = body["option"] as? String {
                 ai.answerPermission(option, permissionID: id, tab: owner)
