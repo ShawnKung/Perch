@@ -228,6 +228,39 @@ final class PageZoom: ObservableObject {
     }
 }
 
+enum ServiceWorkerRecovery {
+    static let dataTypes: Set<String> = [WKWebsiteDataTypeServiceWorkerRegistrations, WKWebsiteDataTypeFetchCache]
+
+    static func origin(for error: NSError, fallback: URL?) -> URL? {
+        var failure = error
+        for _ in 0..<8 {
+            let details = [failure.localizedDescription, failure.userInfo[NSDebugDescriptionErrorKey] as? String ?? ""]
+            if ["WebKitErrorDomain", "WebKitInternal"].contains(failure.domain), failure.code == 0,
+               details.contains(where: { $0.contains("Response served by service worker has redirections") }) {
+                // The error URL can be the redirected response, rather than the worker's site.
+                let url = fallback ?? failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL
+                    ?? (failure.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
+                guard let url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                      ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+                      components.host?.isEmpty == false else { return nil }
+                components.user = nil; components.password = nil
+                components.path = "/"; components.query = nil; components.fragment = nil
+                return components.url
+            }
+            guard let underlying = failure.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
+            failure = underlying
+        }
+        return nil
+    }
+
+    static func matches(recordName: String, host: String) -> Bool {
+        let name = recordName.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        // WebKit records can aggregate a registrable domain; only its worker/cache data is removed.
+        return !name.isEmpty && (host == name || host.hasSuffix("." + name))
+    }
+}
+
 @MainActor
 final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, NSMenuItemValidation {
     let webView: PageWebView
@@ -246,6 +279,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published var canGoForward = false
     @Published var error: String?
     @Published var httpAlternative: URL?
+    @Published private(set) var serviceWorkerRecoveryURL: URL?
+    @Published private(set) var recoveringServiceWorker = false
     @Published var finding = false
     @Published var findQuery = ""
     private let pageZoom: PageZoom
@@ -285,6 +320,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     let favicon = FaviconLoader()
     private var observations: [NSKeyValueObservation] = []
     private var activeNavigation: WKNavigation?
+    private var mainFrameRequestURL: URL?
     private var pendingHistoryItem: WKBackForwardListItem?
     private var provisionalFailure = false
     private var nextAfterInitialLoad: URL?
@@ -348,7 +384,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         observations = [
             webView.observe(\.title, options: [.new]) { [weak self] view, _ in
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, !self.recoveringServiceWorker else { return }
                     self.title = view.title ?? ""
                     if !view.isLoading && view.url == view.backForwardList.currentItem?.url && !self.isHome {
                         self.onTitleChanged?(self.title)
@@ -369,6 +405,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             },
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 DispatchQueue.main.async {
+                    guard self?.recoveringServiceWorker != true else { return }
                     if let url = view.url { self?.address = self?.displayAddress(url) ?? "" }
                     self?.syncNavigationState()
                 }
@@ -475,6 +512,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func load(_ url: URL, reuseSettings: Bool = true) {
+        resetServiceWorkerRecovery()
         onUserNavigation?()
         if nextAfterInitialLoad != nil && webView.backForwardList.currentItem == nil {
             nextAfterInitialLoad = url
@@ -498,6 +536,41 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         activeNavigation = webView.load(URLRequest(url: url))
         syncNavigationState()
+    }
+
+    private func resetServiceWorkerRecovery() {
+        serviceWorkerRecoveryURL = nil
+        recoveringServiceWorker = false
+    }
+
+    func recoverServiceWorker() {
+        guard serviceWorkerRecoveryURL != nil, !recoveringServiceWorker else { return }
+        onUserNavigation?()
+        recoveringServiceWorker = true
+        webView.stopLoading()
+        // Commit an un-controlled document before removing the old registration.
+        activeNavigation = webView.loadHTMLString("<!doctype html><title></title>", baseURL: nil)
+        if activeNavigation == nil {
+            resetServiceWorkerRecovery()
+            error = "无法开始清理，请重新打开这个站点。"
+        }
+    }
+
+    private func finishServiceWorkerRecovery(navigation: WKNavigation) {
+        guard let destination = serviceWorkerRecoveryURL, let host = destination.host else { return }
+        let store = webView.configuration.websiteDataStore
+        Task { @MainActor [weak self] in
+            let records: [WKWebsiteDataRecord] = await withCheckedContinuation { continuation in
+                store.fetchDataRecords(ofTypes: ServiceWorkerRecovery.dataTypes) { continuation.resume(returning: $0) }
+            }
+            guard let self, self.recoveringServiceWorker, self.activeNavigation === navigation else { return }
+            let selected = records.filter { ServiceWorkerRecovery.matches(recordName: $0.displayName, host: host) }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                store.removeData(ofTypes: ServiceWorkerRecovery.dataTypes, for: selected) { continuation.resume() }
+            }
+            guard self.recoveringServiceWorker, self.activeNavigation === navigation else { return }
+            self.load(destination)
+        }
     }
 
     private var historyItems: [WKBackForwardListItem] {
@@ -527,6 +600,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func goBack() { navigateHistory(-1) }
     func goForward() { navigateHistory(1) }
     private func navigateHistory(_ step: Int) {
+        resetServiceWorkerRecovery()
         if step < 0, canCancelNewNavigation {
             guard let current = webView.backForwardList.currentItem else { return }
             onUserNavigation?()
@@ -560,6 +634,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if recoveringServiceWorker, navigation === activeNavigation { return }
+        resetServiceWorkerRecovery()
         activeNavigation = navigation
         selectionTracker.clear()
         hoverLinks?.clear()
@@ -572,6 +648,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
+        if recoveringServiceWorker { return }
         pendingHistoryItem = nil; provisionalFailure = false
         title = webView.title ?? ""
         if DownloadsPage.matches(webView.url) { downloadsPage.start() }
@@ -587,6 +664,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
+        if recoveringServiceWorker {
+            finishServiceWorkerRecovery(navigation: navigation)
+            return
+        }
         pendingHistoryItem = nil; provisionalFailure = false
         error = nil; httpAlternative = nil
         syncNavigationState()
@@ -624,6 +705,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let failure = error as NSError
         guard failure.domain != NSURLErrorDomain || failure.code != NSURLErrorCancelled else { return }
         self.error = error.localizedDescription
+        recoveringServiceWorker = false
+        serviceWorkerRecoveryURL = ServiceWorkerRecovery.origin(for: failure,
+            fallback: mainFrameRequestURL ?? URL(string: address))
+        if serviceWorkerRecoveryURL != nil {
+            self.error = "站点的离线缓存返回了不允许的重定向。清理后会打开站点首页，请重新发起登录；登录信息和本地数据会保留。"
+        }
         httpAlternative = URLInput.httpAlternative(for: address, error: failure)
         if httpAlternative != nil {
             self.error = "这个内网地址无法建立 HTTPS 连接。若服务使用 HTTP，可改用 HTTP 打开（连接不加密）。"
@@ -664,6 +751,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             decisionHandler(.cancel)
             return
         }
+        if navigationAction.targetFrame?.isMainFrame == true { mainFrameRequestURL = url }
         decisionHandler(navigationAction.shouldPerformDownload && downloads != nil && !isAgentBackground() ? .download : .allow)
     }
 
@@ -3597,13 +3685,22 @@ struct BrowserScreen: View {
                     Image(systemName: "wifi.exclamationmark").font(.system(size: 32)).foregroundStyle(Style.muted)
                     Text("暂时无法显示这个网页").font(.title3.weight(.semibold))
                     Text(error).font(.callout).foregroundStyle(Style.muted).multilineTextAlignment(.center)
+                    if browser.serviceWorkerRecoveryURL != nil {
+                        Button { browser.recoverServiceWorker() } label: {
+                            Text(browser.recoveringServiceWorker ? "正在清理…" : "清理站点缓存并重新打开")
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(Style.accent)
+                            .disabled(browser.recoveringServiceWorker)
+                    }
                     Button {
                         if let url = URLInput.parse(browser.address) { browser.load(url) }
                     } label: {
                         Text("重新加载").padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Style.mint, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain).foregroundStyle(Style.accent)
+                    }.buttonStyle(.plain).foregroundStyle(Style.accent).disabled(browser.recoveringServiceWorker)
                     if let url = browser.httpAlternative {
                         Button { browser.load(url) } label: {
                             Text("使用 HTTP 打开").padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())

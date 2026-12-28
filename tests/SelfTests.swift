@@ -265,8 +265,32 @@ enum SelfTests {
         try empty.load(); precondition(empty.entries.isEmpty)
         print("PASS: native Keychain password create/read/update/delete using only a temporary synthetic service")
     }
+    static func serviceWorkerRecovery() {
+        let callback = URL(string: "https://user:secret@login.example.invalid:8443/oauth/callback?code=once#token")!
+        let failure = NSError(domain: "WebKitInternal", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "Response served by service worker has redirections",
+            NSURLErrorFailingURLErrorKey: callback
+        ])
+        precondition(ServiceWorkerRecovery.origin(for: failure, fallback: nil)?.absoluteString == "https://login.example.invalid:8443/")
+        precondition(ServiceWorkerRecovery.origin(for: failure, fallback: URL(string: "https://worker-owner.invalid/callback"))?
+            .absoluteString == "https://worker-owner.invalid/")
+        let wrapped = NSError(domain: NSURLErrorDomain, code: -9999, userInfo: [NSUnderlyingErrorKey: failure])
+        precondition(ServiceWorkerRecovery.origin(for: wrapped, fallback: nil)?.path == "/")
+        precondition(ServiceWorkerRecovery.origin(for: NSError(domain: NSURLErrorDomain, code: -1009,
+            userInfo: failure.userInfo), fallback: callback) == nil)
+        precondition(ServiceWorkerRecovery.origin(for: NSError(domain: "WebKitErrorDomain", code: 0,
+            userInfo: [NSLocalizedDescriptionKey: "Other navigation failure"]), fallback: callback) == nil)
+        precondition(ServiceWorkerRecovery.matches(recordName: "example.invalid", host: "login.example.invalid"))
+        precondition(ServiceWorkerRecovery.matches(recordName: "EXAMPLE.INVALID", host: "example.invalid."))
+        precondition(!ServiceWorkerRecovery.matches(recordName: "example.invalid", host: "evilexample.invalid"))
+        precondition(!ServiceWorkerRecovery.matches(recordName: "other.invalid", host: "login.example.invalid"))
+        precondition(ServiceWorkerRecovery.dataTypes == [WKWebsiteDataTypeServiceWorkerRegistrations, WKWebsiteDataTypeFetchCache])
+        print("PASS: worker redirect classification, safe origin restart and bounded cache-only site matching")
+    }
+
     @MainActor
     static func run() throws {
+        serviceWorkerRecovery()
         try DownloadSelfCheck.data()
         try HistoryPageSelfCheck.data()
         SettingsPageSelfCheck.routes()
