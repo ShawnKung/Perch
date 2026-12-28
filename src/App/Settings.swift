@@ -168,6 +168,7 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             "route": route.rawValue, "error": error, "values": [
                 "showWindowOnLaunch": settings.showWindowOnLaunch, "showInDock": settings.showInDock,
                 "followMouseOnShow": settings.followMouseOnShow,
+                "newTabPlacement": settings.newTabPlacement.rawValue,
                 "mainBarIconMode": settings.mainBarIconMode.rawValue,
                 "mainBarIconSymbol": IconLibrary.title(for: settings.mainBarIconSymbol) ?? "",
                 "defaultGroupBarIconMode": settings.defaultGroupBarIconMode.rawValue,
@@ -175,7 +176,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 "linkPreviewEnabled": settings.linkPreviewEnabled, "linkPreviewDelay": settings.linkPreviewDelay,
                 "searchEngine": settings.searchEngine, "customSearchURL": settings.customSearchURL,
                 "uaMode": settings.uaMode, "customUA": settings.customUA, "theme": settings.theme.rawValue,
-                "chatFontSize": settings.chatFontSize, "aiSendWithCommand": settings.aiSendWithCommand,
+                "chatFontSize": settings.chatFontSize, "chatContentWidth": settings.chatContentWidth,
+                "aiSendWithCommand": settings.aiSendWithCommand,
                 "aiRevealDuration": settings.aiRevealDuration, "aiRevealWidth": settings.aiRevealWidth,
                 "aiHistoryPageSize": settings.aiHistoryPageSize.rawValue,
                 "aiExportSubagents": settings.aiExportSubagents,
@@ -254,6 +256,9 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                 case (.general, "showWindowOnLaunch", let v as Bool): next.showWindowOnLaunch = v
                 case (.general, "showInDock", let v as Bool): next.showInDock = v
                 case (.general, "followMouseOnShow", let v as Bool): next.followMouseOnShow = v
+                case (.general, "newTabPlacement", let v as String):
+                    guard let placement = NewTabPlacement(rawValue: v) else { return }
+                    next.newTabPlacement = placement
                 case (.general, "login", let v as Bool): try LaunchAtLogin.set(v); update(); return
                 case (.general, "linkPreviewEnabled", let v as Bool): next.linkPreviewEnabled = v
                 case (.general, "linkPreviewDelay", let v as Double): next.linkPreviewDelay = v
@@ -270,6 +275,8 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
                     endThemePreview()
                     next.theme = theme
                 case (.appearance, "chatFontSize", let v as Double): next.chatFontSize = v
+                case (.appearance, "chatContentWidth", let v as Double) where v.isFinite:
+                    next.chatContentWidth = Int(v.rounded())
                 case (.appearance, "mainBarIconMode", let v as String):
                     guard let mode = BarIconMode(rawValue: v), mode != .fixed else { return }
                     next.mainBarIconMode = mode
@@ -592,6 +599,10 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+enum NewTabPlacement: String, Codable {
+    case afterCurrent, bottom
+}
+
 enum AIHistoryPageSize: String, Codable {
     case ten = "10", twenty = "20", all
 
@@ -607,7 +618,11 @@ enum AIHistoryPageSize: String, Codable {
 struct BrowserSettings: Codable, Equatable {
     static let defaultChatFontSize = 14.0
     static let chatFontSizeRange = 11.0...22.0
+    static let defaultChatContentWidth = 720
+    static let chatFullWidth = 1160
+    static let chatContentWidthRange = 560...chatFullWidth
     var chatFontSize = Self.defaultChatFontSize
+    var chatContentWidth = Self.defaultChatContentWidth
     var uaMode = "safari"
     var customUA = ""
     var openKey: Shortcut? = Shortcut(code: 35, modifiers: UInt32(cmdKey | optionKey), label: "⌥⌘P")
@@ -634,6 +649,7 @@ struct BrowserSettings: Codable, Equatable {
     var showWindowOnLaunch = false
     var showInDock = false
     var followMouseOnShow = false
+    var newTabPlacement: NewTabPlacement = .afterCurrent
     var historyRecordingEnabled = true
     private var shortcutDefaultsVersion = 1
 
@@ -641,7 +657,7 @@ struct BrowserSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case uaMode, customUA, openKey, closeKey, toggleKey, searchEngine, customSearchURL, savePasswords
         case linkPreviewEnabled, linkPreviewKey, linkPreviewDelay, aiSendWithCommand, theme, showWindowOnLaunch, showInDock
-        case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, followMouseOnShow
+        case historyRecordingEnabled, shortcutDefaultsVersion, chatFontSize, chatContentWidth, followMouseOnShow, newTabPlacement
         case aiRevealDuration, aiRevealWidth, aiHistoryPageSize, aiExportSubagents, aiExpandTaskProcess
         case mainBarIconMode, mainBarIconSymbol, defaultGroupBarIconMode
     }
@@ -686,10 +702,15 @@ struct BrowserSettings: Codable, Equatable {
         showWindowOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showWindowOnLaunch) ?? false
         showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? false
         followMouseOnShow = try c.decodeIfPresent(Bool.self, forKey: .followMouseOnShow) ?? false
+        newTabPlacement = try c.decodeIfPresent(NewTabPlacement.self, forKey: .newTabPlacement) ?? .afterCurrent
         historyRecordingEnabled = try c.decodeIfPresent(Bool.self, forKey: .historyRecordingEnabled) ?? true
         chatFontSize = try c.decodeIfPresent(Double.self, forKey: .chatFontSize) ?? Self.defaultChatFontSize
         guard chatFontSize.isFinite, Self.chatFontSizeRange.contains(chatFontSize) else {
             throw DecodingError.dataCorruptedError(forKey: .chatFontSize, in: c, debugDescription: "Chat font size must be between 11 and 22.")
+        }
+        chatContentWidth = try c.decodeIfPresent(Int.self, forKey: .chatContentWidth) ?? Self.defaultChatContentWidth
+        guard Self.chatContentWidthRange.contains(chatContentWidth) else {
+            throw DecodingError.dataCorruptedError(forKey: .chatContentWidth, in: c, debugDescription: "Chat content width must be between 560 and 1160.")
         }
         if !linkPreviewDelay.isFinite || linkPreviewDelay < 0 { linkPreviewDelay = 1 }
         if linkPreviewKey.code > 127 || linkPreviewKey.code == 53 || linkPreviewKey.modifiers != 0 {
@@ -731,6 +752,9 @@ struct BrowserSettings: Codable, Equatable {
         }
         guard chatFontSize.isFinite, Self.chatFontSizeRange.contains(chatFontSize) else {
             throw PerchError("Chat 字体大小需在 11–22 pt 之间。")
+        }
+        guard Self.chatContentWidthRange.contains(chatContentWidth) else {
+            throw PerchError("Chat 页宽需在 560–1160 px 之间。")
         }
         guard linkPreviewDelay.isFinite, linkPreviewDelay >= 0,
               linkPreviewKey.code <= 127, linkPreviewKey.code != 53, linkPreviewKey.modifiers == 0 else {

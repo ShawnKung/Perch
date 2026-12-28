@@ -159,6 +159,31 @@ enum SelfTests {
         print("PASS: workspace scoping, MRU routing, close fallback, restart persistence, cross-workspace drag preservation, deletion and silhouette generation")
     }
 
+    @MainActor
+    static func newTabPlacement() throws {
+        let legacy = try JSONDecoder().decode(BrowserSettings.self, from: Data("{}".utf8))
+        precondition(legacy.newTabPlacement == .afterCurrent)
+        let suite = "dev.perch.new-tab-placement.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        store.newTab(title: "A"); let a = store.selected!
+        store.newTab(title: "B"); let b = store.selected!
+        store.newTab(title: "C"); let c = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, b, c])
+        store.activate(a)
+        store.newTab(title: "X"); let x = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, x, b, c])
+        var settings = store.settings
+        settings.newTabPlacement = .bottom
+        try store.saveSettings(settings)
+        store.activate(b)
+        store.newTab(title: "Y"); let y = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [a, x, b, c, y])
+        precondition(Store(defaults: defaults).settings.newTabPlacement == .bottom)
+        print("PASS: new tab placement defaults below the current tab, supports the bottom and persists")
+    }
+
     @MainActor static func tabContents() throws {
         let suite = "dev.perch.content-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -240,8 +265,32 @@ enum SelfTests {
         try empty.load(); precondition(empty.entries.isEmpty)
         print("PASS: native Keychain password create/read/update/delete using only a temporary synthetic service")
     }
+    static func serviceWorkerRecovery() {
+        let callback = URL(string: "https://user:secret@login.example.invalid:8443/oauth/callback?code=once#token")!
+        let failure = NSError(domain: "WebKitInternal", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "Response served by service worker has redirections",
+            NSURLErrorFailingURLErrorKey: callback
+        ])
+        precondition(ServiceWorkerRecovery.origin(for: failure, fallback: nil)?.absoluteString == "https://login.example.invalid:8443/")
+        precondition(ServiceWorkerRecovery.origin(for: failure, fallback: URL(string: "https://worker-owner.invalid/callback"))?
+            .absoluteString == "https://worker-owner.invalid/")
+        let wrapped = NSError(domain: NSURLErrorDomain, code: -9999, userInfo: [NSUnderlyingErrorKey: failure])
+        precondition(ServiceWorkerRecovery.origin(for: wrapped, fallback: nil)?.path == "/")
+        precondition(ServiceWorkerRecovery.origin(for: NSError(domain: NSURLErrorDomain, code: -1009,
+            userInfo: failure.userInfo), fallback: callback) == nil)
+        precondition(ServiceWorkerRecovery.origin(for: NSError(domain: "WebKitErrorDomain", code: 0,
+            userInfo: [NSLocalizedDescriptionKey: "Other navigation failure"]), fallback: callback) == nil)
+        precondition(ServiceWorkerRecovery.matches(recordName: "example.invalid", host: "login.example.invalid"))
+        precondition(ServiceWorkerRecovery.matches(recordName: "EXAMPLE.INVALID", host: "example.invalid."))
+        precondition(!ServiceWorkerRecovery.matches(recordName: "example.invalid", host: "evilexample.invalid"))
+        precondition(!ServiceWorkerRecovery.matches(recordName: "other.invalid", host: "login.example.invalid"))
+        precondition(ServiceWorkerRecovery.dataTypes == [WKWebsiteDataTypeServiceWorkerRegistrations, WKWebsiteDataTypeFetchCache])
+        print("PASS: worker redirect classification, safe origin restart and bounded cache-only site matching")
+    }
+
     @MainActor
     static func run() throws {
+        serviceWorkerRecovery()
         try DownloadSelfCheck.data()
         try HistoryPageSelfCheck.data()
         SettingsPageSelfCheck.routes()
@@ -254,6 +303,7 @@ enum SelfTests {
         try databaseSnapshot()
         try tabContents()
         try workspaces()
+        try newTabPlacement()
         try bookmarkOrdering()
         let source = NSRect(x: 0, y: 25, width: 1440, height: 875)
         let target = NSRect(x: -1920, y: 100, width: 1920, height: 1040)
@@ -4976,12 +5026,50 @@ enum NavigationSelfCheck {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let browser = Browser(url: URL(string: baseURL + "/nav/a")!, dataStore: .nonPersistent(), previewDefaults: defaults)
-        func wait(_ condition: () -> Bool) async throws { try await AISelfCheck.wait(timeout: 10, condition) }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            try await AISelfCheck.wait(timeout: 10, line: line, condition)
+        }
         func load(_ path: String) async throws {
             browser.load(URL(string: baseURL + "/nav/" + path)!)
             try await wait { browser.webView.url?.lastPathComponent == path && !browser.webView.isLoading }
         }
         try await wait { browser.webView.title == "a" && !browser.webView.isLoading }
+        // Exercise WebKit and the retry target without attaching a window or clicking controls.
+        let firstURL = URL(string: baseURL + "/nav/retry?first")!
+        let firstBrowser = Browser(url: firstURL, dataStore: .nonPersistent(), previewDefaults: defaults)
+        try await wait { firstBrowser.error != nil && !firstBrowser.loading }
+        _ = try await URLSession.shared.data(from: URL(string: baseURL + "/nav/enable-retry?first")!)
+        firstBrowser.reload()
+        try await wait { firstBrowser.webView.title == "retry" && !firstBrowser.loading && firstBrowser.error == nil }
+        precondition(firstBrowser.webView.backForwardList.currentItem?.url == firstURL)
+
+        let linkURL = URL(string: baseURL + "/nav/retry?existing")!
+        _ = try await browser.webView.evaluateJavaScript("location.href = '/nav/retry?existing'; true")
+        try await wait { browser.error != nil && !browser.loading }
+        precondition(browser.address == linkURL.absoluteString && browser.webView.backForwardList.currentItem?.url.path == "/nav/a")
+        _ = try await URLSession.shared.data(from: URL(string: baseURL + "/nav/enable-retry?existing")!)
+        browser.reload(fromOrigin: true)
+        try await wait { browser.webView.title == "retry" && !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == linkURL)
+
+        let stoppedURL = URL(string: baseURL + "/nav/slow-headers")!
+        browser.load(stoppedURL)
+        try await wait { browser.loading }
+        browser.stopLoading()
+        try await wait { !browser.loading }
+        precondition(browser.address == stoppedURL.absoluteString && browser.webView.backForwardList.currentItem?.url == linkURL)
+        browser.reload()
+        try await wait { browser.webView.title == "slow-headers" && !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == stoppedURL)
+        browser.reload(fromOrigin: true)
+        try await wait { browser.loading }
+        try await wait { !browser.loading && browser.error == nil }
+        precondition(browser.webView.backForwardList.currentItem?.url == stoppedURL)
+        browser.goBack()
+        try await wait { browser.webView.backForwardList.currentItem?.url == linkURL && !browser.loading }
+        browser.goBack()
+        try await wait { browser.webView.title == "a" && !browser.loading }
+        print("PASS: refresh retries first and subsequent failed or stopped navigation; normal reload preserves history")
         try await load("b")
         browser.load(URL(string: baseURL + "/nav/slow-headers")!)
         try await wait { browser.webView.isLoading }

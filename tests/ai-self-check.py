@@ -24,6 +24,15 @@ class Provider(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global frame_requests
+        path = urlsplit(self.path)
+        if path.path == "/nav/enable-retry":
+            retryable_navigation.add(path.query)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if path.path == "/nav/retry" and path.query not in retryable_navigation:
+            self.close_connection = True
+            return
         if self.path.startswith("/agent-pages/"):
             page = self.path.removeprefix("/agent-pages/")
             if page == "slow-image":
@@ -1004,6 +1013,7 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.flush()
 
 
+retryable_navigation = set()
 server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 navigation_ui = "--navigation-ui" in sys.argv

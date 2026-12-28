@@ -118,7 +118,7 @@ final class DetachedGroupWindowController: NSObject, NSWindowDelegate {
     func reload() {
         guard let id = selectedTabID else { return }
         if let browser = store.cachedBrowser(for: id) {
-            browser.webView.reload()
+            browser.reload()
         } else {
             store.reload(id)
         }

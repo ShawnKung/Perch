@@ -1258,6 +1258,8 @@
       launch('在 Dock 栏里展示 Perch', input('showInDock','checkbox'), '开启后同时在 Dock 栏和切换器中显示');
       launch('主窗口跟随鼠标显示', input('followMouseOnShow','checkbox'), '在鼠标所在的屏幕附近打开窗口');
       launch('系统登录项', button('打开系统设置','loginItems'));
+      const tabs = section('标签页');
+      tabs('新建标签页位置', select('newTabPlacement', [['afterCurrent','当前所选下方'],['bottom','底部']]));
       const search = section('搜索引擎');
       search('默认搜索', select('searchEngine', [['google','Google'],['bing','Bing'],['duckduckgo','DuckDuckGo'],['custom','自定义']]));
       search('自定义搜索网址', input('customSearchURL','text'), '用 {query} 代表关键词', s => s.values.searchEngine === 'custom');
@@ -1307,7 +1309,42 @@
       section('主题')('主题色', colors);
       const reset=act('恢复默认',()=>send('change',{key:'chatFontSize',value:14}));
       reset.id='reset-chat-font';
-      section('字体')('Chat 字号（pt）', group(numeric('chatFontSize',11,22),reset), '默认 14 pt');
+      const widthRange=make('input'), widthOutput=make('output'), widthTicks=make('div','','chat-width-ticks'),
+        widthWrap=make('div','','chat-width-range'), widthControl=make('div','','chat-width-control');
+      widthRange.type='range';widthRange.id='chatContentWidth';widthRange.min=560;widthRange.max=1160;widthRange.step=10;
+      widthRange.setAttribute('aria-label','页宽');
+      widthOutput.htmlFor='chatContentWidth';
+      for(const [width,pos] of [[620,'.1'],[720,'.2667'],[920,'.6'],[1160,'1']]){
+        const tick=make('span','','chat-width-tick'+(width===1160?' end':''));
+        tick.dataset.mark=width;tick.style.setProperty('--p',pos);widthTicks.append(tick);
+      }
+      widthWrap.append(widthRange,widthTicks);widthControl.append(widthWrap,widthOutput);
+      const updateWidth=()=>{
+        const value=Number(widthRange.value), full=value>=1160;
+        widthOutput.textContent=full?'铺满':value+' px';
+        for(const tick of widthTicks.children) tick.classList.toggle('active',value===Number(tick.dataset.mark));
+      };
+      let widthPointer=false;
+      widthRange.addEventListener('pointerdown',()=>{widthPointer=true;});
+      widthRange.addEventListener('pointerup',()=>{widthPointer=false;});
+      widthRange.addEventListener('blur',()=>{widthPointer=false;});
+      widthRange.addEventListener('input',()=>{
+        let value=Number(widthRange.value);
+        if(widthPointer){
+          const snapped=[620,720,920,1160].find(point=>Math.abs(point-value)<=15);
+          if(snapped!=null){value=snapped;widthRange.value=snapped;}
+        }
+        updateWidth();
+      });
+      widthRange.addEventListener('change',()=>send('change',{key:'chatContentWidth',value:Number(widthRange.value)}));
+      bind(()=>{
+        const value=state.values.chatContentWidth??720;
+        if(document.activeElement!==widthRange) widthRange.value=value;
+        updateWidth();
+      });
+      const chatPage=section('Chat 页');
+      chatPage('字号', group(numeric('chatFontSize',11,22),reset));
+      chatPage('页宽', widthControl);
       const icons = section('菜单栏图标');
       const styles = [['silhouette','标签页剪影'],['defaultIcon','默认图标']];
       const mode = picker([...styles,['fixed','从图标库选择…']]);

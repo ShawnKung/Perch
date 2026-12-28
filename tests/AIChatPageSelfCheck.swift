@@ -889,7 +889,14 @@ enum AIChatPageSelfCheck {
         settings = store.settings; settings.chatFontSize = 22; try store.saveSettings(settings)
         try await waitFor(web,"parseFloat(getComputedStyle(document.getElementById('composer')).fontSize)===22")
         settings.chatFontSize = originalFont; try store.saveSettings(settings)
-        print("PASS: native Shift/Return shortcuts, retained Chat WebView and draft, and font changes")
+        let originalWidth = store.settings.chatContentWidth
+        settings = store.settings; settings.chatContentWidth = 920; try store.saveSettings(settings)
+        try await waitFor(web,"getComputedStyle(document.documentElement).getPropertyValue('--perch-chat-width').trim()==='920px'")
+        settings.chatContentWidth = BrowserSettings.chatFullWidth; try store.saveSettings(settings)
+        try await waitFor(web,"getComputedStyle(document.documentElement).getPropertyValue('--perch-chat-width').trim()==='100%'")
+        settings.chatContentWidth = originalWidth; try store.saveSettings(settings)
+        try await waitFor(web,"getComputedStyle(document.documentElement).getPropertyValue('--perch-chat-width').trim()==='720px'")
+        print("PASS: native Shift/Return shortcuts, retained Chat WebView and draft, and font and width changes")
 
         let beforeSearch = store.ai.searchEnabled(for: owner)
         try await fixture.click("#search-enabled", web: web)

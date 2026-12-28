@@ -113,6 +113,26 @@ enum SettingsPageSelfCheck {
         }
         try await fixture.click("#showWindowOnLaunch", web: web)
         try await AISelfCheck.wait { store.settings.showWindowOnLaunch }
+        precondition(store.settings.newTabPlacement == .afterCurrent)
+        try await AIChatPageSelfCheck.waitFor(web, """
+            (()=>{
+                const control=document.getElementById('newTabPlacement');
+                return control.value==='afterCurrent' &&
+                    Array.from(control.options).map(option=>[option.value,option.textContent].join(':')).join(',')===
+                        'afterCurrent:当前所选下方,bottom:底部';
+            })()
+            """)
+        _ = try await web.callAsyncJavaScript("""
+            const control=document.getElementById('newTabPlacement');
+            control.value='bottom';control.dispatchEvent(new Event('change'));
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { store.settings.newTabPlacement == .bottom }
+        precondition(Store(defaults: defaults).settings.newTabPlacement == .bottom)
+        _ = try await web.callAsyncJavaScript("""
+            const control=document.getElementById('newTabPlacement');
+            control.value='afterCurrent';control.dispatchEvent(new Event('change'));
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { store.settings.newTabPlacement == .afterCurrent }
         try await fixture.click("a[href='perch://settings/ai']", web: web)
         try await AISelfCheck.wait { web.url == SettingsRoute.ai.url && !web.isLoading }
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#aiSendWithCommand')?.value==='false'")
@@ -272,6 +292,34 @@ enum SettingsPageSelfCheck {
                 getComputedStyle(document.querySelector('.swatch[aria-pressed=true]'),'::after').content.includes('✓')
             """, "字号重置按钮有多余边框，或主题选中标记丢失")
         print("PASS: font resets to default and theme selection uses a checkmark")
+        try await AIChatPageSelfCheck.check(web, """
+            [...document.querySelectorAll('section')].some(section=>
+                section.querySelector('h2')?.textContent==='Chat 页' &&
+                [...section.querySelectorAll('.row')].map(row=>row.firstElementChild.textContent).join(',')==='字号,页宽')
+            """, "Chat 页设置分组或行文案不符合设计")
+        try await script("""
+            const width=document.querySelector('#chatContentWidth');
+            width.value=1160; width.dispatchEvent(new Event('input')); width.dispatchEvent(new Event('change'));
+            """)
+        try await AISelfCheck.wait { store.settings.chatContentWidth == 1160 }
+        precondition(Store(defaults: defaults).settings.chatContentWidth == 1160)
+        try await AIChatPageSelfCheck.check(web,
+            "document.querySelector('.chat-width-control output').textContent==='铺满'",
+            "铺满宽度未显示为铺满")
+        try await script("""
+            const width=document.querySelector('#chatContentWidth');
+            width.value=920; width.dispatchEvent(new Event('input')); width.dispatchEvent(new Event('change'));
+            """)
+        try await AISelfCheck.wait { store.settings.chatContentWidth == 920 }
+        try await AIChatPageSelfCheck.check(web,
+            "document.querySelector('.chat-width-control output').textContent==='920 px'",
+            "Chat 页宽未显示所选数值")
+        _ = try await web.callAsyncJavaScript("""
+            const width=document.querySelector('#chatContentWidth');
+            width.value=720; width.dispatchEvent(new Event('input')); width.dispatchEvent(new Event('change'));
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await AISelfCheck.wait { store.settings.chatContentWidth == 720 }
+        print("PASS: Chat page width slider, ticks, full width and persistence")
         let preview = store.settings.theme == .rose ? ThemeColor.blue : .rose
         _ = try await web.callAsyncJavaScript("""
             webkit.messageHandlers.perchSettings.postMessage({action:'previewTheme',theme});

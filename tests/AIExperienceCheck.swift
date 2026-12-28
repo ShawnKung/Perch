@@ -1445,11 +1445,14 @@ extension AISelfCheck {
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
         }
         let legacy = try JSONDecoder().decode(BrowserSettings.self, from: Data("{}".utf8))
-        precondition(legacy.chatFontSize == 14 && !legacy.followMouseOnShow)
+        precondition(legacy.chatFontSize == 14 && legacy.chatContentWidth == 720 && !legacy.followMouseOnShow)
         for invalid in [0, 23] {
             precondition((try? JSONDecoder().decode(BrowserSettings.self, from: Data("{\"chatFontSize\":\(invalid)}".utf8))) == nil)
         }
-        print("PASS: legacy and invalid Chat font settings are handled")
+        for invalid in [559, 1161] {
+            precondition((try? JSONDecoder().decode(BrowserSettings.self, from: Data("{\"chatContentWidth\":\(invalid)}".utf8))) == nil)
+        }
+        print("PASS: legacy and invalid Chat font and width settings are handled")
         for fullPage in [true, false] {
             let host = NSHostingView(rootView: AIChatSidebar(store: store, ai: ai, fullPage: fullPage, owner: AIController.homeID, close: {}).defaultAppStorage(defaults))
             window.contentView = host
