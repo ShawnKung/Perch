@@ -50,13 +50,14 @@ enum AICapabilityProbe {
             return json["status"] as? String == "completed"
         }
         if type == "response.web_search_call.completed" { return true }
+        if type == "deepseek_web_search", json["status"] as? String == "completed" { return true }
         if type == "web_search_tool_result", let content = json["content"] as? [[String: Any]] {
             return content.contains { $0["type"] as? String == "web_search_result" }
         }
         if let usage = json["usage"] as? [String: Any],
            let tools = usage["server_tool_use"] as? [String: Any],
            (tools["web_search_requests"] as? Int ?? tools["tool_search"] as? Int ?? 0) > 0 { return true }
-        return ["response", "message", "item", "content_block", "output", "content"].contains { key in
+        return ["response", "message", "item", "content_block", "output", "content", "choices", "delta", "server_tool_event", "server_tool_calls", "calls", "call"].contains { key in
             if let item = json[key] as? [String: Any] { return searchCompleted(item) }
             return (json[key] as? [[String: Any]] ?? []).contains(where: searchCompleted)
         }
@@ -66,7 +67,8 @@ enum AICapabilityProbe {
         let type = json["type"] as? String ?? ""
         if type == "web_search_tool_result_error" || type == "response.web_search_call.failed" { return true }
         if type == "web_search_call" && (json["status"] as? String == "failed" || json["error"] != nil) { return true }
-        return ["response", "message", "item", "content_block", "output", "content"].contains { key in
+        if type == "deepseek_web_search" && (json["status"] as? String == "failed" || json["error"] != nil) { return true }
+        return ["response", "message", "item", "content_block", "output", "content", "choices", "delta", "server_tool_event", "server_tool_calls", "calls", "call"].contains { key in
             if let item = json[key] as? [String: Any] { return searchFailed(item) }
             return (json[key] as? [[String: Any]] ?? []).contains(where: searchFailed)
         }

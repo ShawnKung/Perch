@@ -1126,6 +1126,14 @@ enum AISelfCheck {
         precondition(!AICapabilityProbe.searchCompleted(["text": "Searched https://example.com"]))
         precondition(AICapabilityProbe.searchCompleted(["type": "web_search_call", "status": "completed"]))
         precondition(AICapabilityProbe.searchFailed(["content": [["type": "web_search_tool_result_error"]]]))
+        func probeEvent(_ json: String) -> [String: Any] {
+            try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        }
+        precondition(AICapabilityProbe.searchCompleted(probeEvent(#"{"choices":[{"server_tool_event":{"type":"call_completed","call":{"type":"deepseek_web_search","status":"completed"}}}]}"#)))
+        precondition(AICapabilityProbe.searchCompleted(probeEvent(#"{"choices":[{"delta":{"server_tool_calls":[{"calls":[{"type":"deepseek_web_search","status":"completed"}]}]}}]}"#)))
+        precondition(!AICapabilityProbe.searchCompleted(probeEvent(#"{"choices":[{"server_tool_event":{"type":"call_started","call":{"type":"deepseek_web_search"}}}]}"#)))
+        precondition(!AICapabilityProbe.searchCompleted(probeEvent(#"{"choices":[{"delta":{"server_tool_calls":[{"calls":[{"type":"deepseek_read_url","status":"completed"}]}]}}]}"#)))
+        precondition(AICapabilityProbe.searchFailed(probeEvent(#"{"choices":[{"server_tool_event":{"call":{"type":"deepseek_web_search","status":"failed"}}}]}"#)))
         var detectedModel = config
         detectedModel.automaticProtocol = true; detectedModel.automaticSearch = true
         detectedModel.capabilities["fixture"] = AIModelCapability(connection: detectedModel.capabilityConnection,
