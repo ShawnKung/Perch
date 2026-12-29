@@ -405,6 +405,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["storageError"] = ai.storageError ?? ""
         state["fileError"] = fileError ?? ""
         state["loadingFiles"] = fileTask != nil
+        state["preparingReferences"] = referencePreparation != nil && child == nil && acpChild == nil
         state["draft"] = ai.drafts[owner] ?? ""
         state["draftRevision"] = draftRevision
         if let selection = ai.composerSelections[owner] {
@@ -669,7 +670,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
         }
         guard let store, canEdit else { return }
-        if ai.isRewindingAgent(owner) { return }
+        guard !ai.isRewindingAgent(owner), !ai.isConfiguringAgent(for: owner) else {
+            fail(PerchError("Agent 配置正在更新，请稍候。")); return
+        }
         guard ai.ready(for: owner) else { fail(PerchError("当前模型或 Agent 未就绪，请检查配置。")); return }
         guard fileTask == nil, referencePreparation == nil else {
             fail(PerchError("正在准备附件或网页引用，请稍候。")); return
@@ -677,7 +680,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         if let goalID { guard session.goal?.id == goalID, session.goal?.phase == .active else { return } }
         let text = goalID == nil ? (ai.drafts[owner] ?? "") : (session.goal?.text ?? "")
         let files = ai.draftFiles[owner] ?? []
-        guard text.count <= 8000, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
+        guard text.count <= 8000 else { fail(PerchError("问题最多 8,000 字。")); return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         let references = ai.draftReferences[owner] ?? []
         var pages = references.compactMap { store.referenceBrowser($0) }
         guard pages.count == references.count else { fail(PerchError("引用的网页无法加载，请移除引用或稍后重试。")); return }
@@ -833,7 +837,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                       let revision = body["revision"] as? Int, revision >= draftRevision else { return }
                 draftRevision = revision
                 ai.updateSubagent(child.id, owner: owner) { $0.draft = text }
-                if action == "send" { ai.sendSubagent(child.id, owner: owner) }
+                if action == "send" {
+                    if text.count <= 8000 { ai.sendSubagent(child.id, owner: owner) }
+                    else { ai.updateSubagent(child.id, owner: owner) { $0.error = "问题最多 8,000 字。" } }
+                }
                 update()
             case "stop":
                 ai.stopSubagent(child.id, owner: owner)

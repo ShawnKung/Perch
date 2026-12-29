@@ -1529,15 +1529,31 @@
     applyComposerSnapshot(next);
   }
   function publish(action = 'draft') {
-    if (composing || !state || (action === 'send' && (droppingFiles || (state.child && !state.childCanSend)))) return;
+    if (composing || !state) return;
     revision++; send(action,{text:composerPlain(),revision}); updateSend();
+  }
+  function sendBlockReason(draft) {
+    if (state.archived || composing) return '当前无法发送。';
+    if (characterCount(draft) > 8000) return '问题最多 8,000 字。';
+    if (!draft.trim() && !state.files.length) return '请输入内容或添加附件。';
+    if (state.loadingFiles || droppingFiles || state.preparingReferences) return '正在准备附件或网页引用，请稍候。';
+    if (state.agentConfiguring) return 'Agent 配置正在更新，请稍候。';
+    if (!state.ready) return '当前模型或 Agent 未就绪，请检查配置。';
+    if (state.child && !state.childCanSend) return '此子会话当前无法发送。';
+    return '';
+  }
+  function submitComposer() {
+    const reason = sendBlockReason(composerPlain());
+    if (reason) { text($('length-error'),reason); return; }
+    mention = null; renderMention();
+    if (!submitGoalCommand()) publish('send');
   }
   function updateSend() {
     if (!state) return;
     const draft = composerPlain();
     const hasContent = !!draft.trim() || !!state.files.length;
     $('send').hidden = state.archived || (state.busy && !hasContent);
-    $('send').disabled = !hasContent || characterCount(draft) > 8000 || state.loadingFiles || droppingFiles || !state.ready || state.agentConfiguring || composing || !!(state.child && !state.childCanSend);
+    $('send').disabled = !!sendBlockReason(draft);
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     $('agent-directory').disabled = !state.canChangeAgentDirectory || state.loadingFiles || droppingFiles || composing;
     const label = state.busy && !state.edit && !state.child ? '加入发送队列' : '发送';
@@ -1968,9 +1984,7 @@
       const withCommand = event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
       const submit = state.sendWithCommand ? withCommand : plain;
       if (submit) {
-        mention = null; renderMention();
-        if (submitGoalCommand()) return;
-        publish('send');
+        submitComposer();
         return;
       }
       insertComposerText('\n');
@@ -2097,7 +2111,7 @@
     publish(); updateTrigger(); updateSend();
   };
   $('goal-clear').onclick = () => { if (state?.goal) send('goal',{op:'clear'}); };
-  $('send').onclick = () => {if (!$('send').disabled) {if (!submitGoalCommand()) publish('send');composer.focus();}};
+  $('send').onclick = () => {submitComposer();composer.focus();};
   $('agent-directory').onclick = () => { if (!$('agent-directory').disabled) { publish('draft'); send('agentDirectory'); } };
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
   $('cancel-edit').onclick = () => {
