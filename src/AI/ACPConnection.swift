@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class ACPConnection {
     private let process = Process()
+    private let preset: ACPDiscovery.Preset?
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let writer = DispatchQueue(label: "dev.perch.acp.stdin")
     private var readers: [Int32: DispatchSourceRead] = [:]
@@ -17,6 +18,7 @@ final class ACPConnection {
     var request: ((Any, String, [String: Any]) throws -> Void)?
 
     init(_ configuration: ACPConfiguration, readSecret: (UUID) throws -> String? = { _ in nil }) throws {
+        preset = configuration.preset
         try configuration.validate(checkExecutable: true)
         guard configuration.enabled else { throw PerchError("请先在设置中保存并启用此 Agent。") }
         let executable = URL(fileURLWithPath: configuration.executable)
@@ -35,6 +37,21 @@ final class ACPConnection {
         try process.run()
         drain(output.fileHandleForReading, protocolStream: true)
         drain(errors.fileHandleForReading, protocolStream: false)
+    }
+
+    static let dshOfficialCredentialMissing = "DSH 未找到 DeepSeek 官方 API 的凭据。请检查 DSH 的凭据配置，或在 Agent 设置中添加所需密钥。"
+    static func errorMessage(code: Int, raw: String?, preset: ACPDiscovery.Preset?) -> String {
+        if code == -32000 { return ACPConnectionState.loginRequiredMessage }
+        if code == -32603, preset == .dsh, let raw, raw.utf8.count <= 16384 {
+            if raw.contains("llm-deepseek: no API key for provider route") {
+                if raw.contains("provider route \"deepseek-official\"") { return dshOfficialCredentialMissing }
+                return "DSH 未找到模型服务的凭据。请检查 DSH 的凭据配置，或在 AI 设置中为 Agent 添加所需的密钥环境变量。"
+            }
+            if raw.contains("unknown prompt variable"), raw.contains("deployment:persona-") {
+                return "DSH 提示词引用了未注册的变量。请检查 DSH 当前 profile 的提示词配置，修正后重新连接。"
+            }
+        }
+        return "Agent 请求失败（代码 \(code)）。请检查 Agent 的配置和运行状态。"
     }
 
     private func drain(_ handle: FileHandle, protocolStream: Bool) {
@@ -141,8 +158,7 @@ final class ACPConnection {
                     if let error = json["error"] as? [String: Any], json["result"] == nil {
                         // Do not surface raw server diagnostics: they can contain credentials.
                         let code = error["code"] as? Int ?? -32603
-                        let message = code == -32000 ? ACPConnectionState.loginRequiredMessage :
-                            "Agent 请求失败（代码 \(code)），请检查 Agent 的认证与会话配置。"
+                        let message = Self.errorMessage(code: code, raw: error["message"] as? String, preset: preset)
                         reply.continuation.resume(throwing: PerchError(message))
                     } else if let result = json["result"] as? [String: Any], json["error"] == nil {
                         reply.onResult?(result)

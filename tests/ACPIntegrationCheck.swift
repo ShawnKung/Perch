@@ -5,6 +5,20 @@ import WebKit
 /// Exercises actual subprocess/JSON-RPC, loopback MCP and isolated WebKit events.
 @MainActor
 enum ACPIntegrationCheck {
+    static func errorGuidance() {
+        let missing = "Internal error: turn failed: llm-deepseek: no API key for provider route synthetic-secret"
+        let variable = "Internal error: turn failed: unknown prompt variable synthetic-secret in section deployment:persona-suffix"
+        let key = ACPConnection.errorMessage(code: -32603, raw: missing, preset: .dsh)
+        let template = ACPConnection.errorMessage(code: -32603, raw: variable, preset: .dsh)
+        let official = ACPConnection.errorMessage(code: -32603,
+            raw: "llm-deepseek: no API key for provider route \"deepseek-official\"", preset: .dsh)
+        precondition(official == ACPConnection.dshOfficialCredentialMissing && key != official)
+        precondition(key.contains("凭据") && template.contains("提示词"))
+        precondition(!key.contains("synthetic-secret") && !template.contains("synthetic-secret"))
+        precondition(!ACPConnection.errorMessage(code: -32603, raw: missing, preset: .codex).contains("DSH"))
+        precondition(ACPConnection.errorMessage(code: -32000, raw: missing, preset: .dsh) == ACPConnectionState.loginRequiredMessage)
+        precondition(!ACPConnection.errorMessage(code: -32603, raw: "synthetic-secret", preset: .dsh).contains("synthetic-secret"))
+    }
     static func directoryLifecycle(python: String, script: String, base: URL) async throws {
         func check(_ condition: Bool, _ message: String) throws {
             if !condition { throw PerchError("Directory fixture: " + message) }
@@ -192,6 +206,7 @@ enum ACPIntegrationCheck {
 
     static func run(python: String, script: String, pageURL: String, desktop: Bool) async throws {
         setbuf(stdout, nil)
+        errorGuidance()
         guard python.hasPrefix("/"), script.hasPrefix("/"), URL(string: pageURL)?.host == "127.0.0.1" else {
             throw PerchError("ACP fixture requires absolute executable paths and a loopback page.")
         }
@@ -793,24 +808,48 @@ enum ACPIntegrationCheck {
 
         let disconnected = try await send(store.ai, "EOF fixture", owner: uiOwner)
         precondition(disconnected.error != nil)
+        let processLog = directory.appendingPathComponent("agent-processes")
+        let retrySession = disconnected.agentBinding!.sessionID
+        func retryProcesses() throws -> [String] {
+            try String(contentsOf: processLog, encoding: .utf8).components(separatedBy: "\n")
+                .filter { $0.hasPrefix(retrySession + " ") }
+        }
+        let processesBeforeRetry = try retryProcesses()
+        precondition(!processesBeforeRetry.isEmpty)
         store.ai.drafts[uiOwner] = "Unsent retry draft"
         store.ai.archiveConversations([disconnected.id])
         let retryIDs = Set(store.ai.conversations.keys)
         try await AIChatPageSelfCheck.waitFor(web,
             "document.getElementById('retry-connection')?.textContent==='恢复并重试连接'")
+        try await AIChatPageSelfCheck.check(web, "!!document.getElementById('agent-error-settings')", "Agent 错误缺少 AI 设置入口")
         try await AIChatPageSelfCheck.check(web, """
             (()=>{const message=document.querySelector('.assistant:last-of-type header>span').getBoundingClientRect();
               const error=document.querySelector('#chat-status-detail').getBoundingClientRect();
               return Math.abs(error.left-message.left)<1;})()
             """, "错误提示未与助手正文左侧对齐")
+        let transientFailure = directory.appendingPathComponent(".fail-session-load")
+        try Data().write(to: transientFailure)
+        try await fixture.click("#retry-connection", web: web)
+        try await AISelfCheck.wait {
+            !store.ai.isConfiguringAgent(for: uiOwner) && store.ai.agentState(for: uiOwner).status == "failed" &&
+                store.ai.sessions[uiOwner]?.error != nil
+        }
+        precondition(store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding &&
+                     store.ai.sessions[uiOwner]?.agentOptions == disconnected.agentOptions &&
+                     store.ai.drafts[uiOwner] == "Unsent retry draft")
+        try FileManager.default.removeItem(at: transientFailure)
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('retry-connection')?.textContent==='重试连接'")
         try await fixture.click("#retry-connection", web: web)
         try await AISelfCheck.wait { store.ai.agentState(for: uiOwner) == .ready && !store.ai.isConfiguringAgent(for: uiOwner) }
         precondition(store.ai.sessions[uiOwner]?.isArchived == false && store.ai.sessions[uiOwner]?.error == nil)
         precondition(store.ai.sessions[uiOwner]?.id == disconnected.id &&
                      store.ai.sessions[uiOwner]?.agentBinding == disconnected.agentBinding)
+        let processesAfterRetry = try retryProcesses()
+        precondition(processesAfterRetry.count == processesBeforeRetry.count + 1 &&
+                     processesAfterRetry.last != processesBeforeRetry.last, "Retry must resume in a fresh Agent process")
         precondition(Set(store.ai.conversations.keys) == retryIDs && store.ai.drafts[uiOwner] == "Unsent retry draft")
         try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('retry-connection') && document.getElementById('composer').isContentEditable")
-        print("PASS: aligned error status and native archived restore/retry connection preserve session, history, binding and unsent draft")
+        print("PASS: native retry starts a fresh Agent process, restores the archived session and preserves history, binding and draft")
 
         let timeline = try await send(store.ai, "timeline fixture", owner: uiOwner)
         if let error = timeline.error { throw PerchError("Timeline fixture: \(error)") }
@@ -1019,6 +1058,21 @@ enum ACPIntegrationCheck {
         branded.name = "Branded fixture"
         branded.agent = ACPConfiguration(executable: python, directory: directory.path, preset: .codex)
         precondition(store.ai.saveAgent(branded))
+        var credentialAgent = store.ai.newAgentConfiguration()
+        credentialAgent.name = "DSH credential fixture"
+        credentialAgent.agent = ACPConfiguration(executable: python, arguments: [script, "--agent", "normal"],
+            directory: directory.path, enabled: true, preset: .dsh)
+        precondition(store.ai.saveAgent(credentialAgent))
+        store.openAgentSettings(credentialAgent.id, suggestDeepSeekKey: true)
+        try await AISelfCheck.wait { store.browser?.webView.window === panel }
+        let deepLinkWeb = store.browser!.webView
+        try await AIChatPageSelfCheck.waitFor(deepLinkWeb, "document.querySelector('.ai-editor h2')?.textContent==='编辑外部 Agent' && !!document.querySelector('.agent-env-example:not([hidden])')")
+        try await AIChatPageSelfCheck.check(deepLinkWeb, "document.querySelector('.ai-editor input').value==='DSH credential fixture' && document.querySelectorAll('.agent-env-row').length===0", "错误入口没有打开对应 Agent")
+        try await fixture.click(".agent-env-example", web: deepLinkWeb)
+        try await AIChatPageSelfCheck.check(deepLinkWeb, "document.querySelector('.agent-env-row input[aria-label=环境变量名]').value==='DEEPSEEK_API_KEY' && document.querySelector('.agent-env-row input[aria-label=环境变量值]').type==='password' && !document.querySelector('.agent-env-row input[type=checkbox]') && document.querySelector('.agent-env-example').hidden", "快捷添加必须使用普通变量行并隐藏重复操作")
+        try await fixture.click(".agent-env-row button", web: deepLinkWeb)
+        try await AIChatPageSelfCheck.check(deepLinkWeb, "!document.querySelector('.agent-env-example').hidden", "移除变量后应恢复快捷添加")
+        try await fixture.click(".ai-editor .settings-back", web: deepLinkWeb)
         store.openSettings(.ai)
         // A visible tab strip creates WebKit after its insertion animation.
         try await AISelfCheck.wait { store.browser?.webView.window === panel }
@@ -1055,6 +1109,17 @@ enum ACPIntegrationCheck {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await AIChatPageSelfCheck.waitFor(settingsWeb, "document.querySelector('.ai-editor h2')?.textContent==='添加外部 Agent'")
         precondition(store.ai.providers.count == providerCount && store.ai.configuration == selectedProvider)
+        _ = try await settingsWeb.evaluateJavaScript("""
+            (()=>{const select=document.querySelector('.agent-type-picker');select.value='dsh';
+                select.dispatchEvent(new Event('change',{bubbles:true}));})()
+            """)
+        try await AIChatPageSelfCheck.check(settingsWeb, "document.querySelectorAll('.agent-env-row').length===0 && document.querySelector('.agent-env-example').hidden", "普通设置不应显示凭据快捷添加")
+        try await fixture.click(".agent-env-title .hint-trigger", web: settingsWeb)
+        try await AIChatPageSelfCheck.waitFor(settingsWeb, "!document.querySelector('.agent-env-title .hint-popup').hidden")
+        _ = try await settingsWeb.evaluateJavaScript("""
+            (()=>{const select=document.querySelector('.agent-type-picker');select.value='custom';
+                select.dispatchEvent(new Event('change',{bubbles:true}));})()
+            """)
         _ = try await settingsWeb.callAsyncJavaScript("""
             const values={'显示名称':'UI Agent fixture','程序绝对路径':executable,'默认工作目录':directory};
             for(const label of document.querySelectorAll('.ai-editor label')) {

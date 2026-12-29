@@ -209,7 +209,11 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
             state["releasesHasMore"] = store.recentReleasesHasMore
             state["loadingMoreReleases"] = store.loadingMoreReleases
             state["releasesError"] = store.releaseHistoryError ?? ""
-        case .ai: state["ai"] = aiState(store.ai)
+        case .ai:
+            state["ai"] = aiState(store.ai)
+            if let id = store.visibleTabID(for: web), let request = store.pendingAgentSettings[id] {
+                state["agentEditorRequest"] = ["id": request.provider.uuidString, "suggestDeepSeekKey": request.suggestDeepSeekKey] as [String: Any]
+            }
         case .bookmarks: state["library"] = bookmarkState(store)
         case .passwords:
             state["passwords"] = store.passwords.entries.map {

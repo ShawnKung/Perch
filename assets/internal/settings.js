@@ -547,7 +547,7 @@
       }
     }
 
-    function openAgentEditor(p) {
+    function openAgentEditor(p, suggestDeepSeekKey=false) {
       if(pending)return;
       const isNew=!state.ai.providers.some(v=>v.id===p.id);
       const name=field('text',p.name), executable=field('text',p.agent.executable),
@@ -563,9 +563,10 @@
         input.classList.add('agent-code');input.spellcheck=false;
       }
       const rows=[];
+      let updateExample=()=>{};
       const addRow=(entry={},focus=false)=>{
         const row=make('div','','agent-env-row'), key=field('text',entry.name), value=field('text',entry.value),
-          secret=field('checkbox',entry.secret);
+          secret=field('checkbox',entry.secret || !entry.name);
         key.classList.add('agent-code');value.classList.add('agent-code');
         key.placeholder='变量名';key.setAttribute('aria-label','环境变量名');key.spellcheck=false;
         value.setAttribute('aria-label','环境变量值');value.spellcheck=false;
@@ -575,28 +576,50 @@
         };
         key.addEventListener('input',()=>{
           if(/(?:^|_)(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)(?:_|$)/i.test(key.value))secret.checked=true;
-          sync();
+          sync();updateExample();
         });
-        secret.addEventListener('change',()=>{if(!secret.checked)value.value='';sync();});
+        value.addEventListener('input',()=>{if(value.value && !secret.checked){secret.checked=true;sync();}});
         const record={key,value,secret};
         const remove=act('移除',()=>{
           const index=rows.indexOf(record);
-          rows.splice(index,1);row.remove();addVariable.disabled=false;
+          rows.splice(index,1);row.remove();addVariable.disabled=false;updateExample();
           (rows[index]?.key??rows[index-1]?.key??addVariable).focus();
         });
-        const privateLabel=make('label','密钥','agent-env-secret');
-        privateLabel.prepend(secret);
-        row.append(key,value,privateLabel,remove);variables.append(row);rows.push(record);
-        addVariable.disabled=rows.length>=32;
+        row.append(key,value,remove);variables.append(row);rows.push(record);
+        addVariable.disabled=rows.length>=32;updateExample();
         sync();if(focus)key.focus();
       };
       const addVariable=act('＋ 添加变量',()=>addRow({},true));
       (p.agent.environment??[]).forEach(entry=>addRow(entry));
       const envGroup=make('div','','entry-field agent-env-group');
-      const envTitle=make('span','环境变量');envTitle.id=`agent-env-${p.id}`;
+      const envTitle=make('span','','agent-env-title');envTitle.id=`agent-env-${p.id}`;
+      envTitle.append(make('span','环境变量'));
       envGroup.setAttribute('role','group');envGroup.setAttribute('aria-labelledby',envTitle.id);
       const envFields=make('div','','agent-env-fields');
-      envFields.append(variables,group(addVariable));envGroup.append(envTitle,envFields);
+      const envDescription=make('span'), envNote=make('span','从 Finder 启动时，Agent 可能无法读取终端中的环境变量。密钥项保存在钥匙串。');
+      const envHelp=hintPopup({label:'环境变量说明',click:true},make('strong','环境变量'),envDescription,envNote);
+      envTitle.append(envHelp.wrap);
+      const addExample=act('＋ DEEPSEEK_API_KEY',()=>{
+        if(rows.length>=32 || rows.some(row=>row.key.value.trim()==='DEEPSEEK_API_KEY'))return;
+        addRow();const row=rows[rows.length-1];row.key.value='DEEPSEEK_API_KEY';
+        row.key.dispatchEvent(new Event('input',{bubbles:true}));row.value.focus();
+      });
+      addExample.classList.add('agent-env-example');
+      updateExample=()=>{addExample.hidden=!suggestDeepSeekKey || type.value!=='dsh' || rows.length>=32 ||
+        rows.some(row=>row.key.value.trim()==='DEEPSEEK_API_KEY');};
+      const showEnvGuide=()=>{
+        const guides={
+          dsh:['使用 DeepSeek 官方 API 时，可在 DSH 凭据服务中配置，或添加 DEEPSEEK_API_KEY。其他供应商可能不同。'],
+          codex:['通常先在终端运行 codex login 完成登录；也可使用 Codex 支持的 API Key 登录方式。'],
+          claude:['通常先运行 claude 完成登录。使用 Anthropic API Key 时，可按官方说明配置 ANTHROPIC_API_KEY。'],
+          traex:['请先完成 Traex 的登录或组织配置；如需环境变量，请参照当前版本的说明或联系管理员。'],
+          custom:['请查阅 Agent 的配置文档或联系管理员，确认变量名和是否属于密钥。并非所有 Agent 都需要环境变量。']
+        };
+        const [description]=guides[type.value]??guides.custom;
+        envDescription.textContent=description;updateExample();
+      };
+      type.addEventListener('change',showEnvGuide);showEnvGuide();
+      envFields.append(variables,group(addVariable,addExample));envGroup.append(envTitle,envFields);
       const example=(title,value)=>{
         const item=make('span','','agent-args-example');
         item.append(make('span',title),make('code',value,'agent-code'));return item;
@@ -619,6 +642,7 @@
       const close=()=>{
         if(pending)return;
         help.setOpen(false,true);
+        envHelp.setOpen(false,true);
         send('cancelEdit',{id:p.id});
         refreshEditor=null;editor.replaceChildren();editor.hidden=true;overview.hidden=false;
         $('title').hidden=false;$('search').disabled=false;filter();main.scrollTop=top;
@@ -816,6 +840,12 @@
       filter(); main.scrollTop=0; heading.firstChild.focus({preventScroll:true});
     }
     bind(()=>{
+      const target=state.agentEditorRequest;
+      if(target && editor.hidden && !pending){
+        const provider=state.ai.providers.find(item=>item.id===target.id && item.agent);
+        if(provider)openAgentEditor(provider,Boolean(target.suggestDeepSeekKey));
+        send('agentEditorOpened',{id:target.id});
+      }
       refreshTemplate?.();
       refreshEditor?.();
       if(pending&&state.receipt===pending.id){
