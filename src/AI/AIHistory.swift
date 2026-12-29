@@ -796,13 +796,20 @@ struct AIHistoryList: NSViewRepresentable {
                 previewDirectoryOrder = []
                 directoryDropCommitted = false
             }
-            let content = parent.conversations.map {
-                "\($0.id)|\($0.title)|\(sourceTitle($0, in: .recent) ?? "")|\($0.updated.timeIntervalSince1970)|\($0.userActivity?.timeIntervalSince1970 ?? 0)|\(AIHistoryGroup.group(for: $0, archived: parent.archived, providers: parent.providers).rawValue)|\(AIHistoryGroup.directory(for: $0, provider: nil) ?? "")|\($0.isPinned == true)|\($0.requestID != nil)"
-            } +
+            // A send/edit advances updated; legacy message references are only read when drawing a row.
+            let sessions = parent.conversations.map { session -> String in
+                let group = AIHistoryGroup.group(for: session, archived: parent.archived, providers: parent.providers,
+                                                 removedAgents: parent.removedAgents)
+                let directory = AIHistoryGroup.directory(for: session, provider: nil) ?? ""
+                let pages = (session.pageReferences ?? []).map { "\($0.title)|\($0.url?.absoluteString ?? "")" }
+                return "\(session.id)|\(session.title)|\(session.updated.timeIntervalSince1970)|\(session.userActivity?.timeIntervalSince1970 ?? 0)|\(group.rawValue)|\(directory)|\(session.agentBinding?.configuration.iconPreset ?? "")|\(session.isPinned == true)|\(session.requestID != nil)|\(pages)"
+            }
+            let content = sessions +
                 parent.providers.map { "\($0.id)|\($0.name)|\($0.agent?.directory ?? "")|\($0.agent?.enabled == true)|\($0.agent?.iconPreset ?? "")" } +
+                parent.removedAgents.keys.sorted { $0.uuidString < $1.uuidString }.map { "removed:\($0)|\(parent.removedAgents[$0]?.name ?? "")" } +
                 parent.directoryPreferences.map { "\($0.group.rawValue)|\($0.pinned)|\($0.hidden)" } +
                 parent.sectionOrder.map { "section:\($0)" } +
-                previewDirectoryOrder.map { "preview:\($0.rawValue)" } + [theme.rawValue]
+                previewDirectoryOrder.map { "preview:\($0.rawValue)" } + [theme.rawValue, "archived:\(parent.archived)"]
             let signature = content + collapsed.map(\.rawValue).sorted() +
                 pageLimits.map { "limit:\($0.key.rawValue):\($0.value)" }.sorted()
             let fontSize = PerchTheme.shared.chatFontSize
