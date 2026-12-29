@@ -51,7 +51,6 @@ final class SettingsPageBridge: NSObject, WKScriptMessageHandler {
     var capabilityRequest = ""
     var capabilityModel = ""
     var capabilityNote = ""
-    var capabilityVerified = false
     var detectedConfiguration: AIConfiguration?
     var discoveredConfiguration: AIConfiguration?
     var discoveredCredential = ""

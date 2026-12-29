@@ -720,7 +720,7 @@
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
       const discoveredSelections=new Set();
-      let requestID='', checking=false, results={...(p.capabilities??{})}, completedRequest='';
+      let requestID='', checking=false, results={...(p.capabilities??{})};
       const probeModel=picker([]), probeNote=make('small','','desc');
       probeNote.setAttribute('role','status');
       const detect=act('检测连接与联网',()=>{
@@ -824,9 +824,6 @@
           checking=state.ai.checkingCapability;
           if(!checking&&state.ai.capabilityNote) {
             results[state.ai.capabilityModel]=state.ai.capabilityNote;
-            if(completedRequest!==requestID&&state.ai.capabilityVerified) {
-              search.value='automatic';completedRequest=requestID;
-            }
           }
           updateProbe();
           if(checking)probeNote.textContent='正在检测连接与联网…';

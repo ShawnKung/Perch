@@ -83,7 +83,6 @@ extension SettingsPageBridge {
             "models": discoveredModels, "discoveryID": discoveryID, "discovering": modelTask != nil,
             "capabilityRequest": capabilityRequest, "capabilityModel": capabilityModel,
             "checkingCapability": capabilityTask != nil, "capabilityNote": capabilityNote,
-            "capabilityVerified": capabilityVerified,
             "directory": ai.conversationDirectory?.path ?? ""
         ]
     }
@@ -277,7 +276,6 @@ extension SettingsPageBridge {
                 let credential = try ai.credential(for: config, supplied: key)
                 capabilityTask?.cancel()
                 capabilityRequest = request; capabilityModel = model; capabilityNote = ""
-                capabilityVerified = false
                 capabilityTask = Task { @MainActor [weak self] in
                     do {
                         let result = try await AICapabilityProbe.detect(config, model: model, key: credential)
@@ -286,7 +284,6 @@ extension SettingsPageBridge {
                         detected.capabilities[model] = result
                         self?.detectedConfiguration = detected
                         self?.capabilityNote = result.summary
-                        self?.capabilityVerified = true
                     } catch {
                         guard !Task.isCancelled, self?.capabilityRequest == request else { return }
                         self?.capabilityNote = "未完成检测：" + error.localizedDescription
