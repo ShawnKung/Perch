@@ -1027,6 +1027,12 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         case "settings":
             ai.select(ai.provider(for: owner).id)
             store.openSettings(.ai, groupID: sourceTabID.flatMap { store.detachedGroupID(for: $0) })
+        case "agentErrorSettings":
+            let provider = ai.provider(for: owner)
+            guard session.error != nil, provider.agent != nil else { return }
+            store.openAgentSettings(provider.id,
+                suggestDeepSeekKey: session.error == ACPConnection.dshOfficialCredentialMissing,
+                groupID: sourceTabID.flatMap { store.detachedGroupID(for: $0) })
         case "open":
             if let raw = body["url"] as? String, let url = URLInput.parse(raw, search: false) { store.openReferencedPage(url, from: sourceTabID) }
         case "openFile", "fileMenu":

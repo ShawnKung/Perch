@@ -938,6 +938,7 @@ final class Store: ObservableObject {
             agentPageUses = agentPageUses.filter { groups.contains($0.key) }
         }
         pendingInternalPageLoads = pendingInternalPageLoads.filter { id in tabs.contains { $0.id == id } }
+        pendingAgentSettings = pendingAgentSettings.filter { id, _ in tabs.contains { $0.id == id } }
         for page in oldValue where !tabs.contains(where: { $0.id == page.id }) {
             var parts = URLComponents(string: page.address)
             parts?.user = nil; parts?.password = nil; parts?.query = nil; parts?.fragment = nil
@@ -1528,6 +1529,7 @@ final class Store: ObservableObject {
         browser?.settingsPage.update()
     }
     var settingsBookmarkScope = "all"
+    var pendingAgentSettings: [UUID: (provider: UUID, suggestDeepSeekKey: Bool)] = [:]
     private var protectedKeys = Set<String>()
     var changeWindow: (() -> Void)?
     var restoreWindowPlacement: (() -> Void)?
@@ -1979,6 +1981,20 @@ final class Store: ObservableObject {
         bookmarkEditor.close()
         openWindowPage((route ?? .general).url, title: "设置", groupID: groupID,
                        matching: { SettingsRoute($0) != nil }, navigateExisting: route != nil)
+    }
+
+    func openAgentSettings(_ provider: UUID, suggestDeepSeekKey: Bool, groupID: UUID? = nil) {
+        bookmarkEditor.close()
+        let tabID: UUID?
+        if let groupID {
+            tabID = newTabDetached(inGroup: groupID, address: SettingsRoute.ai.url.absoluteString, title: "设置")
+        } else {
+            newTab(address: SettingsRoute.ai.url.absoluteString, title: "设置")
+            tabID = selected
+        }
+        guard let tabID else { return }
+        pendingAgentSettings[tabID] = (provider, suggestDeepSeekKey)
+        browsers[tabID]?.settingsPage.update()
     }
 
     private func openWindowPage(_ url: URL, title: String, groupID: UUID?,

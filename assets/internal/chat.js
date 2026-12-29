@@ -2590,7 +2590,7 @@
       state.busy||state.agentConfiguring);
     const statusText=state.removedAgent ? `${state.removedAgent} 已移除。原对话仍可查看。` : state.error || '';
     detail.hidden=!statusText&&!state.retryConnection;
-    preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring,
+    preserve('statusValue',detail,signature([statusText,state.retryConnection,state.archived,state.agentConfiguring,state.agent,
       state.removedAgent,state.canRestoreRemovedAgent,state.removedAgent ? agents : null,state.removedAgent ? state.fileError : '']),()=>{
       detail.replaceChildren(node('span','',statusText));
       detail.className=state.error ? 'error detail' : 'muted detail';
@@ -2611,9 +2611,15 @@
         }
         if (actions.childElementCount) detail.append(actions);
         if (agents.length) detail.append(node('small','muted','换用其他 Agent 时，只带入可见历史。'));
-      } else if (state.retryConnection) {
-        const retry=button(state.archived?'恢复并重试连接':'重试连接',()=>send('retryConnection'));
-        retry.id='retry-connection';retry.disabled=state.agentConfiguring;detail.append(retry);
+      } else {
+        if (state.agent && state.error) {
+          const settings=button('打开 Agent 设置',()=>send('agentErrorSettings'));
+          settings.id='agent-error-settings';detail.append(settings);
+        }
+        if (state.retryConnection) {
+          const retry=button(state.archived?'恢复并重试连接':'重试连接',()=>send('retryConnection'));
+          retry.id='retry-connection';retry.disabled=state.agentConfiguring;detail.append(retry);
+        }
       }
     });
     if (state.edit && state.edit !== edit) {followsBottom=false;anchor={messageID:state.edit,offset:0};}

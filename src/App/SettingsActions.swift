@@ -187,6 +187,11 @@ extension SettingsPageBridge {
             if discoveryID == id?.uuidString {
                 modelTask?.cancel(); modelTask = nil; discoveredModels = []; discoveryID = ""
             }
+        case "agentEditorOpened":
+            if let web, let tab = store.visibleTabID(for: web), let id,
+               store.pendingAgentSettings[tab]?.provider == id {
+                store.pendingAgentSettings.removeValue(forKey: tab)
+            }
         case "saveAgent":
             guard let id, var config = ai.providers.first(where: { $0.id == id }) ?? providerDraft.flatMap({ $0.id == id ? $0 : nil }),
                   var agent = config.agent,
