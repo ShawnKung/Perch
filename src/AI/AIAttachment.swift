@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import os
 import PDFKit
 import UniformTypeIdentifiers
 
@@ -184,13 +185,16 @@ struct AIAttachment: Identifiable, Codable {
 }
 
 /// One store per archive read/write; ordinary Codable exports stay self-contained.
-final class AIAttachmentArchive {
-    struct Content: Codable { let data: Data; let text: String? }
+final class AIAttachmentArchive: Sendable {
+    struct Content: Codable, Sendable { let data: Data; let text: String? }
+    private struct State: Sendable {
+        var loaded: [UUID: Content] = [:]
+        var retained: Set<UUID> = []
+    }
     static let key = CodingUserInfoKey(rawValue: "perch.attachmentArchive")!
     private let directory: URL
-    private var loaded: [UUID: Content] = [:]
-    private var retained: Set<UUID> = []
-    var readExternalContent: Bool { !loaded.isEmpty }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    var readExternalContent: Bool { state.withLock { !$0.loaded.isEmpty } }
 
     init(_ directory: URL) {
         self.directory = directory.appendingPathComponent("attachments", isDirectory: true)
@@ -199,24 +203,31 @@ final class AIAttachmentArchive {
     private func url(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString).appendingPathExtension("plist") }
 
     func read(_ id: UUID) throws -> Content {
-        if let content = loaded[id] { return content }
-        let content = try PropertyListDecoder().decode(Content.self, from: Data(contentsOf: url(id)))
-        loaded[id] = content
-        return content
+        try state.withLock { state in
+            if let content = state.loaded[id] { return content }
+            let content = try PropertyListDecoder().decode(Content.self, from: Data(contentsOf: url(id)))
+            state.loaded[id] = content
+            return content
+        }
     }
 
     func write(_ attachment: AIAttachment) throws {
-        guard retained.insert(attachment.id).inserted else { return }
-        let destination = url(attachment.id)
-        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        try encoder.encode(Content(data: attachment.data, text: attachment.text)).write(to: destination, options: .atomic)
+        try state.withLock { state in
+            guard !state.retained.contains(attachment.id) else { return }
+            let destination = url(attachment.id)
+            if !FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+                try encoder.encode(Content(data: attachment.data, text: attachment.text)).write(to: destination, options: .atomic)
+            }
+            state.retained.insert(attachment.id)
+        }
     }
 
     func removeOrphans() {
         // Run only after the new index commits; backups created by repair are self-contained.
+        let retained = state.withLock { $0.retained }
         let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
         for file in files ?? [] where file.pathExtension == "plist" {
             guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !retained.contains(id),
