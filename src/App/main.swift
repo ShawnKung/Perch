@@ -3680,19 +3680,75 @@ struct BrowserAddressBar: View {
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: addressFocused)
                     .overlay(alignment: .bottomLeading) {
-                        if browser.loading {
-                            let progress = min(max(browser.progress.isFinite ? browser.progress : 0, 0), 1)
-                            GeometryReader { geometry in
-                                Capsule().fill(Style.accent).frame(width: geometry.size.width * progress, height: 1.5)
-                            }.frame(height: 1.5).padding(.horizontal, 8).padding(.bottom, 2).allowsHitTesting(false)
-                                .accessibilityLabel("网页加载进度")
-                                .accessibilityValue("\(Int(progress * 100))%")
-                        }
+                        LoadProgressBar(loading: browser.loading, progress: browser.progress)
+                            .frame(height: 1.5).padding(.horizontal, 8).padding(.bottom, 2).allowsHitTesting(false)
                     }.toolbarAddressVisibility(fit.address)
         }
         .onChange(of: browser.address) { _ in closeBookmarkEditor() }
         .onChange(of: fit.bookmark) { if !$0 { closeBookmarkEditor() } }
         .onDisappear { closeBookmarkEditor() }
+    }
+}
+
+private struct LoadProgressBar: View {
+    let loading: Bool
+    let progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = 0.0
+    @State private var visible = false
+    @State private var wasLoading = false
+    @State private var generation = 0
+
+    private var clamped: Double { min(max(progress.isFinite ? progress : 0, 0), 1) }
+
+    var body: some View {
+        GeometryReader { geometry in
+            Capsule().fill(Style.accent)
+                .frame(width: geometry.size.width * shown, height: 1.5)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: shown)
+        .opacity(visible ? 1 : 0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("网页加载进度")
+        .accessibilityValue("\(Int(shown * 100))%")
+        .onAppear { sync() }
+        .onChange(of: progress) { _ in sync() }
+        .onChange(of: loading) { _ in sync() }
+        .onDisappear { generation += 1 }
+    }
+
+    private func sync() {
+        if loading {
+            generation += 1
+            visible = true
+            shown = clamped
+            wasLoading = true
+            return
+        }
+        guard wasLoading else { return }
+        wasLoading = false
+        generation += 1
+        let token = generation
+        guard !reduceMotion else {
+            visible = false
+            shown = 0
+            return
+        }
+        let needsFinish = shown < 0.999
+        if needsFinish { shown = 1 }
+        Task { @MainActor in
+            if needsFinish {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard token == generation, !loading else { return }
+            }
+            visible = false
+            try? await Task.sleep(for: .milliseconds(180))
+            guard token == generation, !loading else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { shown = 0 }
+        }
     }
 }
 

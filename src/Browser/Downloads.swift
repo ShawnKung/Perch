@@ -458,6 +458,7 @@ struct DownloadRing: View {
             if let fraction {
                 Circle().trim(from: 0, to: fraction).stroke(Style.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: fraction)
             } else {
                 TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
                     Circle().trim(from: 0, to: 0.25).stroke(Style.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -544,7 +545,7 @@ struct DownloadRow: View {
                     }
                 }.opacity(hovered || focusedAction != nil ? 1 : 0).allowsHitTesting(hovered || focusedAction != nil)
             }
-            if canStop { DownloadBar(fraction: record.fraction, paused: record.state == .paused) }
+            DownloadBar(fraction: record.fraction, state: record.state)
         }
         .padding(10).background(hovered ? Style.line.opacity(0.45) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
@@ -580,28 +581,90 @@ struct DownloadRow: View {
 
 private struct DownloadBar: View {
     let fraction: Double?
-    let paused: Bool
+    let state: DownloadRecord.State
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = 0.0
+    @State private var visible = false
+    @State private var mounted = false
+    @State private var ending = false
+    @State private var generation = 0
+
+    private var active: Bool { state == .downloading || state == .paused }
+    private var paused: Bool { state == .paused }
+
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            Capsule().fill(Style.line)
-            .overlay(alignment: .leading) {
-                if let fraction {
-                    Capsule().fill(paused ? Style.muted : Style.accent).frame(width: width * fraction)
-                } else if paused {
-                    Capsule().fill(Style.muted).frame(width: width / 3).offset(x: width / 3)
-                } else {
-                    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-                        let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
-                        Capsule().fill(Style.accent).frame(width: width / 3)
-                            .offset(x: reduceMotion ? width / 3 : width * (phase * 4 / 3 - 1 / 3))
-                    }
+        Group {
+            if mounted {
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    Capsule().fill(Style.line)
+                        .overlay(alignment: .leading) {
+                            if fraction != nil {
+                                Capsule().fill(paused ? Style.muted : Style.accent).frame(width: width * shown)
+                            } else if paused {
+                                Capsule().fill(Style.muted).frame(width: width / 3).offset(x: width / 3)
+                            } else {
+                                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+                                    let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                                    Capsule().fill(Style.accent).frame(width: width / 3)
+                                        .offset(x: reduceMotion ? width / 3 : width * (phase * 4 / 3 - 1 / 3))
+                                }
+                            }
+                        }
+                        .clipShape(Capsule())
                 }
+                .frame(height: 2)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: shown)
+                .opacity(visible ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+                .accessibilityLabel("下载进度")
+                .accessibilityValue(fraction.map { "\(Int($0 * 100))%" } ?? (paused ? "已暂停" : "下载中"))
             }
-            .clipShape(Capsule())
-        }.frame(height: 2)
-            .accessibilityLabel("下载进度")
-            .accessibilityValue(fraction.map { "\(Int($0 * 100))%" } ?? (paused ? "已暂停" : "下载中"))
+        }
+        .onAppear { sync() }
+        .onChange(of: fraction) { _ in sync() }
+        .onChange(of: state) { _ in sync() }
+        .onDisappear { generation += 1 }
+    }
+
+    private func sync() {
+        if active {
+            generation += 1
+            ending = false
+            if !mounted {
+                mounted = true
+                visible = true
+                shown = fraction ?? 0
+            } else {
+                visible = true
+                if let fraction { shown = fraction }
+            }
+            return
+        }
+        guard mounted, !ending else { return }
+        ending = true
+        generation += 1
+        let token = generation
+        guard !reduceMotion else {
+            visible = false
+            mounted = false
+            shown = 0
+            return
+        }
+        let needsWidth = state == .completed && fraction != nil && shown < 0.999
+        if needsWidth { shown = 1 }
+        Task { @MainActor in
+            if needsWidth {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard token == generation else { return }
+            }
+            visible = false
+            try? await Task.sleep(for: .milliseconds(180))
+            guard token == generation else { return }
+            mounted = false
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { shown = 0 }
+        }
     }
 }
