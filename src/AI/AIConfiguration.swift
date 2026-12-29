@@ -59,6 +59,7 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     var baseURL = AIProvider.openAI.baseURL
     var model = AIProvider.openAI.model
     var models: [String] = []
+    var discoveredModelSelections: [String] = []
     var reasoningOptions: [String: AIReasoningOptions] = [:]
     var keyEnvironment: String?
     var legacyAccount: String?
@@ -67,7 +68,7 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     var automaticSearch = false
     var capabilities: [String: AIModelCapability] = [:]
     var agent: ACPConfiguration?
-    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, automaticProtocol, automaticSearch, capabilities, agent }
+    enum CodingKeys: String, CodingKey { case id, providerID, name, apiProtocol, provider, baseURL, model, models, discoveredModelSelections, reasoningOptions, keyEnvironment, legacyAccount, nativeSearch, automaticProtocol, automaticSearch, capabilities, agent }
     init(provider: AIProvider = .openAI, baseURL: String = AIProvider.openAI.baseURL, model: String = AIProvider.openAI.model) {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.models = model.isEmpty ? [] : [model]
     }
@@ -81,6 +82,7 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? provider.rawValue
         apiProtocol = try c.decodeIfPresent(AIProtocol.self, forKey: .apiProtocol) ?? .openAI
         models = try c.decodeIfPresent([String].self, forKey: .models) ?? (model.isEmpty ? [] : [model])
+        discoveredModelSelections = try c.decodeIfPresent([String].self, forKey: .discoveredModelSelections) ?? []
         reasoningOptions = try c.decodeIfPresent([String: AIReasoningOptions].self, forKey: .reasoningOptions) ?? [:]
         keyEnvironment = try c.decodeIfPresent(String.self, forKey: .keyEnvironment)
         legacyAccount = try c.decodeIfPresent(String.self, forKey: .legacyAccount)

@@ -34,6 +34,7 @@ extension SettingsPageBridge {
             for model in value.models { summaries[model] = value.capability(for: model)?.summary }
             return ["id": value.id.uuidString, "name": value.name, "providerID": value.providerID, "baseURL": value.baseURL,
              "protocol": value.apiProtocol.rawValue, "models": value.models, "search": value.nativeSearch.rawValue,
+             "discoveredModelSelections": value.discoveredModelSelections,
              "automaticProtocol": value.automaticProtocol, "automaticSearch": value.automaticSearch,
              "capabilities": summaries,
              "hasKey": ai.keyedProviders.contains(value.id),
@@ -250,6 +251,8 @@ extension SettingsPageBridge {
             config.nativeSearch = search.definition(protocol: apiProtocol) == nil ? .none : search
             var seen = Set<String>()
             config.models = models.filter { seen.insert($0).inserted }
+            let discoveredSelections = Set(body["discoveredModelSelections"] as? [String] ?? config.discoveredModelSelections)
+            config.discoveredModelSelections = config.models.filter { discoveredSelections.contains($0) }
             if !config.models.contains(config.model) { config.model = config.models.first ?? "" }
             if let detected = detectedConfiguration, detected.id == id,
                detected.capabilityConnection == config.capabilityConnection {

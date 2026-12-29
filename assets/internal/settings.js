@@ -678,6 +678,7 @@
         search=picker([]);
       const models=new Set(p?.models??[]), manual=field('text'), catalog=make('div','','model-catalog'),
         note=make('small','','desc');
+      const discoveredSelections=new Set((p.discoveredModelSelections??[]).filter(name=>models.has(name)));
       name.placeholder=searching?'搜索供应商名称':'模型供应商名称';
       providerID.placeholder='my-provider'; url.placeholder=searching?'https://api.deepseek.com/v1':'https://example.com/v1';
       manual.placeholder='手动输入模型名称'; manual.setAttribute('aria-label','手动输入模型名称');
@@ -685,7 +686,7 @@
         id:p.id,name:name.value,providerID:providerID.value,baseURL:url.value,
         protocol:api.value==='automatic'?p.protocol:api.value,automaticProtocol:api.value==='automatic',
         automaticSearch:search.value==='automatic',search:search.value==='automatic'?'none':search.value,
-        key:key.value,models:[...models],removeKey
+        key:key.value,models:[...models],discoveredModelSelections:[...discoveredSelections],removeKey
       };
       const main=$('content').parentElement, overviewScroll=main.scrollTop;
       const close=()=>{
@@ -719,7 +720,6 @@
       },'danger');
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
-      const discoveredSelections=new Set();
       let requestID='', checking=false, results={...(p.capabilities??{})};
       const probeModel=picker([]), probeNote=make('small','','desc');
       probeNote.setAttribute('role','status');
