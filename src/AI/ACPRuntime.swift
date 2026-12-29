@@ -7,7 +7,9 @@ final class ACPRuntime {
     private var connection: ACPConnection?
     private let browser = ACPBrowserServer()
     private var sessionID: String?
-    private var active = false
+    private var activeTurn: UUID?
+    private var active: Bool { activeTurn != nil }
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var promptCapabilities: [String: Any] = [:]
     private var assistant = AIMessage(role: "assistant", text: "")
     private var emit: ((AIExecutionEvent) -> Void)?
@@ -184,19 +186,27 @@ final class ACPRuntime {
     }
 
     func run(_ input: AITurnInput, binding: ACPSessionBinding?, emit: @escaping (AIExecutionEvent) -> Void) async throws {
+        if active && cancellation != nil {
+            await withCheckedContinuation { stopWaiters.append($0) }
+        }
+        try Task.checkCancellation()
         guard !active else { throw PerchError("Agent 仍在停止上一轮，请稍后重试。") }
+        let turn = UUID()
         promptMessageID = nil; promptCursorRecorded = false
         assistant = input.assistant; self.emit = emit
         rootPhase = .waiting
         assistant.agentBlocks = []
         providerName = input.configuration.name
-        active = true
+        activeTurn = turn
         defer {
             resolvePermission(nil)
-            active = false; self.emit = nil
+            activeTurn = nil; self.emit = nil
             browser.pages?.activity = nil
             browser.pages?.invalidate(); browser.pages = nil
             cancellation?.cancel(); cancellation = nil
+            let waiters = stopWaiters
+            stopWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
         }
         try await withTaskCancellationHandler {
             let sessionBinding = try await connect(providerID: input.configuration.id, binding: binding)
@@ -260,7 +270,10 @@ final class ACPRuntime {
             emit(.message(assistant, nil))
             if reason == "refusal" && assistant.text.isEmpty { throw PerchError("Agent 拒绝了本轮请求。") }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.cancel() }
+            Task { @MainActor [weak self] in
+                guard let self, self.activeTurn == turn else { return }
+                self.cancel()
+            }
         }
     }
 
@@ -681,7 +694,7 @@ final class ACPRuntime {
         emit?(.permission(nil))
     }
     func cancel() {
-        guard active else { return }
+        guard active, cancellation == nil else { return }
         resolvePermission(nil)
         browser.pages?.invalidate(); browser.pages = nil
         if let sessionID { connection?.notify("session/cancel", ["sessionId": sessionID]) }
