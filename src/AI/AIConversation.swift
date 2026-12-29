@@ -477,7 +477,7 @@ struct AIConversationMarkdownExport {
     }
 }
 
-struct AIConversationArchive: Codable {
+struct AIConversationArchive: Codable, @unchecked Sendable {
     var conversations: [UUID: AISession]
     var tabs: [UUID: UUID]
     var drafts: [UUID: AIChatDraft]?

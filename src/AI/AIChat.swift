@@ -23,7 +23,16 @@ final class AIController: ObservableObject {
     @Published private(set) var removedAgents: [UUID: AIConfiguration] = [:]
     private let unconfiguredChat = AIConfiguration()
     @Published private(set) var storageError: String?
-    @Published var drafts: [UUID: String] = [:] { didSet { scheduleConversationSave() } }
+    private var storedDrafts: [UUID: String] = [:]
+    var drafts: [UUID: String] {
+        get { storedDrafts }
+        set {
+            guard storedDrafts != newValue else { return }
+            storedDrafts = newValue
+            scheduleConversationSave()
+            objectWillChange.send()
+        }
+    }
     @Published var draftQuotes: [UUID: AIQuote] = [:] { didSet { scheduleConversationSave() } }
     @Published var composerFocusRequests: [UUID: UUID] = [:]
     // Presentation bookmarks survive switching between the sidebar and full Chat.
@@ -92,6 +101,8 @@ final class AIController: ObservableObject {
     private var subagentRequests: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var activeSearchRequests: [UUID: (request: UUID, provider: UUID)] = [:]
     private var pendingSave: Task<Void, Never>?
+    private var saveGeneration = 0
+    private let saveQueue = DispatchQueue(label: "dev.perch.conversations.save", qos: .utility)
     private var damagedArchive = false
     let conversationDirectory: URL?
     private let network: URLSession = {
@@ -250,46 +261,80 @@ final class AIController: ObservableObject {
         if changed { saveConversations() }
     }
     func saveConversations() {
-        pendingSave?.cancel(); pendingSave = nil
-        for session in sessions.values where !session.messages.isEmpty { conversations[session.id] = session }
-        for (id, position) in readingPositions where conversations[id] != nil {
-            conversations[id]?.readingPosition = position
-        }
-        guard let directory = conversationDirectory, !damagedArchive else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let owners = Set(sessions.keys).union(drafts.keys).union(draftFiles.keys)
-                .union(draftReferences.keys).union(draftClosedReferences.keys).union(draftQuotes.keys)
-            let savedDrafts = Dictionary(uniqueKeysWithValues: owners.map { owner in
-                let edit = pendingEdits[owner]
-                return (owner, AIChatDraft(session: sessions[owner]?.messages.isEmpty == true ? sessions[owner] : nil,
-                    text: edit?.draft ?? drafts[owner] ?? "", files: edit?.files ?? draftFiles[owner] ?? [],
-                    references: edit?.references ?? draftReferences[owner] ?? [],
-                    closedReferences: edit?.closedReferences ?? draftClosedReferences[owner] ?? [],
-                    quote: edit != nil ? edit?.quote : draftQuotes[owner]))
-            })
-            let archive = AIConversationArchive(conversations: conversations, tabs: sessions.mapValues(\.id),
-                                                drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
-                                                modelReasoningEfforts: modelReasoningEfforts,
-                                                directoryPreferences: directoryPreferences, historySectionOrder: historySectionOrder,
-                                                removedAgents: removedAgents.isEmpty ? nil : removedAgents)
-            let attachments = AIAttachmentArchive(directory)
-            let encoder = JSONEncoder(); encoder.userInfo[AIAttachmentArchive.key] = attachments
-            let data = try encoder.encode(archive)
-            let file = directory.appendingPathComponent("conversations.json")
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            attachments.removeOrphans()
-            storageError = nil
-        } catch { storageError = "对话保存失败：\(error.localizedDescription)" }
+        saveConversations(asynchronously: false)
     }
-    private func scheduleConversationSave() {
+    private func saveConversations(asynchronously: Bool) {
+        pendingSave?.cancel(); pendingSave = nil
+        var snapshotConversations = conversations
+        for session in sessions.values where !session.messages.isEmpty {
+            snapshotConversations[session.id] = session
+        }
+        for (id, position) in readingPositions where snapshotConversations[id] != nil {
+            snapshotConversations[id]?.readingPosition = position
+        }
+        if !asynchronously { conversations = snapshotConversations }
+        guard let directory = conversationDirectory, !damagedArchive else { return }
+        let owners = Set(sessions.keys).union(drafts.keys).union(draftFiles.keys)
+            .union(draftReferences.keys).union(draftClosedReferences.keys).union(draftQuotes.keys)
+        let savedDrafts = Dictionary(uniqueKeysWithValues: owners.map { owner in
+            let edit = pendingEdits[owner]
+            return (owner, AIChatDraft(session: sessions[owner]?.messages.isEmpty == true ? sessions[owner] : nil,
+                text: edit?.draft ?? drafts[owner] ?? "", files: edit?.files ?? draftFiles[owner] ?? [],
+                references: edit?.references ?? draftReferences[owner] ?? [],
+                closedReferences: edit?.closedReferences ?? draftClosedReferences[owner] ?? [],
+                quote: edit != nil ? edit?.quote : draftQuotes[owner]))
+        })
+        let archive = AIConversationArchive(conversations: snapshotConversations, tabs: sessions.mapValues(\.id),
+                                            drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
+                                            modelReasoningEfforts: modelReasoningEfforts,
+                                            directoryPreferences: directoryPreferences, historySectionOrder: historySectionOrder,
+                                            removedAgents: removedAgents.isEmpty ? nil : removedAgents)
+        let attachments = AIAttachmentArchive(directory)
+        saveGeneration += 1
+        let generation = saveGeneration
+        if asynchronously {
+            saveQueue.async { [weak self] in
+                do {
+                    try Self.writeArchive(archive, attachments: attachments, directory: directory)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.saveGeneration == generation, self.storageError != nil else { return }
+                        self.storageError = nil
+                    }
+                } catch {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.saveGeneration == generation else { return }
+                        let message = "对话保存失败：\(error.localizedDescription)"
+                        if self.storageError != message { self.storageError = message }
+                    }
+                }
+            }
+        } else {
+            do {
+                try saveQueue.sync { try Self.writeArchive(archive, attachments: attachments, directory: directory) }
+                if saveGeneration == generation, storageError != nil { storageError = nil }
+            } catch {
+                let message = "对话保存失败：\(error.localizedDescription)"
+                if storageError != message { storageError = message }
+            }
+        }
+    }
+    nonisolated private static func writeArchive(_ archive: AIConversationArchive, attachments: AIAttachmentArchive, directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder(); encoder.userInfo[AIAttachmentArchive.key] = attachments
+        let data = try encoder.encode(archive)
+        let file = directory.appendingPathComponent("conversations.json")
+        try data.write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        attachments.removeOrphans()
+    }
+    private func scheduleConversationSave(reschedule: Bool = false) {
+        if reschedule { pendingSave?.cancel(); pendingSave = nil }
         guard pendingSave == nil else { return }
         pendingSave = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled else { return }
-            self?.saveConversations()
+            self?.saveConversations(asynchronously: true)
         }
     }
     func setDirectoryPreference(_ group: AIHistoryGroup, pinned: Bool? = nil, hidden: Bool? = nil) {
@@ -770,17 +815,21 @@ final class AIController: ObservableObject {
     }
     func updateUserDraft(_ text: String, owner: UUID, origin: AIConversationOrigin = .chat) {
         guard drafts[owner] != text else { return }
+        let wasEmpty = drafts[owner]?.isEmpty != false
         if sessions[owner] == nil && !text.isEmpty {
             sessions[owner] = AISession(id: owner, origin: origin, providerID: provider(for: owner).id, model: model(for: owner),
                                        reasoningEffort: reasoningEffort(for: owner))
         }
-        drafts[owner] = text
+        storedDrafts[owner] = text
+        scheduleConversationSave(reschedule: true)
         guard let session = sessions[owner] else { return }
         let now = Date()
-        if !session.messages.isEmpty && conversations[session.id] == nil { conversations[session.id] = session }
-        conversations[session.id]?.userActivity = now
-        for key in Array(sessions.keys) where sessions[key]?.id == session.id {
-            sessions[key]?.userActivity = now
+        // Typing must not re-render the page or re-sort history for every keystroke.
+        if wasEmpty != text.isEmpty {
+            conversations[session.id]?.userActivity = now
+            for key in Array(sessions.keys) where sessions[key]?.id == session.id {
+                sessions[key]?.userActivity = now
+            }
         }
     }
     func ready(for tab: UUID) -> Bool {

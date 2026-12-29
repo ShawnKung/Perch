@@ -1559,11 +1559,12 @@
   }
   function publish(action = 'draft') {
     if (composing || !state) return;
-    revision++; send(action,{text:composerPlain(),revision}); updateSend();
+    const draft = composerPlain();
+    revision++; send(action,{text:draft,revision}); updateSend(draft);
   }
-  function sendBlockReason(draft) {
+  function sendBlockReason(draft, count = characterCount(draft)) {
     if (state.archived || composing) return '当前无法发送。';
-    if (characterCount(draft) > 8000) return '问题最多 8,000 字。';
+    if (count > 8000) return '问题最多 8,000 字。';
     if (!draft.trim() && !state.files.length) return '请输入内容或添加附件。';
     if (state.loadingFiles || droppingFiles || state.preparingReferences) return '正在准备附件或网页引用，请稍候。';
     if (state.agentConfiguring) return 'Agent 配置正在更新，请稍候。';
@@ -1577,17 +1578,18 @@
     mention = null; renderMention();
     if (!submitGoalCommand()) publish('send');
   }
-  function updateSend() {
+  function updateSend(draft = null) {
     if (!state) return;
-    const draft = composerPlain();
+    draft ??= composerPlain();
+    const count = characterCount(draft);
     const hasContent = !!draft.trim() || !!state.files.length;
     $('send').hidden = state.archived || (state.busy && !hasContent);
-    $('send').disabled = !!sendBlockReason(draft);
+    $('send').disabled = !!sendBlockReason(draft,count);
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     $('agent-directory').disabled = !state.canChangeAgentDirectory || state.loadingFiles || droppingFiles || composing;
     const label = state.busy && !state.edit && !state.child ? '加入发送队列' : '发送';
     $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
-    text($('length-error'),characterCount(draft) > 8000 ? '问题最多 8,000 字。' : '');
+    text($('length-error'),count > 8000 ? '问题最多 8,000 字。' : '');
   }
   function localCommandRows() {
     const goal = state.goal;
@@ -1951,11 +1953,11 @@
   }
   composer.addEventListener('compositionstart', () => {composing=true;renderMention();updateSend();});
   composer.addEventListener('compositionend', () => {
-    composing=false; normalizeComposer(); autosizeComposer(); recordComposerUndo(); publish(); updateTrigger(); updateSend();
+    composing=false; normalizeComposer(); autosizeComposer(); recordComposerUndo(); publish(); updateTrigger();
   });
   composer.addEventListener('input',event => {
     if (event.isComposing || composing) return;
-    normalizeComposer(); autosizeComposer(); recordComposerUndo(true); publish(); updateTrigger(); updateSend();
+    normalizeComposer(); autosizeComposer(); recordComposerUndo(true); publish(); updateTrigger();
   });
   composer.addEventListener('click',updateTrigger);
   composer.addEventListener('keyup',event => {if (!['Escape','Enter'].includes(event.key)) updateTrigger();});

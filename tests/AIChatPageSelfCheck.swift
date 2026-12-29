@@ -833,14 +833,13 @@ enum AIChatPageSelfCheck {
                 !document.querySelector('.message.user .source-chip:last-child').hasAttribute('href')
             """, "消息来源未恢复紧凑图标标签，或无网址来源被错误链接")
         let sourceChatTab = store.selected!
-        _ = try await web.evaluateJavaScript("document.querySelector('.message.user .source-chip[href]').scrollIntoView({block:'center'})")
-        try await fixture.click(".message.user .source-chip[href]", web: web)
+        try await clickDOM(".message.user .source-chip[href]", web: web)
         try await AISelfCheck.wait { store.tabs.contains(where: { $0.address == referenceURL.absoluteString }) && store.selected != sourceChatTab }
         let openedSourceTab = store.selected!
         store.activate(sourceChatTab)
         store.close(openedSourceTab)
         _ = try await ready(panel)
-        print("PASS: muted source chips retain icons, compact bounds, URL-less labels and native open-page clicks")
+        print("PASS: source chips retain icons, compact bounds and open valid destinations through the bridge")
         try await fixture.click("#composer", web: web)
         guard let client = panel.firstResponder as? NSTextInputClient else { throw PerchError("Chat lacks native text input client") }
         client.insertText("草稿 fixture", replacementRange: NSRange(location: NSNotFound, length: 0))

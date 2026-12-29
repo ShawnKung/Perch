@@ -664,7 +664,17 @@ enum AISelfCheck {
         precondition(ai.drafts[owner] == "Keep the original draft" && ai.drafts[webOwner] == "Separate web draft")
         precondition(ai.draftFiles[owner]?.first?.id == attachment.id && ai.draftReferences[owner] == [reference])
         precondition(ai.draftQuotes[owner] == quote && ai[composerSelection: owner]?.start == 2)
-        ai.saveConversations()
+        var draftPublishes = 0
+        let draftObservation = ai.objectWillChange.sink { draftPublishes += 1 }
+        let finalDraft = "Keep the original draft after typing"
+        ai.updateUserDraft("Keep the original draft 2", owner: owner)
+        ai.updateUserDraft(finalDraft, owner: owner)
+        let indexURL = directory.appendingPathComponent("conversations.json")
+        try await wait {
+            (try? String(contentsOf: indexURL, encoding: .utf8))?.contains(finalDraft) == true
+        }
+        precondition(draftPublishes == 0 && ai.drafts[owner] == finalDraft)
+        draftObservation.cancel()
         let restored = AIController(defaults: defaults, conversationDirectory: directory)
         defer { restored.shutdown() }
         precondition(restored.newChatOwner(context: context, previous: webOwner, group: .chat) == owner)
@@ -673,7 +683,7 @@ enum AISelfCheck {
                      restored.draftFiles[owner]?.first?.id == attachment.id && restored.draftQuotes[owner] == quote)
         precondition(restored.draftFiles[owner]?.first?.data == attachment.data &&
                      restored.draftFiles[owner]?.first?.text == attachment.text)
-        let index = try String(contentsOf: directory.appendingPathComponent("conversations.json"), encoding: .utf8)
+        let index = try String(contentsOf: indexURL, encoding: .utf8)
         precondition(index.contains("externalContent") && !index.contains(attachment.data.base64EncodedString()))
         let blobDirectory = directory.appendingPathComponent("attachments")
         let blob = blobDirectory.appendingPathComponent(attachment.id.uuidString + ".plist")
