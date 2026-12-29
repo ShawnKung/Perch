@@ -677,13 +677,18 @@ enum AISelfCheck {
         precondition(index.contains("externalContent") && !index.contains(attachment.data.base64EncodedString()))
         let blobDirectory = directory.appendingPathComponent("attachments")
         let blob = blobDirectory.appendingPathComponent(attachment.id.uuidString + ".plist")
-        let oldDate = Date(timeIntervalSince1970: 10_000)
-        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: blob.path)
+        let before = try FileManager.default.attributesOfItem(atPath: blob.path)
         let orphan = blobDirectory.appendingPathComponent(UUID().uuidString + ".plist")
         try FileManager.default.copyItem(at: blob, to: orphan)
         ai.saveConversations()
-        let savedDate = try blob.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        precondition(savedDate == oldDate && !FileManager.default.fileExists(atPath: orphan.path))
+        let after = try FileManager.default.attributesOfItem(atPath: blob.path)
+        guard let inode = before[.systemFileNumber] as? NSNumber,
+              inode == after[.systemFileNumber] as? NSNumber else {
+            throw PerchError("Unchanged attachment was rewritten")
+        }
+        guard !FileManager.default.fileExists(atPath: orphan.path) else {
+            throw PerchError("Orphan attachment survived a successful archive save")
+        }
         precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
         precondition(ai.activeConversations.isEmpty)
         precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)
