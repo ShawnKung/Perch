@@ -15,6 +15,19 @@ enum AIProvider: String, CaseIterable, Codable, Identifiable {
         }
     }
     var model: String { "" }
+
+    private var officialReasoning: AIReasoningOptions? {
+        switch self {
+        case .deepSeek:
+            return AIReasoningOptions(levels: ["none", "low", "high", "max"], defaultLevel: "high", thinkingType: "enabled")
+        default: return nil
+        }
+    }
+
+    static func reasoningPreset(for endpoint: URL?) -> AIReasoningOptions? {
+        guard let host = endpoint?.host else { return nil }
+        return allCases.first { URL(string: $0.baseURL)?.host == host }?.officialReasoning
+    }
 }
 
 enum AIProtocol: String, Codable, CaseIterable, Identifiable {
@@ -99,11 +112,7 @@ struct AIConfiguration: Codable, Equatable, Identifiable {
     }
     func reasoning(for model: String) -> AIReasoningOptions? {
         if let options = reasoningOptions[model] { return options.levels.isEmpty ? nil : options }
-        // The official endpoint documents these levels independently of model names.
-        if endpoint?.host == "api.deepseek.com" {
-            return AIReasoningOptions(levels: ["none", "low", "high", "max"], defaultLevel: "high", thinkingType: "enabled")
-        }
-        return nil
+        return AIProvider.reasoningPreset(for: endpoint)
     }
 }
 
