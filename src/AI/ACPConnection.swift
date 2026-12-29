@@ -40,16 +40,20 @@ final class ACPConnection {
     }
 
     static let dshOfficialCredentialMissing = "DSH 未找到 DeepSeek 官方 API 的凭据。请检查 DSH 的凭据配置，或在 Agent 设置中添加所需密钥。"
+    // Older DSH builds expose these diagnostics only in -32603's message.
+    private static let dshLegacyDiagnostics: [(markers: [String], guidance: String)] = [
+        (["llm-deepseek: no API key for provider route", "provider route \"deepseek-official\""], dshOfficialCredentialMissing),
+        (["llm-deepseek: no API key for provider route"],
+         "DSH 未找到模型服务的凭据。请检查 DSH 的凭据配置，或在 AI 设置中为 Agent 添加所需的密钥环境变量。"),
+        (["unknown prompt variable", "deployment:persona-"],
+         "DSH 提示词引用了未注册的变量。请检查 DSH 当前 profile 的提示词配置，修正后重新连接。")
+    ]
+
     static func errorMessage(code: Int, raw: String?, preset: ACPDiscovery.Preset?) -> String {
         if code == -32000 { return ACPConnectionState.loginRequiredMessage }
-        if code == -32603, preset == .dsh, let raw, raw.utf8.count <= 16384 {
-            if raw.contains("llm-deepseek: no API key for provider route") {
-                if raw.contains("provider route \"deepseek-official\"") { return dshOfficialCredentialMissing }
-                return "DSH 未找到模型服务的凭据。请检查 DSH 的凭据配置，或在 AI 设置中为 Agent 添加所需的密钥环境变量。"
-            }
-            if raw.contains("unknown prompt variable"), raw.contains("deployment:persona-") {
-                return "DSH 提示词引用了未注册的变量。请检查 DSH 当前 profile 的提示词配置，修正后重新连接。"
-            }
+        if code == -32603, preset == .dsh, let raw, raw.utf8.count <= 16384,
+           let match = dshLegacyDiagnostics.first(where: { $0.markers.allSatisfy { raw.contains($0) } }) {
+            return match.guidance
         }
         return "Agent 请求失败（代码 \(code)）。请检查 Agent 的配置和运行状态。"
     }
