@@ -16,7 +16,7 @@ final class ACPRuntime {
     private var httpTools = false
     private(set) var options: [ACPConfigOption] = []
     private(set) var commands: [ACPAvailableCommand] = []
-    private var openingCommands: [String: [ACPAvailableCommand]] = [:]
+    private var openingUpdates: [[String: Any]] = []
     var optionsChanged: (([ACPConfigOption]) -> Void)?
     private var providerName = ""
     private var children: [String: ACPChildSession] = [:]
@@ -70,7 +70,7 @@ final class ACPRuntime {
             connection.didClose = { [weak self] error in
                 self?.detachChildren()
                 self?.commands = []
-                self?.openingCommands = [:]
+                self?.openingUpdates.removeAll()
                 self?.connectionState = .failed((error as? PerchError)?.message ?? "Agent 连接已关闭。")
             }
             connection.notification = { [weak self] method, params in try self?.notification(method, params) }
@@ -113,25 +113,26 @@ final class ACPRuntime {
                 }
             }
             openingSession = method
-            let session = try await connection.call(method, params) { [weak self] result in
+            _ = try await connection.call(method, params) { [weak self] result in
                 guard let self else { return }
                 // History stops at the response frame, not when the awaiting task resumes.
                 if method == "session/new" {
-                    self.sessionID = self.rpcID(result["sessionId"])
-                    self.commands = self.sessionID.flatMap { self.openingCommands[$0] } ?? []
-                    self.openingCommands.removeAll()
+                    guard let id = self.rpcID(result["sessionId"]) else {
+                        throw PerchError("Agent 未返回有效的会话 ID。")
+                    }
+                    self.sessionID = id
                 }
+                try self.updateOptions(result["configOptions"])
                 self.openingSession = nil
-                for child in self.announcedChildren { self.childChanged?(child) }
+                if method == "session/new" {
+                    let updates = self.openingUpdates
+                    self.openingUpdates.removeAll()
+                    for update in updates { try? self.notification("session/update", update) }
+                } else {
+                    for child in self.announcedChildren { self.childChanged?(child) }
+                }
                 self.childPermissionsChanged?()
             }
-            if method == "session/new" {
-                guard let id = session["sessionId"] as? String, !id.isEmpty, id.utf8.count <= 4096 else {
-                    throw PerchError("Agent 未返回有效的会话 ID。")
-                }
-                sessionID = id
-            }
-            try updateOptions(session["configOptions"])
         }
         try Task.checkCancellation()
         guard let sessionID else { throw PerchError("Agent 会话未准备就绪。") }
@@ -285,15 +286,23 @@ final class ACPRuntime {
 
     private func notification(_ method: String, _ params: [String: Any]) throws {
         guard method == "session/update", let target = params["sessionId"] as? String else { return }
+        if openingSession == "session/new" {
+            // The response identifies the root; replay in wire order so it can announce children.
+            if openingUpdates.count < 16, rpcID(target) != nil,
+               let update = params["update"] as? [String: Any],
+               let kind = update["sessionUpdate"] as? String,
+               ["available_commands_update", "config_option_update", "subagent_update", "session_message",
+                "session_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call",
+                "tool_call_update", "plan"].contains(kind) {
+                openingUpdates.append(params)
+            }
+            return
+        }
         if let update = params["update"] as? [String: Any], update["sessionUpdate"] as? String == "available_commands_update",
            let items = update["availableCommands"] as? [Any] {
             if target == sessionID {
                 let next = ACPAvailableCommand.parse(items)
                 if next != commands { commands = next; stateChanged?() }
-            } else if openingSession == "session/new", !target.isEmpty, target.utf8.count <= 4096,
-                      openingCommands.count < 8 || openingCommands[target] != nil {
-                // The new session ID can arrive in a notification before its RPC response.
-                openingCommands[target] = ACPAvailableCommand.parse(items)
             }
             return
         }
@@ -686,7 +695,7 @@ final class ACPRuntime {
     func close() {
         resolvePermission(nil); detachChildren(); connection?.didClose = nil; connection?.close(); connection = nil
         browser.close(); cancellation?.cancel(); cancellation = nil
-        commands.removeAll(); openingCommands.removeAll(); openingSession = nil
+        commands.removeAll(); openingUpdates.removeAll(); openingSession = nil
         connectionState = .idle
     }
 }

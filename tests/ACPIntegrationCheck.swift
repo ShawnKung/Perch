@@ -482,6 +482,9 @@ enum ACPIntegrationCheck {
             quote: AIQuote(messageID: UUID(), text: "Fixture quote")))
         try await AISelfCheck.wait { resumable.sessions[commandOwner]?.requestID == nil }
         precondition(resumable.sessions[commandOwner]?.messages.last?.text == "Command received")
+        let earlyChildren = resumable.sessions[commandOwner]?.acpChildren ?? []
+        precondition(earlyChildren.map(\.remoteID) == ["early-worker"])
+        precondition(earlyChildren.first?.messages.last?.text == "Early child answer")
         precondition(resumable.agentCommands(for: commandOwner).map(\.name) == ["replacement"])
         let manual = try await send(resumable, "/not-listed argument", owner: commandOwner)
         precondition(manual.messages.last?.text == "Command received" && resumable.agentCommands(for: commandOwner).isEmpty)

@@ -134,6 +134,10 @@ def agent():
                 update("available_commands_update", availableCommands=[
                     {"name": "probe", "description": "Probe advertised command", "input": {"hint": "query"}},
                     {"name": "$sample", "description": "Use sample skill", "input": None}])
+            if mode == "commands" and method == "session/new":
+                update("subagent_update", sessionId="early-worker", title="Early worker")
+                update("agent_message_chunk", "early-worker", content={"type": "text", "text": "Early child answer"})
+                update("subagent_update", "other-session", sessionId="foreign-worker", title="Foreign worker")
             answer(request, dict(configOptions=options(), **({"sessionId": current} if method == "session/new" else {})))
             if method == "session/load" and mode == "children":
                 update("subagent_update", sessionId="worker", state={"state": "idle"})

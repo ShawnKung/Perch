@@ -10,7 +10,7 @@ final class ACPConnection {
     private var readers: [Int32: DispatchSourceRead] = [:]
     private var buffer = Data()
     private var nextID = 0
-    private var pending: [Int: (continuation: CheckedContinuation<[String: Any], Error>, onResult: (([String: Any]) -> Void)?)] = [:]
+    private var pending: [Int: (continuation: CheckedContinuation<[String: Any], Error>, onResult: (([String: Any]) throws -> Void)?)] = [:]
     private var timers: [Int: Task<Void, Never>] = [:]
     private(set) var closed = false
     var didClose: ((Error) -> Void)?
@@ -85,7 +85,7 @@ final class ACPConnection {
     }
 
     func call(_ method: String, _ params: [String: Any], timeout: UInt64? = 30,
-              onResult: (([String: Any]) -> Void)? = nil) async throws -> [String: Any] {
+              onResult: (([String: Any]) throws -> Void)? = nil) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard !closed else { throw PerchError("Agent 连接已关闭。") }
         nextID += 1
@@ -161,8 +161,10 @@ final class ACPConnection {
                         let message = Self.errorMessage(code: code, raw: error["message"] as? String, preset: preset)
                         reply.continuation.resume(throwing: PerchError(message))
                     } else if let result = json["result"] as? [String: Any], json["error"] == nil {
-                        reply.onResult?(result)
-                        reply.continuation.resume(returning: result)
+                        do {
+                            try reply.onResult?(result)
+                            reply.continuation.resume(returning: result)
+                        } catch { reply.continuation.resume(throwing: error) }
                     } else {
                         reply.continuation.resume(throwing: PerchError("Agent 响应格式无效。"))
                         throw PerchError("Agent 响应格式无效。")
