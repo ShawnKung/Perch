@@ -1129,10 +1129,45 @@ enum AISelfCheck {
         precondition(defaults.data(forKey: "aiSearchProvider") == damaged)
         print("PASS: native/standard search, direct HTTP in all protocols, independent keys, sources/usage/history/export, off/idle/error and frozen queue route")
     }
+    private static func modelContextChecks(baseURL: String) async throws {
+        let permissive = AIModelLimits.discover(["id": "auto", "metadata": ["context_window": 100_000]])
+        precondition(!permissive.hasWindow &&
+            !permissive.fillingMissing(from: AIModelLimits(context: 100_000)).hasWindow)
+        let dynamic = AIModelLimits.discover(["id": "auto", "effective_input_limit": 24_000])
+        precondition(dynamic.inputBudget(reserving: 4096) == 21_600)
+        let conflicting = AIModelLimits.discover(["context_length": 32_000, "max_input_tokens": 64_000,
+                                                 "limit": ["context": 64_000, "output": 4096]])
+        precondition(conflicting.inputBudget(reserving: 4096) == 25_114)
+        precondition(!AIModelLimits.discover(["context_window": true, "max_input_tokens": 1.5]).hasWindow)
+        precondition(AIModelLimits.catalog(for: URL(string: "https://api.deepseek.com/v1/models")!,
+                                           model: "deepseek-flash")?.hasWindow == true)
+        precondition(AIModelLimits.catalog(for: URL(string: "https://gateway.fixture.invalid/v1/models")!,
+                                           model: "deepseek-flash") == nil)
+
+        let runtime = AIModelRuntime()
+        let provider = AIConfiguration(provider: .custom, baseURL: baseURL + "/context")
+        let history = [AIMessage(role: "user", text: "older question"),
+                       AIMessage(role: "assistant", text: String(repeating: "界", count: 30_000)),
+                       AIMessage(role: "user", text: "recent question"),
+                       AIMessage(role: "assistant", text: "recent answer")]
+        for (model, prompt) in [("short", "budget fixture"), ("long", "budget fixture"),
+                                ("auto", "budget fixture"), ("long", "overflow fixture")] {
+            let input = AITurnInput(configuration: provider, model: model, key: "synthetic-key", search: nil,
+                searchKey: nil, route: .off, history: history, content: prompt, attachments: [],
+                pages: AIBrowserAccess(references: [], referenceIDs: [], available: []),
+                assistant: AIMessage(role: "assistant", text: ""))
+            var answer = ""
+            try await runtime.run(input) { if case .message(let message, _) = $0 { answer = message.text } }
+            precondition(answer == "Search verified")
+        }
+        print("PASS: discovered input windows alter real payloads, unknown routes fall back, and explicit overflow trims history once")
+    }
+
     static func run(baseURL: String, desktop: Bool) async throws {
         try await quoteRequests(baseURL: baseURL)
         setbuf(stdout, nil)
         guard URL(string: baseURL)?.host == "127.0.0.1" else { throw PerchError("AI self-check requires a loopback fixture") }
+        try await modelContextChecks(baseURL: baseURL)
         let suite = "dev.perch.ai.selftest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1257,7 +1292,46 @@ enum AISelfCheck {
                      replayJSON.contains("PAGE-KEEP") && replayJSON.contains("second question") &&
                      replayJSON.contains("second answer") && replayJSON.contains("small-call") &&
                      !replayJSON.contains("large-call") && !replayJSON.contains(String(repeating: "x", count: 1000)))
-        print("PASS: oversized tool history is trimmed without dropping complete Q&A or page references")
+        for target in AIProtocol.allCases {
+            let searchOutput: [[String: Any]] = target == .anthropic ? [
+                ["type": "web_search_tool_result", "tool_use_id": "hosted-call",
+                 "content": String(repeating: "z", count: 300_000)],
+                ["type": "text", "text": "native final answer"]
+            ] : [
+                ["type": "web_search_call", "id": "hosted-call", "action": ["evidence": String(repeating: "z", count: 300_000)]],
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "native final answer"]]]
+            ]
+            let nativeRound = AIPageToolRound(calls: [], results: [], text: "native final answer",
+                apiProtocol: target == .anthropic ? .anthropic : .responses,
+                output: try JSONSerialization.data(withJSONObject: searchOutput))
+            let storedAnswer = AIMessage(role: "assistant", text: "native final answer",
+                toolRounds: target == .openAI ? [largeRound, smallRound, nativeRound] : [smallRound, nativeRound],
+                responseText: "")
+            let replay = try AIModelRuntime.replayHistory([
+                AIMessage(role: "user", text: "too old"),
+                AIMessage(role: "user", text: String(repeating: "界", count: 81_000)),
+                AIMessage(role: "assistant", text: "old answer"),
+                AIMessage(role: "user", text: "recent question"),
+                storedAnswer,
+                AIMessage(role: "user", text: "follow up")
+            ], protocol: target)
+            precondition(replay.compactMap { $0["content"] as? String } ==
+                         ["recent question", "native final answer", "follow up"])
+        }
+        let attachedText = String(repeating: "界", count: 22_000)
+        let document = AIAttachment(name: "fixture.txt", data: Data(attachedText.utf8), text: attachedText, mime: nil)
+        let otherDocument = AIAttachment(name: "fixture-2.txt", data: document.data, text: document.text, mime: nil)
+        let attachmentReplay = try AIModelRuntime.replayHistory([
+            AIMessage(role: "user", text: "old attachment", attachments: [document, otherDocument]),
+            AIMessage(role: "assistant", text: "old answer"),
+            AIMessage(role: "user", text: "recent attachment", attachments: [document, otherDocument]),
+            AIMessage(role: "assistant", text: "recent answer")
+        ], protocol: .openAI)
+        precondition(attachmentReplay.count == 4 &&
+                     (attachmentReplay.first?["content"] as? String)?.contains("历史附件未在本次请求中重新发送：fixture.txt") == true &&
+                     attachmentReplay[2]["content"] is [[String: Any]] &&
+                     attachmentReplay.last?["content"] as? String == "recent answer")
+        print("PASS: history keeps complete recent turns, preserves native search answers when tools are omitted, and budgets text attachments")
         let first = UUID(), second = UUID()
         ai.send("hello fixture", tab: first, browser: nil, usePage: false)
         try await wait { ai.sessions[first]?.requestID == nil }

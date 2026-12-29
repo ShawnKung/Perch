@@ -15,3 +15,7 @@ and fonts-directory SIL Open Font License applies to font software.
 Perch's scripts/make-icon.swift scales the bird and adds a pale sage rounded background
 when producing the macOS icon sizes. The original bird PNG is unchanged.
 The README logo uses this same original bird PNG under the license above.
+
+## Model limits
+
+`model-limits.json` is a reduced snapshot of the public [models.dev catalog](https://github.com/anomalyco/models.dev/tree/f486d5ad0c3f9517624b90581d8a234dac31b086), distributed under `LICENSE-models-dev.txt`. Regenerate it with `python3 scripts/update-model-limits.py <models.dev-source.tar.gz>`. The app uses the local snapshot without contacting the catalog service.
