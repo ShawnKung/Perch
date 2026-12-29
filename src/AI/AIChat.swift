@@ -145,12 +145,18 @@ final class AIController: ObservableObject {
             let file = directory.appendingPathComponent("conversations.json")
             if FileManager.default.fileExists(atPath: file.path) {
                 do {
-                    var archive = try JSONDecoder().decode(AIConversationArchive.self, from: Data(contentsOf: file))
+                    let attachments = AIAttachmentArchive(directory)
+                    let decoder = JSONDecoder(); decoder.userInfo[AIAttachmentArchive.key] = attachments
+                    var archive = try decoder.decode(AIConversationArchive.self, from: Data(contentsOf: file))
                     let repair = try archive.repairingModelSwitchCopies()
                     if repair.removed > 0 {
                         do {
                             let backup = directory.appendingPathComponent("conversations-before-copy-repair-\(UUID()).json")
-                            try FileManager.default.copyItem(at: file, to: backup)
+                            if attachments.readExternalContent {
+                                try JSONEncoder().encode(archive).write(to: backup, options: .atomic)
+                            } else {
+                                try FileManager.default.copyItem(at: file, to: backup)
+                            }
                             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
                             let data = try JSONEncoder().encode(repair.archive)
                             try data.write(to: file, options: .atomic)
@@ -268,10 +274,13 @@ final class AIController: ObservableObject {
                                                 modelReasoningEfforts: modelReasoningEfforts,
                                                 directoryPreferences: directoryPreferences, historySectionOrder: historySectionOrder,
                                                 removedAgents: removedAgents.isEmpty ? nil : removedAgents)
-            let data = try JSONEncoder().encode(archive)
+            let attachments = AIAttachmentArchive(directory)
+            let encoder = JSONEncoder(); encoder.userInfo[AIAttachmentArchive.key] = attachments
+            let data = try encoder.encode(archive)
             let file = directory.appendingPathComponent("conversations.json")
             try data.write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            attachments.removeOrphans()
             storageError = nil
         } catch { storageError = "对话保存失败：\(error.localizedDescription)" }
     }

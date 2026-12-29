@@ -147,6 +147,7 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 ## 数据、签名与安全边界
 
 - 书签、标签、设置、窗口和浏览历史使用 `dev.perch.menubar` UserDefaults；对话及附件使用 `~/Library/Application Support/Perch/Conversations`。损坏值和文件保留原始内容并阻止覆盖，不重置真实数据。
+- 对话索引保存附件 ID 和元数据，内容按 ID 写入同目录下的 `attachments/`；旧索引中的内联附件仍可读取，下一次保存时自动迁移。索引原子提交完成后才清理未引用的附件。手动备份对话时复制整个 `Conversations` 目录。
 - 网站密码与 AI Key 分别由 PerchVault 和 PerchAIKeys 管理。AI Key 使用 `dev.perch.menubar.ai` 服务，以 Provider UUID 隔离；密钥不进入 UserDefaults、会话文件、命令参数或日志。用户明确勾选导出密钥时允许写入备份及受限临时目录。
 - `~/Library/Application Support/Perch Signing/` 保存稳定本机证书、专用钥匙串与 helper 缓存。不能为修复构建删除它、改用 ad-hoc 签名或重建证书。
 - 钥匙串 helper 验证父进程 bundle ID 与签名证书，凭据只通过管道传递。有意修改 helper 时验证升级访问、不同签名拒绝及旧记录迁移；不相关修改不重建缓存。

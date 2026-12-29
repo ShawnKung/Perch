@@ -671,6 +671,19 @@ enum AISelfCheck {
         precondition(restored.conversations.isEmpty && restored.recentConversations.isEmpty)
         precondition(restored.drafts[owner] == ai.drafts[owner] &&
                      restored.draftFiles[owner]?.first?.id == attachment.id && restored.draftQuotes[owner] == quote)
+        precondition(restored.draftFiles[owner]?.first?.data == attachment.data &&
+                     restored.draftFiles[owner]?.first?.text == attachment.text)
+        let index = try String(contentsOf: directory.appendingPathComponent("conversations.json"), encoding: .utf8)
+        precondition(index.contains("externalContent") && !index.contains(attachment.data.base64EncodedString()))
+        let blobDirectory = directory.appendingPathComponent("attachments")
+        let blob = blobDirectory.appendingPathComponent(attachment.id.uuidString + ".plist")
+        let oldDate = Date(timeIntervalSince1970: 10_000)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: blob.path)
+        let orphan = blobDirectory.appendingPathComponent(UUID().uuidString + ".plist")
+        try FileManager.default.copyItem(at: blob, to: orphan)
+        ai.saveConversations()
+        let savedDate = try blob.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        precondition(savedDate == oldDate && !FileManager.default.fileExists(atPath: orphan.path))
         precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
         precondition(ai.activeConversations.isEmpty)
         precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)

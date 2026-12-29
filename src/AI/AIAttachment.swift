@@ -48,6 +48,42 @@ struct AIAttachment: Identifiable, Codable {
     let text: String?
     let mime: String?
     var isImage: Bool { mime != nil }
+    private enum CodingKeys: String, CodingKey { case id, name, data, text, mime, externalContent }
+
+    init(id: UUID = UUID(), name: String, data: Data, text: String?, mime: String?) {
+        self.id = id; self.name = name; self.data = data; self.text = text; self.mime = mime
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        mime = try fields.decodeIfPresent(String.self, forKey: .mime)
+        if try fields.decodeIfPresent(Bool.self, forKey: .externalContent) == true {
+            guard let archive = decoder.userInfo[AIAttachmentArchive.key] as? AIAttachmentArchive else {
+                throw PerchError("无法读取对话附件存储。")
+            }
+            let content = try archive.read(id)
+            data = content.data; text = content.text
+        } else {
+            data = try fields.decode(Data.self, forKey: .data)
+            text = try fields.decodeIfPresent(String.self, forKey: .text)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(name, forKey: .name)
+        try fields.encodeIfPresent(mime, forKey: .mime)
+        if let archive = encoder.userInfo[AIAttachmentArchive.key] as? AIAttachmentArchive {
+            try archive.write(self)
+            try fields.encode(true, forKey: .externalContent)
+        } else {
+            try fields.encode(data, forKey: .data)
+            try fields.encodeIfPresent(text, forKey: .text)
+        }
+    }
     static func read(_ url: URL) throws -> AIAttachment {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -116,5 +152,48 @@ struct AIAttachment: Identifiable, Codable {
             }
         }
         return parts
+    }
+}
+
+/// One store per archive read/write; ordinary Codable exports stay self-contained.
+final class AIAttachmentArchive {
+    struct Content: Codable { let data: Data; let text: String? }
+    static let key = CodingUserInfoKey(rawValue: "perch.attachmentArchive")!
+    private let directory: URL
+    private var loaded: [UUID: Content] = [:]
+    private var retained: Set<UUID> = []
+    var readExternalContent: Bool { !loaded.isEmpty }
+
+    init(_ directory: URL) {
+        self.directory = directory.appendingPathComponent("attachments", isDirectory: true)
+    }
+
+    private func url(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString).appendingPathExtension("plist") }
+
+    func read(_ id: UUID) throws -> Content {
+        if let content = loaded[id] { return content }
+        let content = try PropertyListDecoder().decode(Content.self, from: Data(contentsOf: url(id)))
+        loaded[id] = content
+        return content
+    }
+
+    func write(_ attachment: AIAttachment) throws {
+        guard retained.insert(attachment.id).inserted else { return }
+        let destination = url(attachment.id)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
+        try encoder.encode(Content(data: attachment.data, text: attachment.text)).write(to: destination, options: .atomic)
+    }
+
+    func removeOrphans() {
+        // Run only after the new index commits; backups created by repair are self-contained.
+        let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+        for file in files ?? [] where file.pathExtension == "plist" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !retained.contains(id),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }
