@@ -401,12 +401,34 @@ enum ACPIntegrationCheck {
         discovery.shutdown()
         print("PASS: automatic startup discovery, same-config reuse, failure/retry, distinct claims, EOF and disable cleanup")
 
-        for prompt in ["EOF fixture", "error fixture", "badframe fixture"] {
+        for prompt in ["EOF fixture", "error fixture"] {
             let failed = try await send(restored, prompt, owner: UUID())
             precondition(failed.error != nil)
             precondition(!(failed.error ?? "").contains("synthetic secret"))
             if prompt == "EOF fixture" { precondition(failed.messages.last?.text == "partial") }
         }
+        let frameOwner = UUID()
+        let recovered = try await send(restored, "badframe fixture", owner: frameOwner)
+        precondition(recovered.error == nil && recovered.messages.last?.text == "Recovered after malformed frames")
+        _ = try await send(restored, "after malformed frames", owner: frameOwner)
+        precondition(restored.sessions[frameOwner]?.agentBinding == recovered.agentBinding)
+        let transport = try ACPConnection(ACPConfiguration(executable: python,
+            arguments: [script, "--agent", "normal"], directory: directory.path, enabled: true))
+        defer { transport.close() }
+        do {
+            _ = try await transport.call("fixture/delayed", [:], timeout: 1)
+            preconditionFailure("Delayed request did not time out")
+        } catch { precondition(!transport.closed) }
+        let cancelled = Task { try await transport.call("fixture/delayed", [:]) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("Cancelled request consumed a late reply")
+        } catch is CancellationError {}
+        let initialized = try await transport.call("initialize", ["protocolVersion": 1,
+            "clientCapabilities": ["subagents": [:], "session": ["cursors": [:], "rewind": [:]] as [String: [String: Any]]]])
+        precondition(initialized["protocolVersion"] as? Int == 1)
         let cancelOwner = UUID()
         let limitOwner = UUID()
         let limited = try await send(restored, "limit fixture", owner: limitOwner)

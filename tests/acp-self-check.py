@@ -82,7 +82,10 @@ def agent():
     for line in sys.stdin:
         request = json.loads(line)
         method, params = request.get("method"), request.get("params", {})
-        if method == "initialize":
+        if method == "fixture/delayed":
+            time.sleep(1.2)
+            answer(request, {})
+        elif method == "initialize":
             assert request["params"]["protocolVersion"] == 1
             assert request["params"]["clientCapabilities"] == {
                 "subagents": {}, "session": {"cursors": {}, "rewind": {}}
@@ -231,6 +234,11 @@ def agent():
                 continue
             if "badframe fixture" in prompt:
                 os.write(1, b"not-json\n")
+                send({"id": request["id"] + 1000, "result": {}})
+                update("agent_message_chunk")
+                text("Recovered after malformed frames")
+                answer(request, {"stopReason": "end_turn"})
+                answer(request, {"stopReason": "end_turn"})
                 continue
             if "cancel fixture" in prompt:
                 permission_prompt = request

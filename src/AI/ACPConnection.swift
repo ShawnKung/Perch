@@ -90,17 +90,31 @@ final class ACPConnection {
         guard !closed else { throw PerchError("Agent 连接已关闭。") }
         nextID += 1
         let id = nextID
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = (continuation, onResult)
-            if let timeout {
-                timers[id] = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: timeout * 1_000_000_000)
-                    guard !Task.isCancelled, self?.pending[id] != nil else { return }
-                    self?.close(PerchError("Agent 请求超时：\(method)。"))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pending[id] = (continuation, onResult)
+                if let timeout {
+                    timers[id] = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: timeout * 1_000_000_000)
+                        guard !Task.isCancelled, self?.pending[id] != nil else { return }
+                        let error = PerchError("Agent 请求超时：\(method)。")
+                        if method == "initialize" { self?.close(error) }
+                        else { self?.failRequest(id, error) }
+                    }
                 }
+                send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
             }
-            send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        } onCancel: {
+            // The prompt waits for ACP's session/cancel acknowledgement or its grace timer.
+            if method != "session/prompt" {
+                Task { @MainActor in self.failRequest(id, CancellationError()) }
+            }
         }
+    }
+
+    private func failRequest(_ id: Int, _ error: Error) {
+        timers.removeValue(forKey: id)?.cancel()
+        pending.removeValue(forKey: id)?.continuation.resume(throwing: error)
     }
 
     func notify(_ method: String, _ params: [String: Any]) {
@@ -135,25 +149,25 @@ final class ACPConnection {
                 let line = buffer.prefix(upTo: newline)
                 guard line.count <= 2 * 1024 * 1024 else { throw PerchError("Agent 响应超过大小限制。") }
                 buffer.removeSubrange(...newline)
-                guard !line.isEmpty, let json = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      json["jsonrpc"] as? String == "2.0" else { throw PerchError("Agent 返回了无效的 JSON-RPC 消息。") }
+                guard !line.isEmpty, let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                      json["jsonrpc"] as? String == "2.0" else { continue }
                 if let method = json["method"] as? String {
                     guard let params = json["params"] as? [String: Any], json["result"] == nil, json["error"] == nil else {
-                        throw PerchError("Agent 请求格式无效。")
+                        continue
                     }
-                    if let id = json["id"] {
+                    if let id = json["id"], !(id is NSNull) {
                         guard id is String || (id as? NSNumber).map({ CFGetTypeID($0) != CFBooleanGetTypeID() }) == true else {
-                            throw PerchError("Agent 请求 ID 无效。")
+                            continue
                         }
-                        if let request { try request(id, method, params) }
-                        else { reject(id, code: -32601, message: "Method not found") }
-                    } else { try notification?(method, params) }
+                        if let request {
+                            do { try request(id, method, params) }
+                            catch { reject(id, code: -32602, message: "Invalid params") }
+                        } else { reject(id, code: -32601, message: "Method not found") }
+                    } else { try? notification?(method, params) }
                 } else {
                     guard let number = json["id"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                           number.doubleValue == Double(number.intValue),
-                          let reply = pending.removeValue(forKey: number.intValue) else {
-                        throw PerchError("Agent 响应 ID 无效。")
-                    }
+                          let reply = pending.removeValue(forKey: number.intValue) else { continue }
                     timers.removeValue(forKey: number.intValue)?.cancel()
                     if let error = json["error"] as? [String: Any], json["result"] == nil {
                         // Do not surface raw server diagnostics: they can contain credentials.
@@ -167,7 +181,6 @@ final class ACPConnection {
                         } catch { reply.continuation.resume(throwing: error) }
                     } else {
                         reply.continuation.resume(throwing: PerchError("Agent 响应格式无效。"))
-                        throw PerchError("Agent 响应格式无效。")
                     }
                 }
             }
