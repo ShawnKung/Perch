@@ -408,7 +408,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["preparingReferences"] = referencePreparation != nil && child == nil && acpChild == nil
         state["draft"] = ai.drafts[owner] ?? ""
         state["draftRevision"] = draftRevision
-        if let selection = ai.composerSelections[owner] {
+        if let selection = ai[composerSelection: owner] {
             state["selection"] = ["start": selection.start, "end": selection.end,
                                   "scroll": selection.scroll, "focused": selection.focused] as [String: Any]
         }
@@ -860,7 +860,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         if action == "inputState", let start = body["start"] as? Int, let end = body["end"] as? Int,
            let scroll = body["scroll"] as? Double, start >= 0, end >= start, scroll.isFinite {
-            ai.composerSelections[owner] = (start, end, max(0, scroll), body["focused"] as? Bool == true)
+            ai[composerSelection: owner] = (start, end, max(0, scroll), body["focused"] as? Bool == true)
             return
         }
         if action == "reading", let id, let offset = body["offset"] as? Double, offset.isFinite {

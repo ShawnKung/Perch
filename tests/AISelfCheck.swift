@@ -653,7 +653,7 @@ enum AISelfCheck {
         let reference = UUID(), quote = AIQuote(messageID: UUID(), text: "Fixture quote")
         ai.updateUserDraft("Keep the original draft", owner: owner)
         ai.draftFiles[owner] = [attachment]; ai.draftReferences[owner] = [reference]
-        ai.draftQuotes[owner] = quote; ai.composerSelections[owner] = (2, 5, 10, true)
+        ai.draftQuotes[owner] = quote; ai[composerSelection: owner] = (2, 5, 10, true)
         let webOwner = ai.newChatOwner(context: context, previous: owner, group: .web)
         ai.updateUserDraft("Separate web draft", owner: webOwner, origin: .web)
         for _ in 0..<10 {
@@ -663,7 +663,7 @@ enum AISelfCheck {
         precondition(ai.conversations.isEmpty && ai.activeConversations.isEmpty && ai.sessions[owner]?.id == originalID)
         precondition(ai.drafts[owner] == "Keep the original draft" && ai.drafts[webOwner] == "Separate web draft")
         precondition(ai.draftFiles[owner]?.first?.id == attachment.id && ai.draftReferences[owner] == [reference])
-        precondition(ai.draftQuotes[owner] == quote && ai.composerSelections[owner]?.start == 2)
+        precondition(ai.draftQuotes[owner] == quote && ai[composerSelection: owner]?.start == 2)
         ai.saveConversations()
         let restored = AIController(defaults: defaults, conversationDirectory: directory)
         defer { restored.shutdown() }

@@ -2449,7 +2449,7 @@
       for (const ref of state.closedReferences) root.append(referenceChip(ref,true));
     });
   }
-  const selectionKey = () => state.child ? `${state.owner}/${state.child}` : state.owner;
+  const selectionKey = () => `${state.owner}/${state.parentConversation}/${state.conversation}`;
   function saveSelection() {
     if (state && !composing) {
       const selection = composerSelection() || {start:composerPlain().length,end:composerPlain().length};

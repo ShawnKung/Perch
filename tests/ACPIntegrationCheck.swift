@@ -61,7 +61,7 @@ enum ACPIntegrationCheck {
         let reference = AIPageReference(title: "Synthetic", url: URL(string: "https://example.com/reference"))
         ai.draftReferences[owner] = [reference.id]; ai.draftClosedReferences[owner] = [reference]
         ai.draftQuotes[owner] = AIQuote(messageID: original.messages.last!.id, text: "Agent turn 1 verified")
-        ai.composerSelections[owner] = (2, 4, 7, true)
+        ai[composerSelection: owner] = (2, 4, 7, true)
         let fork = try ai.setAgentDirectory(root.path, for: owner)
         let copy = ai.sessions[fork]!
         try check(fork != owner && copy.id != original.id && copy.agentBinding == nil, "fork identity")
@@ -69,7 +69,7 @@ enum ACPIntegrationCheck {
         try check(copy.messages[2].quote?.messageID == copy.messages[1].id, "historical quote mapping")
         try check(ai.draftFiles[fork]?.first?.id == attachment.id && ai.draftReferences[fork] == [reference.id], "files/references")
         try check(ai.draftClosedReferences[fork] == [reference] &&
-            ai.draftQuotes[fork]?.messageID == copy.messages.last!.id && ai.composerSelections[fork]?.end == 4, "quote/selection")
+            ai.draftQuotes[fork]?.messageID == copy.messages.last!.id && ai[composerSelection: fork]?.end == 4, "quote/selection")
         try check(ai.sessions[owner]?.agentBinding == original.agentBinding && ai.drafts[owner] == "保留目录草稿", "original preservation")
         try check(ai.send("fork directory fixture", tab: fork, browser: nil, usePage: false), "fork send")
         try await AISelfCheck.wait { ai.sessions[fork]?.requestID == nil }

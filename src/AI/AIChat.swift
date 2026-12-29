@@ -27,7 +27,12 @@ final class AIController: ObservableObject {
     @Published var draftQuotes: [UUID: AIQuote] = [:] { didSet { scheduleConversationSave() } }
     @Published var composerFocusRequests: [UUID: UUID] = [:]
     // Presentation bookmarks survive switching between the sidebar and full Chat.
-    var composerSelections: [UUID: (start: Int, end: Int, scroll: Double, focused: Bool)] = [:]
+    typealias ComposerSelection = (start: Int, end: Int, scroll: Double, focused: Bool)
+    private var composerSelections: [UUID: [UUID: ComposerSelection]] = [:]
+    subscript(composerSelection owner: UUID) -> ComposerSelection? {
+        get { composerSelections[owner]?[sessions[owner]?.id ?? owner] }
+        set { composerSelections[owner, default: [:]][sessions[owner]?.id ?? owner] = newValue }
+    }
     @Published var draftFiles: [UUID: [AIAttachment]] = [:] { didSet { scheduleConversationSave() } }
     @Published var draftReferences: [UUID: [UUID]] = [:] { didSet { scheduleConversationSave() } }
     @Published var draftClosedReferences: [UUID: [AIPageReference]] = [:] { didSet { scheduleConversationSave() } }
@@ -487,7 +492,7 @@ final class AIController: ObservableObject {
                 draftQuotes[destination] = AIQuote(messageID: quote.messageID.map { messageIDs[$0] ?? $0 },
                     text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
             }
-            composerSelections[destination] = composerSelections[owner]
+            self[composerSelection: destination] = self[composerSelection: owner]
         } else {
             if sessions[owner] == nil { sessions[owner] = AISession(providerID: provider.id) }
             if let id = sessions[owner]?.id { agents.removeValue(forKey: id)?.close() }
@@ -641,7 +646,7 @@ final class AIController: ObservableObject {
             sessions[owner] = session
             drafts[owner] = drafts[previous]; draftFiles[owner] = draftFiles[previous]
             draftReferences[owner] = draftReferences[previous]; draftClosedReferences[owner] = draftClosedReferences[previous]
-            draftQuotes[owner] = draftQuotes[previous]; composerSelections[owner] = composerSelections[previous]
+            draftQuotes[owner] = draftQuotes[previous]; self[composerSelection: owner] = self[composerSelection: previous]
             newChatOwners[context] = owner
             saveConversations()
             return owner
@@ -673,7 +678,7 @@ final class AIController: ObservableObject {
             drafts[owner] = draft.text; draftFiles[owner] = draft.files
             draftReferences[owner] = draft.references; draftClosedReferences[owner] = draft.closedReferences
             draftQuotes[owner] = draft.quote
-            composerSelections[owner] = composerSelections[previous]
+            self[composerSelection: owner] = self[composerSelection: previous]
         }
         newChatOwners[context] = owner
         saveConversations()

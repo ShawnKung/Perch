@@ -1083,7 +1083,7 @@ extension AISelfCheck {
         }
         let previous = ai.newChatOwner(context: AIController.homeID, previous: UUID())
         ai.drafts[previous] = "Keep this draft"
-        ai.composerSelections[previous] = (2, 5, 10, true)
+        ai[composerSelection: previous] = (2, 5, 10, true)
         var created: AIHistoryGroup?
         var received: AIHistoryGroup?
         var createdOwners: [AIHistoryGroup: UUID] = [:]
@@ -1095,7 +1095,7 @@ extension AISelfCheck {
             createdOwners[group] = owner
             guard value.messages.isEmpty,
                   ai.drafts[previous] == "Keep this draft",
-                  ai.drafts[owner] == "Keep this draft", ai.composerSelections[owner]?.start == 2,
+                  ai.drafts[owner] == "Keep this draft", ai[composerSelection: owner]?.start == 2,
                   group == .recent || AIHistoryGroup.group(for: value, archived: false, providers: ai.providers) == group else {
                 return
             }
