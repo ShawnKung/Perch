@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 
@@ -97,8 +98,7 @@ struct AIAttachment: Identifiable, Codable {
     static func read(_ data: Data, name: String, type: UTType?) throws -> AIAttachment {
         guard data.count <= 6 * 1024 * 1024 else { throw PerchError("请选择不超过 6 MB 的文件。") }
         if type?.conforms(to: .image) == true {
-            guard let image = NSImage(data: data) else { throw PerchError("图片无法读取。") }
-            return try imageAttachment(image, name: name)
+            return try imageAttachment(data, name: name)
         }
         let text: String
         if type?.conforms(to: .pdf) == true {
@@ -122,14 +122,42 @@ struct AIAttachment: Identifiable, Codable {
         return AIAttachment(name: name, data: data, text: text, mime: nil)
     }
     static func pasteImage(_ pasteboard: NSPasteboard) throws -> AIAttachment? {
+        let name = "粘贴的图片.jpg"
+        for type in (pasteboard.types ?? []) where UTType(type.rawValue)?.conforms(to: .image) == true {
+            if let data = pasteboard.data(forType: type) { return try imageAttachment(data, name: name) }
+        }
         guard NSImage.canInit(with: pasteboard) else { return nil }
         guard let image = NSImage(pasteboard: pasteboard) else { throw PerchError("剪贴板图片无法读取。") }
-        return try imageAttachment(image, name: "粘贴的图片.jpg")
+        return try imageAttachment(image, name: name)
+    }
+    private static func permittedPixels(_ width: Int, _ height: Int) -> Bool {
+        width > 0 && height > 0 && width <= 24_000_000 / height
+    }
+    private static func imageAttachment(_ data: Data, name: String) throws -> AIAttachment {
+        if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            guard let dimensions = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = dimensions[kCGImagePropertyPixelWidth] as? Int,
+                  let height = dimensions[kCGImagePropertyPixelHeight] as? Int,
+                  permittedPixels(width, height),
+                  let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: max(width, height)
+                  ] as CFDictionary) else { throw PerchError("图片无法读取或尺寸过大。") }
+            return try imageAttachment(NSBitmapImageRep(cgImage: pixels), name: name)
+        }
+        guard let image = NSImage(data: data) else { throw PerchError("图片无法读取。") }
+        return try imageAttachment(image, name: name)
     }
     private static func imageAttachment(_ image: NSImage, name: String) throws -> AIAttachment {
-        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
-              bitmap.pixelsWide * bitmap.pixelsHigh <= 24_000_000,
-              let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85]),
+        guard image.size.width > 0, image.size.height > 0, image.size.width * image.size.height <= 24_000_000,
+              image.representations.allSatisfy({ $0.pixelsWide == 0 || $0.pixelsHigh == 0 || permittedPixels($0.pixelsWide, $0.pixelsHigh) }),
+              let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+              permittedPixels(bitmap.pixelsWide, bitmap.pixelsHigh) else { throw PerchError("图片无法读取或尺寸过大。") }
+        return try imageAttachment(bitmap, name: name)
+    }
+    private static func imageAttachment(_ bitmap: NSBitmapImageRep, name: String) throws -> AIAttachment {
+        guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85]),
               jpeg.count <= 6 * 1024 * 1024 else { throw PerchError("图片无法读取或尺寸过大。") }
         return AIAttachment(name: name, data: jpeg, text: nil, mime: "image/jpeg")
     }
