@@ -128,6 +128,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
     private var childParent: UUID?
     private var thumbnails: [UUID: String] = [:]
     private var savedFiles: [UUID: URL] = [:]
+    private var fileContentContext: (owner: UUID, conversation: UUID)?
+    private var sentFileContents: [UUID: (content: String, bytes: Int, revision: Int)] = [:]
+    private var fileContentRevision = 0
     private var attachmentFiles: [UUID: URL] = [:]
     private var referencePreparation: Task<Void, Never>?
     private var referencePreparationID: UUID?
@@ -254,7 +257,32 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             guard let address, let key = FaviconCache.key(address) else { return "" }
             return faviconPNGs[key] ?? ""
         }
+        if fileContentContext?.owner != owner || fileContentContext?.conversation != value.id {
+            fileContentContext = (owner, value.id)
+            sentFileContents.removeAll()
+        }
+        var fileContents: [String: Any] = [:]
+        var currentFiles: Set<UUID> = []
+        var versionsByName: [String: [[String: Any]]] = [:]
+        func fileMetadata(_ file: AIGeneratedFile) -> [String: Any] {
+            currentFiles.insert(file.id)
+            let record: (content: String, bytes: Int, revision: Int)
+            if let sent = sentFileContents[file.id], sent.content == file.content { record = sent }
+            else {
+                fileContentRevision += 1
+                record = (file.content, file.content.utf8.count, fileContentRevision)
+                sentFileContents[file.id] = record
+                fileContents[file.id.uuidString] = file.content
+            }
+            return ["id": file.id.uuidString, "name": file.name, "bytes": record.bytes, "revision": record.revision]
+        }
         let messages: [[String: Any]] = value.messages.map { message in
+            let generatedFiles = message.generatedFiles ?? []
+            let files = generatedFiles.map { file -> [String: Any] in
+                let metadata = fileMetadata(file)
+                versionsByName[file.name, default: []].append(metadata)
+                return metadata
+            }
             let references: [[String: Any]] = message.references.map { ref in
                 var item: [String: Any] = ["title": ref.title, "url": ref.url?.absoluteString ?? ""]
                 let icon = favicon(ref.url?.absoluteString)
@@ -281,7 +309,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                     return data
                 },
                 "searchSources": searchSources, "searchStatus": message.searchStatus ?? "",
-                "generatedFiles": encoded(message.generatedFiles ?? []), "clarification": encoded(message.clarification),
+                "generatedFiles": files, "clarification": encoded(message.clarification),
                 "followups": message.followups ?? []
             ]
             result["agentTools"] = encoded(message.agentTools ?? [])
@@ -315,9 +343,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             result["timestamp"] = message.timestamp.map { Self.timestampFormatter.string(from: $0) } ?? ""
             result["searchVisible"] = AISearchEvidence.isVisible(message)
             result["phase"] = value.requestID != nil && message.id == value.messages.last?.id ? (value.phase ?? .waiting).title : ""
-            result["versions"] = Dictionary(uniqueKeysWithValues: (message.generatedFiles ?? []).map {
-                ($0.id.uuidString, encoded(value.fileVersions(name: $0.name, through: message.id)))
-            })
+            result["versions"] = Dictionary(generatedFiles.map { ($0.id.uuidString, versionsByName[$0.name] ?? []) },
+                                             uniquingKeysWith: { _, latest in latest })
             return result
         }
         if !mermaidLoaded && value.messages.contains(where: { $0.text.contains("mermaid") }) {
@@ -507,6 +534,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             }
             state["childAncestors"] = Array(parents.reversed())
         }
+        for id in sentFileContents.keys.filter({ !currentFiles.contains($0) }) {
+            sentFileContents.removeValue(forKey: id)
+            fileContents[id.uuidString] = NSNull()
+        }
+        state["fileContents"] = fileContents
         InternalPage.update(state, web: web)
     }
     private func focus() { focusRequest = UUID() }
@@ -762,6 +794,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
               let body = message.body as? [String: Any], let action = body["action"] as? String, let store else { return }
         if action == "ready" {
             ready = true
+            sentFileContents.removeAll()
             web.callAsyncJavaScript("window.perchDiagramStyle(css)", arguments: ["css": AIDiagram.assets.style],
                                     in: nil, in: .defaultClient, completionHandler: nil)
             update(); return

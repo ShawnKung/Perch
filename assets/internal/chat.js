@@ -1102,11 +1102,20 @@
   }
   function updateMessageExtras(card,value,last) {
     preserve('signature',card.files,signature([value.generatedFiles,value.versions]),() => {
-      for (const file of Array.from(fileCards)) if (card.files.contains(file.root)) {
+      const current = new Map([...fileCards].filter(file=>card.files.contains(file.root)).map(file=>[file.cardID,file]));
+      const next = (value.generatedFiles || []).map(file => {
+        const versions = value.versions[file.id] || [file];
+        const existing = current.get(file.id);
+        if (!existing) return makeFile(file,versions,value.id);
+        current.delete(file.id);existing.update(file,versions);return existing.root;
+      });
+      for (const file of current.values()) {
         if (openFileMenu && file.root.contains(openFileMenu.scope)) closeFileMenu();
-        fileCards.delete(file);
+        fileCards.delete(file);file.root.remove();
       }
-      card.files.replaceChildren(...(value.generatedFiles || []).map(file => makeFile(file,value.versions[file.id] || [file],value.id)));
+      next.forEach((root,index)=>{
+        if(card.files.children[index]!==root)card.files.insertBefore(root,card.files.children[index]||null);
+      });
     });
     preserve('signature',card.interactions,signature([value.clarification,value.followups,!state.archived && !state.busy && !state.edit && last]),() => {
       const drafts = Array.from(card.interactions.querySelectorAll('input[type=text]'), input => input.value);
@@ -1214,7 +1223,7 @@
     const content = node('div','file-content'), result = node('div','file-result');
     const previewable = /\.(html?|svg)$/i.test(current.name);
     let selected = current, mode = previewable ? 'preview' : 'closed';
-    const record = {root,id:current.id,result,content}; fileCards.add(record);
+    const record = {root,id:current.id,cardID:current.id,result,content}; fileCards.add(record);
     const action = operation => send('file',{id:selected.id,card:current.id,message,operation});
     const scope = node('div','file-actions'), menu = node('div','file-save-menu');
     menu.hidden = true;
@@ -1233,10 +1242,15 @@
     label.append(title,size); header.append(label,scope);
     root.append(header,controls,content,result);
     controls.append(views);
-    if (versions.length > 1) {
-      const select = node('select'); select.setAttribute('aria-label','文件版本');
+    const select = node('select'); select.setAttribute('aria-label','文件版本');
+    select.onchange = () => {selected = versions.find(v => v.id === select.value);result.replaceChildren();render();};
+    function updateVersions() {
+      if(versions.length<=1){select.remove();diff.remove();return;}
+      if(!select.parentNode)controls.insertBefore(select,open);
+      if(!diff.parentNode)views.append(diff);
+      select.replaceChildren();
       versions.forEach((v,i) => {const option = node('option','',`v${i+1}${v.id === current.id ? ' · 此轮' : ''}`);option.value=v.id;select.append(option);});
-      select.value = current.id; select.onchange = () => {selected = versions.find(v => v.id === select.value);result.replaceChildren();render();}; controls.append(select);
+      select.value = selected.id;
     }
     const preview = button('预览',() => {if (mode !== 'preview') {mode='preview';render();}});
     const source = button(previewable ? '源码' : '查看源码',() => {
@@ -1246,7 +1260,6 @@
     const diff = button('变更',() => {if (mode !== 'diff') {mode='diff';render();}});
     if (previewable) views.append(preview);
     views.append(source);
-    if (versions.length > 1) views.append(diff);
     const open = iconButton('external','在窗口中打开',() => action('openPreview'));
     controls.append(open);
     function render() {
@@ -1256,10 +1269,11 @@
         control.setAttribute('aria-pressed', String(mode===key));
       }
       open.hidden = mode !== 'preview';
-      text(size,new TextEncoder().encode(selected.content).length.toLocaleString()+' 字节');
+      text(size,selected.bytes.toLocaleString()+' 字节');
+      const sourceText = fileContents.get(selected.id) ?? '';
       if (mode === 'preview') {
         const frame = node('iframe'); frame.title = selected.name+' 文件预览'; frame.setAttribute('sandbox','allow-scripts'); frame.referrerPolicy='no-referrer';
-        frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${state.filePreviewPolicy}">`+selected.content;
+        frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${state.filePreviewPolicy}">`+sourceText;
         content.append(frame,node('div','small muted','本地沙箱 · 不加载外部资源'));
       } else if (mode === 'source') {
         const panel = node('div','file-source'), bar = node('div','file-source-bar');
@@ -1268,7 +1282,7 @@
           text(copy,'已复制');
         });
         bar.append(copy);
-        panel.append(bar,node('pre','',selected.content));
+        panel.append(bar,node('pre','',sourceText));
         content.append(panel);
       } else if (mode === 'diff') action('diff');
     }
@@ -1281,8 +1295,18 @@
     record.complete = value => {
       result.replaceChildren(value.saved ? button('已保存 · 在 Finder 中显示',() => action('reveal')) : node('span','error',value.error || ''));
     };
-    render(); return root;
+    record.update = (file, list) => {
+      const previous = selected;
+      const previousDiff = versions[versions.findIndex(v=>v.id===selected.id)-1]?.revision;
+      const versionIDsChanged = versions.length!==list.length || versions.some((v,index)=>v.id!==list[index].id);
+      current=file;versions=list;selected=list.find(v=>v.id===previous.id)||file;
+      if(versionIDsChanged)updateVersions();
+      const nextDiff = versions[versions.findIndex(v=>v.id===selected.id)-1]?.revision;
+      if(previous.id!==selected.id||previous.revision!==selected.revision||(mode==='diff'&&previousDiff!==nextDiff))render();
+    };
+    updateVersions();render(); return root;
   }
+  const fileContents = new Map();
   window.perchFileResult = value => {for (const file of fileCards) if (file.id === value.id) file.complete(value);};
   window.perchFileDifference = (id,value) => {for (const file of fileCards) if (file.id === id) file.showDiff(value);};
   /* ---------- rich composer: text + atomic @mention tokens ---------- */
@@ -2543,10 +2567,13 @@
       finishReveals();
       window.closeQuotePopover?.();
       hideReferences(true);
-      closeFileMenu(); closeChatDisplay(true); saveSelection(); capture(); cards.clear(); fileCards.clear();messages.replaceChildren();
+      closeFileMenu(); closeChatDisplay(true); saveSelection(); capture(); cards.clear(); fileCards.clear();fileContents.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
       closeModels(false,true);executorPicker.close();composing=false;
       fadePopup($('mentions'),false,{immediate:true});
+    }
+    for(const [id,source] of Object.entries(next.fileContents||{})) {
+      if(source===null)fileContents.delete(id);else fileContents.set(id,source);
     }
     state=next;revision=Math.max(revision,state.draftRevision);window.quoteEnabled=!state.archived&&!state.child;
     const displayFont = Math.round(Number(state.chatFontSize) || 14), displayWidth = Number(state.chatContentWidth) || 720;
@@ -2588,7 +2615,13 @@
     if (!changed && user !== lastUser && !state.edit) {followsBottom=true;anchor=null;}
     lastUser=user;
     const retained=new Set(state.messages.filter(m => m.visibleInTranscript !== false).map(m => m.id));
-    for (const [id,card] of cards) if (!retained.has(id)) {card.root.remove();cards.delete(id);}
+    for (const [id,card] of cards) if (!retained.has(id)) {
+      for (const file of fileCards) if (card.root.contains(file.root)) {
+        if (openFileMenu && file.root.contains(openFileMenu.scope)) closeFileMenu();
+        fileCards.delete(file);
+      }
+      card.root.remove();cards.delete(id);
+    }
     let visibleIndex=0;
     state.messages.forEach((value,index) => {
       if (!retained.has(value.id)) return;
