@@ -197,12 +197,12 @@ final class ACPRuntime {
             browser.pages?.invalidate(); browser.pages = nil
             cancellation?.cancel(); cancellation = nil
         }
-        do {
         try await withTaskCancellationHandler {
             let sessionBinding = try await connect(providerID: input.configuration.id, binding: binding)
             updateProviderLabel()
             try Task.checkCancellation()
             guard let connection, let sessionID else { throw PerchError("Agent 会话未准备就绪。") }
+            if binding == nil { emit(.binding(sessionBinding)) }
             emit(.message(assistant, .waiting))
             browser.pages = input.pages
             input.pages.activity = { [weak self] tool in
@@ -251,23 +251,15 @@ final class ACPRuntime {
             try Task.checkCancellation()
             guard let reason = result["stopReason"] as? String,
                   ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"].contains(reason) else {
-                throw PerchError("Agent 未返回有效的结束原因。")
+                let error = PerchError("Agent 未返回有效的结束原因。")
+                connection.close(error)
+                throw error
             }
             assistant.agentStopReason = reason
             emit(.message(assistant, nil))
-            if reason == "max_tokens" || reason == "max_turn_requests" {
-                throw PerchError("Agent 已达到本轮生成上限，可继续提问。")
-            }
             if reason == "refusal" && assistant.text.isEmpty { throw PerchError("Agent 拒绝了本轮请求。") }
         } onCancel: {
             Task { @MainActor [weak self] in self?.cancel() }
-        }
-        } catch {
-            close()
-            if !Task.isCancelled {
-                connectionState = .failed((error as? PerchError)?.message ?? "Agent 请求失败，请检查登录状态和启动配置。")
-            }
-            throw error
         }
     }
 

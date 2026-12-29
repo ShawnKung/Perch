@@ -221,6 +221,10 @@ def agent():
             if "error fixture" in prompt:
                 send({"id": request["id"], "error": {"code": -32000, "message": "synthetic secret must not display"}})
                 continue
+            if "limit fixture" in prompt:
+                text("partial at generation limit")
+                answer(request, {"stopReason": "max_tokens"})
+                continue
             if "badframe fixture" in prompt:
                 os.write(1, b"not-json\n")
                 continue

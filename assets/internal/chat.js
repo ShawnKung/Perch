@@ -1070,6 +1070,8 @@
         index=end;
       }
       if(value.agentStopReason==='cancelled')card.agent.append(node('p','small muted','Agent 已取消本轮'));
+      if(['max_tokens','max_turn_requests'].includes(value.agentStopReason))
+        card.agent.append(node('p','small muted','Agent 已达到本轮生成上限，可继续提问。'));
     });
     renderPermission(card.permission,active&&!state.acpChild?state.permission:null);
     const hasAnswer = timeline ? timelineInfo.answer : (value.role === 'assistant' && (!!value.text || !!value.acpDirected));

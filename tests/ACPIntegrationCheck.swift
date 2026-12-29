@@ -408,6 +408,12 @@ enum ACPIntegrationCheck {
             if prompt == "EOF fixture" { precondition(failed.messages.last?.text == "partial") }
         }
         let cancelOwner = UUID()
+        let limitOwner = UUID()
+        let limited = try await send(restored, "limit fixture", owner: limitOwner)
+        precondition(limited.error == nil && limited.messages.last?.agentStopReason == "max_tokens")
+        precondition(restored.agentState(for: limitOwner) == .ready)
+        _ = try await send(restored, "after generation cap", owner: limitOwner)
+        precondition(restored.sessions[limitOwner]?.agentBinding == limited.agentBinding)
         precondition(restored.send("cancel fixture", tab: cancelOwner, browser: nil, usePage: false))
         try await AISelfCheck.wait { restored.sessions[cancelOwner]?.phase == .thinking }
         restored.stop(cancelOwner)
@@ -446,6 +452,7 @@ enum ACPIntegrationCheck {
             attachments: [AIAttachment(name: "synthetic.jpg", data: Data([1, 2, 3]), text: nil, mime: "image/jpeg")]))
         try await AISelfCheck.wait { unsupported.sessions[imageOwner]?.requestID == nil }
         precondition(unsupported.sessions[imageOwner]?.error?.contains("图片能力") == true)
+        precondition(unsupported.agentState(for: imageOwner) == .ready)
         precondition(noImageConfig.agent != nil)
         // Imported executable configurations must never become enabled by decoding.
         let backup = SettingsBackup(settings: BrowserSettings(), launchAtLogin: false, layout: [:],
