@@ -1125,6 +1125,9 @@ enum AISelfCheck {
         precondition(!AICapabilityProbe.searchCompleted(["type": "response.web_search_call.in_progress"]))
         precondition(!AICapabilityProbe.searchCompleted(["text": "Searched https://example.com"]))
         precondition(AICapabilityProbe.searchCompleted(["type": "web_search_call", "status": "completed"]))
+        precondition(!AICapabilityProbe.searchFailed(["type": "web_search_call", "status": "completed", "error": NSNull()]))
+        let nullErrorDelta = try AIStream.text(#"{"error":null,"choices":[{"delta":{"content":"OK"}}]}"#)
+        precondition(nullErrorDelta == "OK")
         precondition(AICapabilityProbe.searchFailed(["content": [["type": "web_search_tool_result_error"]]]))
         func probeEvent(_ json: String) -> [String: Any] {
             try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]

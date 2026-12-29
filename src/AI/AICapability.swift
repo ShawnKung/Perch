@@ -42,36 +42,44 @@ extension AIConfiguration {
 
 enum AICapabilityProbe {
     private struct Rejected: Error { let status: Int }
+    private static let evidenceKeys = ["response", "message", "item", "content_block", "output", "content",
+        "choices", "delta", "server_tool_event", "server_tool_calls", "calls", "call"]
 
     /// Only completed server-side execution is evidence; URLs in answer text never count.
     static func searchCompleted(_ json: [String: Any]) -> Bool {
-        let type = json["type"] as? String ?? ""
-        if type == "web_search_call" {
-            return json["status"] as? String == "completed"
-        }
-        if type == "response.web_search_call.completed" { return true }
-        if type == "deepseek_web_search", json["status"] as? String == "completed" { return true }
-        if type == "web_search_tool_result", let content = json["content"] as? [[String: Any]] {
-            return content.contains { $0["type"] as? String == "web_search_result" }
-        }
-        if let usage = json["usage"] as? [String: Any],
-           let tools = usage["server_tool_use"] as? [String: Any],
-           (tools["web_search_requests"] as? Int ?? tools["tool_search"] as? Int ?? 0) > 0 { return true }
-        return ["response", "message", "item", "content_block", "output", "content", "choices", "delta", "server_tool_event", "server_tool_calls", "calls", "call"].contains { key in
-            if let item = json[key] as? [String: Any] { return searchCompleted(item) }
-            return (json[key] as? [[String: Any]] ?? []).contains(where: searchCompleted)
-        }
+        evidence(in: json).contains { $0.completed }
     }
 
     static func searchFailed(_ json: [String: Any]) -> Bool {
+        evidence(in: json).contains { !$0.completed }
+    }
+
+    private static func evidence(in json: [String: Any]) -> [(id: String?, completed: Bool)] {
         let type = json["type"] as? String ?? ""
-        if type == "web_search_tool_result_error" || type == "response.web_search_call.failed" { return true }
-        if type == "web_search_call" && (json["status"] as? String == "failed" || json["error"] != nil) { return true }
-        if type == "deepseek_web_search" && (json["status"] as? String == "failed" || json["error"] != nil) { return true }
-        return ["response", "message", "item", "content_block", "output", "content", "choices", "delta", "server_tool_event", "server_tool_calls", "calls", "call"].contains { key in
-            if let item = json[key] as? [String: Any] { return searchFailed(item) }
-            return (json[key] as? [[String: Any]] ?? []).contains(where: searchFailed)
+        let id = (json["item_id"] ?? json["tool_use_id"] ?? json["id"]) as? String
+        let status = json["status"] as? String
+        let error = json["error"]
+        if type == "web_search_tool_result_error" || type == "response.web_search_call.failed" {
+            return [(id, false)]
         }
+        if ["web_search_call", "deepseek_web_search"].contains(type) {
+            if status == "failed" || (error != nil && !(error is NSNull)) { return [(id, false)] }
+            if status == "completed" { return [(id, true)] }
+        }
+        if type == "response.web_search_call.completed" { return [(id, true)] }
+        if type == "web_search_tool_result", let content = json["content"] as? [String: Any],
+           content["type"] as? String == "web_search_tool_result_error" { return [(id, false)] }
+        if type == "web_search_tool_result", let content = json["content"] as? [[String: Any]],
+           content.contains(where: { $0["type"] as? String == "web_search_result" }) { return [(id, true)] }
+        let nested = evidenceKeys.flatMap { key -> [(String?, Bool)] in
+            if let item = json[key] as? [String: Any] { return evidence(in: item) }
+            return (json[key] as? [[String: Any]] ?? []).flatMap { evidence(in: $0) }
+        }
+        if !nested.isEmpty { return nested }
+        if let usage = json["usage"] as? [String: Any],
+           let tools = usage["server_tool_use"] as? [String: Any],
+           (tools["web_search_requests"] as? Int ?? tools["tool_search"] as? Int ?? 0) > 0 { return [(nil, true)] }
+        return []
     }
 
     static func detect(_ value: AIConfiguration, model: String, key: String) async throws -> AIModelCapability {
@@ -90,7 +98,9 @@ enum AICapabilityProbe {
                         _ = try await request(value, model: model, key: key, api: api, search: .none, network: network)
                         chat = api; break
                     } catch let error as Rejected {
-                        guard [400, 404, 405, 422].contains(error.status) else { throw AIStream.failure(error.status) }
+                        guard [400, 404, 405, 415, 422].contains(error.status) else { throw AIStream.failure(error.status) }
+                    } catch is PerchError {
+                        try Task.checkCancellation()
                     }
                 }
                 guard let chat else { throw PerchError("未验证到可用的聊天接口，请检查模型或在高级设置指定协议。") }
@@ -107,7 +117,9 @@ enum AICapabilityProbe {
                             break
                         }
                     } catch let error as Rejected {
-                        guard [400, 404, 405, 422].contains(error.status) else { throw AIStream.failure(error.status) }
+                        guard [400, 404, 405, 415, 422].contains(error.status) else { throw AIStream.failure(error.status) }
+                    } catch is PerchError {
+                        try Task.checkCancellation()
                     }
                 }
                 return result
@@ -153,7 +165,8 @@ enum AICapabilityProbe {
             throw PerchError("接口未返回流式响应，请检查地址或高级设置中的协议。")
         }
         var line = Data(), events: [String] = [], total = 0
-        var finished = false, answered = false, searched = false, citations = false, searchError = false
+        var finished = false, answered = false, citations = false
+        var searchCalls: [String: Bool] = [:], anonymousSearch: Bool?
         func consume() throws {
             guard let text = String(data: line, encoding: .utf8) else { throw PerchError("检测响应编码无效。") }
             let textLine = text.hasSuffix("\r") ? String(text.dropLast()) : text
@@ -163,8 +176,10 @@ enum AICapabilityProbe {
             } else if textLine.isEmpty && !events.isEmpty {
                 let event = events.joined(separator: "\n"); events.removeAll(keepingCapacity: true)
                 if let json = try? JSONSerialization.jsonObject(with: Data(event.utf8)) as? [String: Any] {
-                    searched = searched || searchCompleted(json)
-                    searchError = searchError || searchFailed(json)
+                    for (id, completed) in evidence(in: json) {
+                        if let id { searchCalls[id] = completed }
+                        else { anonymousSearch = completed }
+                    }
                     citations = citations || !AISearchSource.collect(json).isEmpty
                 }
                 if let delta = try AIStream.text(event, protocol: api) { answered = answered || !delta.isEmpty }
@@ -180,7 +195,8 @@ enum AICapabilityProbe {
         }
         if !line.isEmpty { try consume() }
         if !events.isEmpty { try consume() }
+        let searched = searchCalls.values.contains(true) || (searchCalls.isEmpty && anonymousSearch == true)
         guard finished, answered || searched else { throw PerchError("未收到完整有效的检测结果，能力仍未验证。") }
-        return (searched && !searchError, citations)
+        return (searched, citations)
     }
 }

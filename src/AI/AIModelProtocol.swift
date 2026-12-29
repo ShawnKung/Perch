@@ -289,7 +289,9 @@ enum AIStream {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PerchError("供应商返回了无效的数据，请检查 API 协议。")
         }
-        if json["error"] != nil { throw PerchError("供应商返回错误，请检查模型名称、额度和 API 配置。") }
+        if let error = json["error"], !(error is NSNull) {
+            throw PerchError("供应商返回错误，请检查模型名称、额度和 API 配置。")
+        }
         if apiProtocol == .responses {
             switch json["type"] as? String {
             case "response.output_text.delta": return json["delta"] as? String ?? ""
