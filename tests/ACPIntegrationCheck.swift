@@ -1350,8 +1350,12 @@ enum ACPIntegrationCheck {
             document.querySelector('#messages').textContent.includes('子会话回答') &&
             document.querySelector('#composer-box').hidden
             """)
+        let childReply = worker.messages.last!.id
+        ai.rememberTableWidths(conversationID: snapshot.id, messageID: childReply, key: "fixture-table", widths: [150, 240])
         try await fixture.click("#acp-child-permission [data-permission-option=allow]", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#messages').textContent.includes('授权成功')")
+        precondition(ai.sessions[owner]?.acpChildren?.first { $0.id == worker.id }?
+            .messages.first { $0.id == childReply }?.tableWidths?["fixture-table"] == [150, 240])
         try await fixture.click("#chat-child", web: web)
         try await fixture.click("#chat-children > button:not([aria-current])", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#messages').textContent.includes('嵌套回答')")

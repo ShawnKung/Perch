@@ -1032,6 +1032,7 @@ final class AIController: ObservableObject {
                 if let index = children.firstIndex(where: { $0.id == value.id }) {
                     var child = value
                     child.reading = children[index].reading
+                    child.messages = Self.retainingTableWidths(child.messages, from: children[index].messages)
                     children[index] = child
                 } else { children.append(value) }
                 self.sessions[owner]?.acpChildren = children
@@ -1602,6 +1603,17 @@ final class AIController: ObservableObject {
             }
         }
     }
+    static func retainingTableWidths(_ incoming: [AIMessage], from previous: [AIMessage]) -> [AIMessage] {
+        var widths: [UUID: [String: [Double]]] = [:]
+        for message in previous { widths[message.id] = message.tableWidths }
+        guard !widths.isEmpty else { return incoming }
+        return incoming.map { message in
+            guard let local = widths[message.id] else { return message }
+            var copy = message
+            copy.tableWidths = (copy.tableWidths ?? [:]).merging(local) { _, saved in saved }
+            return copy
+        }
+    }
     func renameConversation(_ id: UUID, title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
@@ -1801,7 +1813,11 @@ final class AIController: ObservableObject {
                 do {
                     try await self.modelRuntime.continueSubagent(input) { event in
                         guard !Task.isCancelled, case .message(let value, let phase) = event else { return }
-                        apply { $0.messages[$0.messages.count - 1] = value; $0.phase = phase }
+                        apply {
+                            let index = $0.messages.count - 1
+                            $0.messages[index] = Self.retainingTableWidths([value], from: [$0.messages[index]])[0]
+                            $0.phase = phase
+                        }
                     }
                 } catch {
                     if !Task.isCancelled {
@@ -2082,8 +2098,9 @@ final class AIController: ObservableObject {
                           let index = self.sessions[tab]?.messages.indices.last else { return }
                     switch event {
                     case .message(let message, let phase):
-                        var value = message
-                        let previous = self.sessions[tab]?.messages[index].researchTasks ?? []
+                        guard let previousMessage = self.sessions[tab]?.messages[index] else { return }
+                        var value = Self.retainingTableWidths([message], from: [previousMessage])[0]
+                        let previous = previousMessage.researchTasks ?? []
                         for i in value.researchTasks?.indices ?? 0..<0 {
                             guard let id = value.researchTasks?[i].thread?.id,
                                   let thread = previous.first(where: { $0.thread?.id == id })?.thread else { continue }
@@ -2093,6 +2110,9 @@ final class AIController: ObservableObject {
                             if thread.messages.count > 2 {
                                 value.researchTasks?[i].thread?.messages += thread.messages.dropFirst(2)
                                 value.researchTasks?[i].thread?.phase = thread.phase
+                            }
+                            if let messages = value.researchTasks?[i].thread?.messages {
+                                value.researchTasks?[i].thread?.messages = Self.retainingTableWidths(messages, from: thread.messages)
                             }
                         }
                         self.sessions[tab]?.messages[index] = value
