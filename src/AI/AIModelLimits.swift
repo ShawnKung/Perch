@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 
 struct AIModelLimits: Codable, Equatable {
     var context: Int?
@@ -62,9 +63,13 @@ struct AIModelLimits: Codable, Equatable {
               model.split(separator: "/").last?.lowercased() != "auto" else { return nil }
         let path = modelsURL.deletingLastPathComponent().path
         let key = host + (path == "/" ? "" : path)
-        if let exact = bundled[key]?[model] { return exact }
+        func lookup(_ endpoint: String) -> AIModelLimits? {
+            let digest = SHA256.hash(data: Data(endpoint.utf8)).map { String(format: "%02x", $0) }.joined()
+            return bundled[digest]?[model]
+        }
+        if let exact = lookup(key) { return exact }
         // Some OpenAI-compatible root APIs also accept a /v1 prefix.
-        return path == "/v1" ? bundled[host]?[model] : nil
+        return path == "/v1" ? lookup(host) : nil
     }
 
     static func fetchItems(_ url: URL, api: AIProtocol, key: String, network: URLSession,
