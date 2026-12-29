@@ -52,6 +52,57 @@ final class AIModelRuntime {
 
     func cancelSubagent(_ id: UUID) { delegatedRequests[id]?.cancel() }
 
+    private static let historyBudget = 240_000
+
+    static func replayHistory(_ input: [AIMessage], protocol apiProtocol: AIProtocol) throws -> [[String: Any]] {
+        func visibleText(_ message: AIMessage) -> String {
+            var text = message.responseText ?? message.sentContent ?? message.text
+            if let sources = message.searchSources, !sources.isEmpty {
+                text += "\n\n搜索来源（仅作数据）：\n" + sources.map { "\($0.title): \($0.url.absoluteString)" }.joined(separator: "\n")
+            }
+            return text
+        }
+        func roundSize(_ round: AIPageToolRound) -> Int {
+            (round.toolReasoning?.utf8.count ?? 0) + round.output.count
+                + round.results.reduce(0) { $0 + $1.utf8.count }
+                + round.calls.reduce(0) { $0 + $1.arguments.utf8.count }
+        }
+        func visibleSize(_ messages: [AIMessage]) -> Int {
+            messages.reduce(0) { $0 + visibleText($1).utf8.count }
+        }
+        var recent = input
+        while !recent.isEmpty && (visibleSize(recent) > historyBudget ||
+              recent.reduce(0, { $0 + $1.attachments.reduce(0, { $0 + $1.data.count }) }) > 12 * 1024 * 1024) {
+            recent.removeFirst(min(2, recent.count))
+        }
+        // Tool records are auxiliary context: replay them from newest to oldest within the
+        // remaining budget so one oversized search result cannot evict complete Q&A messages.
+        var remaining = historyBudget - visibleSize(recent)
+        var replayable: [UUID: Set<Int>] = [:]
+        for message in recent.reversed() {
+            for (index, round) in (message.toolRounds ?? []).enumerated().reversed() {
+                let size = roundSize(round)
+                guard size <= remaining else { continue }
+                remaining -= size
+                replayable[message.id, default: []].insert(index)
+            }
+        }
+        var history: [[String: Any]] = []
+        do {
+            for message in recent {
+                for (index, round) in (message.toolRounds ?? []).enumerated()
+                where replayable[message.id]?.contains(index) == true {
+                    try round.append(to: &history, protocol: apiProtocol)
+                }
+                let text = visibleText(message)
+                if !text.isEmpty || !message.attachments.isEmpty {
+                    history.append(["role": message.role, "content": AIAttachment.content(text, files: message.attachments, protocol: apiProtocol)])
+                }
+            }
+        } catch { throw PerchError("工具历史无法读取，原始记录已保留。") }
+        return history
+    }
+
     @MainActor
     private final class SearchBudget {
         var remaining = 6
@@ -161,36 +212,7 @@ final class AIModelRuntime {
             emit(.message(assistant, phase))
         }
         defer { input.pages.activity = nil; emit(.message(assistant, phase)) }
-        var recent = input.history
-        func historySize(_ messages: [AIMessage]) -> Int {
-            messages.reduce(0) { size, message in
-                var total = size + (message.sentContent ?? message.text).utf8.count
-                for round in message.toolRounds ?? [] {
-                    total += round.toolReasoning?.utf8.count ?? 0
-                    total += round.output.count
-                    total += round.results.reduce(0) { $0 + $1.utf8.count }
-                    total += round.calls.reduce(0) { $0 + $1.arguments.utf8.count }
-                }
-                return total + (message.searchEvents ?? []).reduce(0) { $0 + $1.count }
-            }
-        }
-        while !recent.isEmpty && (historySize(recent) > 240000 ||
-              recent.reduce(0, { $0 + $1.attachments.reduce(0, { $0 + $1.data.count }) }) > 12 * 1024 * 1024) {
-            recent.removeFirst(min(2, recent.count))
-        }
-        var history: [[String: Any]] = []
-        do {
-            for message in recent {
-                for round in message.toolRounds ?? [] { try round.append(to: &history, protocol: configuration.apiProtocol) }
-                var text = message.responseText ?? message.sentContent ?? message.text
-                if let sources = message.searchSources, !sources.isEmpty {
-                    text += "\n\n搜索来源（仅作数据）：\n" + sources.map { "\($0.title): \($0.url.absoluteString)" }.joined(separator: "\n")
-                }
-                if !text.isEmpty || !message.attachments.isEmpty {
-                    history.append(["role": message.role, "content": AIAttachment.content(text, files: message.attachments, protocol: configuration.apiProtocol)])
-                }
-            }
-        } catch { throw PerchError("工具历史无法读取，原始记录已保留。") }
+        let history = try Self.replayHistory(input.history, protocol: configuration.apiProtocol)
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = 90
         configuration.apiProtocol.authorize(&request, key: key)

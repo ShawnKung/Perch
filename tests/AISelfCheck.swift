@@ -1241,6 +1241,23 @@ enum AISelfCheck {
                          json.contains("get_page_html") && !json.contains("get_page_htmlget_page_html"))
         }
         print("PASS: repeated tool metadata is idempotent, split names/arguments remain incremental, and legacy duplicated call history replays in all protocols")
+        let largeRound = AIPageToolRound(calls: [AIPageToolCall(id: "large-call", name: "web_search", arguments: "{}")],
+            results: [String(repeating: "x", count: 300_000)], text: "", apiProtocol: .openAI, output: Data("[]".utf8))
+        let smallRound = AIPageToolRound(calls: [AIPageToolCall(id: "small-call", name: "web_search", arguments: "{}")],
+            results: [String(repeating: "y", count: 40_000)], text: "", apiProtocol: .openAI, output: Data("[]".utf8))
+        let replay = try AIModelRuntime.replayHistory([
+            AIMessage(role: "user", text: "original question", sentContent: "original question\n<page_reference>PAGE-KEEP</page_reference>"),
+            AIMessage(role: "assistant", text: "original answer", toolRounds: [largeRound], responseText: "original answer"),
+            AIMessage(role: "user", text: "second question"),
+            AIMessage(role: "assistant", text: "second answer", toolRounds: [smallRound], responseText: "second answer"),
+            AIMessage(role: "user", text: "follow up")
+        ], protocol: .openAI)
+        let replayJSON = String(data: try JSONSerialization.data(withJSONObject: replay), encoding: .utf8)!
+        precondition(replayJSON.contains("original question") && replayJSON.contains("original answer") &&
+                     replayJSON.contains("PAGE-KEEP") && replayJSON.contains("second question") &&
+                     replayJSON.contains("second answer") && replayJSON.contains("small-call") &&
+                     !replayJSON.contains("large-call") && !replayJSON.contains(String(repeating: "x", count: 1000)))
+        print("PASS: oversized tool history is trimmed without dropping complete Q&A or page references")
         let first = UUID(), second = UUID()
         ai.send("hello fixture", tab: first, browser: nil, usePage: false)
         try await wait { ai.sessions[first]?.requestID == nil }
