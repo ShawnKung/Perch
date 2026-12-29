@@ -1348,7 +1348,7 @@
     return element.dataset.mention !== undefined ? 1 + element.dataset.mention.length : 1 + String(element.dataset.command || '').length;
   }
   function mentionStartsAt(text, offset) {
-    return offset === 0 || /[\s\p{Script=Han}]$/u.test(text.slice(Math.max(0,offset-2),offset));
+    return offset === 0 || /(?:\s|\p{Script=Han})$/u.test(text.slice(Math.max(0,offset-2),offset));
   }
   function splitMentions(text, accept) {
     const parts = [];
