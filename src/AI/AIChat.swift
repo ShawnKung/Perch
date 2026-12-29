@@ -1891,27 +1891,7 @@ final class AIController: ObservableObject {
                 receiveCapabilities: (([String: AIReasoningOptions]) -> Void)? = nil) async throws -> [String] {
         guard let url = value.modelsURL else { throw PerchError("请先填写有效的 API 地址。") }
         let credential = try credential(for: value, supplied: supplied)
-        func fetch(_ url: URL) async throws -> [[String: Any]] {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 30
-            value.apiProtocol.authorize(&request, key: credential)
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (bytes, response) = try await network.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else { throw PerchError("模型列表响应无效。") }
-            guard (200..<300).contains(http.statusCode) else { throw AIStream.failure(http.statusCode) }
-            var data = Data()
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                guard data.count < 2 * 1024 * 1024 else { throw PerchError("模型列表过大，请手动填写模型名称。") }
-                data.append(byte)
-            }
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = (json["data"] ?? json["models"]) as? [[String: Any]], items.count <= 2048 else {
-                throw PerchError("接口未返回标准模型列表，可手动填写模型名称。")
-            }
-            return items
-        }
-        let items = try await fetch(url)
+        let items = try await AIModelLimits.fetchItems(url, api: value.apiProtocol, key: credential, network: network, timeout: 30)
         var seen = Set<String>()
         let models = items.compactMap { $0["id"] as? String }
             .filter { !$0.isEmpty && $0.utf8.count <= 1024 && !$0.contains(credential) && seen.insert($0).inserted }

@@ -40,7 +40,7 @@ swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto
   -Xlinker -mllvm -Xlinker -machine-outliner-reruns=1 \
   "$ROOT/src/Browser/URLInput.swift" "$ROOT/src/Browser/InternalPage.swift" "$ROOT/src/Browser/Downloads.swift" "$ROOT/src/Browser/HistoryPage.swift" "$ROOT/src/App/Settings.swift" "$ROOT/src/App/SettingsActions.swift" "$ROOT/src/App/Backup.swift" "$ROOT/src/Browser/BrowserImport.swift" \
   "$ROOT/src/AI/AIChat.swift" "$ROOT/src/AI/AIConfiguration.swift" "$ROOT/src/AI/AIConversation.swift" "$ROOT/src/AI/AILocalFileLink.swift" \
-  "$ROOT/src/AI/AIModelProtocol.swift" "$ROOT/src/AI/AIModelRuntime.swift" "$ROOT/src/AI/AIBrowserContext.swift" \
+  "$ROOT/src/AI/AIModelProtocol.swift" "$ROOT/src/AI/AIModelLimits.swift" "$ROOT/src/AI/AIModelRuntime.swift" "$ROOT/src/AI/AIBrowserContext.swift" \
   "$ROOT/src/Browser/PageSnapshot.swift" "$ROOT/src/Browser/PageExport.swift" \
   "$ROOT/src/AI/ACPTypes.swift" "$ROOT/src/AI/ACPDiscovery.swift" "$ROOT/src/AI/ACPConnection.swift" "$ROOT/src/AI/ACPRuntime.swift" "$ROOT/src/AI/ACPBrowserServer.swift" \
   "$ROOT/src/AI/AISearch.swift" "$ROOT/src/AI/AICapability.swift" "$ROOT/src/AI/AIGeneratedFile.swift" \
@@ -62,6 +62,7 @@ swift "$ROOT/scripts/make-icon.swift" "$ROOT/build/Perch.iconset" "$ROOT/assets/
 iconutil --convert icns "$ROOT/build/Perch.iconset" --output "$APP/Contents/Resources/Perch.icns"
 python3 "$ROOT/scripts/optimize-icon.py" "$APP/Contents/Resources/Perch.icns"
 cp "$ROOT/assets/LICENSE-noto.txt" "$ROOT/assets/ATTRIBUTION.md" "$ROOT/assets/noto-bird.png" "$APP/Contents/Resources/"
+cp "$ROOT/assets/model-limits.json" "$ROOT/assets/LICENSE-models-dev.txt" "$APP/Contents/Resources/"
 # Rebuild this derived directory so removed or renamed assets cannot survive incremental builds.
 rm -rf "$APP/Contents/Resources/markdown"
 cp -R "$ROOT/assets/markdown" "$APP/Contents/Resources/"

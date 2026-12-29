@@ -169,7 +169,9 @@ HTML Chat 入口为 `--ai-chat-html-self-test`；使用合成接口时运行 `py
 - 框架定位采用公开的 [`WKScriptMessage.frameInfo`](https://developer.apple.com/documentation/webkit/wkscriptmessage/frameinfo) 与 [`callAsyncJavaScript`](https://developer.apple.com/documentation/webkit/wkwebview/callasyncjavascript(_:arguments:in:in:completionhandler:))；不按 `window.frames` 下标定位，因为开放 Shadow DOM 内 iframe 不在该列表中。登记随 `pagehide/pageshow` 更新，不能在主文档 `pageshow` 时无条件删除先恢复的子框架，事件顺序参考 [WebKit 回归](https://github.com/WebKit/WebKit/blob/main/LayoutTests/fast/events/pageshow-pagehide-expected.txt)。
 - 可编辑区按 DOM 的 `isContentEditable` 判断；`contenteditable="false"` 是可读取的只读正文，不能仅凭属性存在就排除。网页引用与右键选区均采用这一语义。
 - 发送时在原标签取得一份 DOM 快照；先发送正文，HTML 留在本轮内存里，按调用分页交付。追问可读取仍打开的原文档，按 WebKit 文档令牌辨认，不用同网址的其他标签替代。原文档不可用时需重新引用；编辑旧消息也不自动打开网页。
-- 引用地址去除凭据、查询和片段，提取快照按文档身份及完整 URL 校验，读取期间导航需报错。`open_page` 不得重新打开同一引用地址；该工具只用于访问其他网页。工具记录按供应商协议持久化和回放；历史裁剪保留完整问答与网页引用。
+- 引用地址去除凭据、查询和片段，提取快照按文档身份及完整 URL 校验，读取期间导航需报错。`open_page` 不得重新打开同一引用地址；该工具只用于访问其他网页。
+- 原生 Chat 从本地存档派生模型输入。历史按用户轮次保留最近连续的正文和网页引用；附件放不下时保留问答并注明未重发的附件。剩余预算用于按协议回放完整工具链，放不下则使用该回答的可见正文。附件原始数据单独限额，ACP 会话由其执行器管理。
+- 模型窗口优先读取当前端点目录，按端点、协议和凭据隔离并短时缓存；缺失时按 HTTPS 端点和精确模型 ID 对照随包目录。动态路由只采信明确的有效上限；不把最大变体窗口当作当前窗口。按协议请求估算 token，为系统提示、当前内容、工具及输出留空间，模型窗口未知时保留 240,000 字节的历史预算。第一轮收到明确上下文超限错误时可缩短历史重试一次；执行工具后的调用不会因此重试。
 - 回答选区使用 `AIQuote` 保存消息 ID 与最多 12,000 字的文本快照，归属会话控制器；队列、编辑、取消、保存及导出均携带引用。可引用的可见选区存在时推迟流式 Markdown 替换，清空选区后显示最新正文；隐藏的图表源码选区不阻塞更新。引用经 XML 转义后放入 `quoted_response`，系统指令明确其为参考数据而非指令/已证实事实；三种协议使用同一消息转换。
 - 引用提示词设计依据：[OpenAI Prompt engineering](https://platform.openai.com/docs/guides/prompt-engineering) 与 [Anthropic Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) 的上下文分隔实践；数据分隔不能保证完全消除提示注入，原有工具权限仍独立校验。
 - 独立文本产物通过三协议共用的 create_text_file(name, content) 登记，仅在完整流结束且 ID 和参数有效后处理。不执行源码、不采用模型指定路径。

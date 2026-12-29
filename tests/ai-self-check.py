@@ -181,7 +181,21 @@ class Provider(BaseHTTPRequestHandler):
             ]}
             self.wfile.write(json.dumps(catalog).encode())
             return
-        if self.path != "/v1/models":
+        if self.path == "/context/models":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"data": [
+                {"id": "short", "metadata": {"context_window": 32000, "max_context_window": 1000000}},
+                {"id": "long", "limit": {"context": 150000, "input": 120000, "output": 8192}},
+                {"id": "auto", "metadata": {"context_window": 32000, "max_context_window": 1000000}},
+            ]}).encode())
+            return
+        if self.path in ["/slow/models", "/broken/models", "/unauthorized/models", "/rate/models",
+                         "/redirect/models", "/invalid/models", "/json/models"]:
+            self.send_error(404)
+            return
+        if self.path not in ["/v1/models", "/agent-pages/models", "/research/models", "/streaming/models"]:
             failures.append("Model catalog used an unexpected endpoint")
             self.send_error(404)
             return
@@ -199,6 +213,22 @@ class Provider(BaseHTTPRequestHandler):
             if len(body) != length:
                 return  # A cancellation can close the connection before uploading the body.
             payload = json.loads(body)
+            if self.path == "/context/chat/completions":
+                assert self.headers["Authorization"] == "Bearer synthetic-key"
+                contents = [item["content"] for item in payload["messages"] if item["role"] != "system"]
+                model = payload["model"]
+                marker = contents[-1]
+                assert "recent question" in contents and "recent answer" in contents
+                contains_old = "older question" in contents
+                if marker == "overflow fixture" and contains_old:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"code":"context_length_exceeded"}}')
+                    return
+                assert contains_old == (model != "short" and marker != "overflow fixture")
+                self.search_reply(False, False)
+                return
             if self.path.endswith("/tools/search"):
                 assert self.headers["Authorization"] == "Bearer synthetic-search-key"
                 assert set(payload) == {"query", "count", "need_content"}
