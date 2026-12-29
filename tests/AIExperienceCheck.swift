@@ -1779,7 +1779,7 @@ extension AISelfCheck {
                     "document.querySelector('.message.assistant .markdown').textContent===''",
                     "思考阶段不应提前显示正文")
                 try await AIChatPageSelfCheck.waitFor(renderer(host)!,
-                    "document.querySelector('.assistant .reasoning-text').parentElement.open && document.querySelector('.assistant .reasoning-text').scrollHeight>220")
+                    "document.querySelector('.assistant .task-process').classList.contains('open') && document.querySelector('.assistant .reasoning-text').scrollHeight>220")
                 for prefix in ["第一段", "第一段\n\n第二段", "第一段\n\n第二段\n\n第三段"] {
                     try await wait { ai.sessions[tab]?.messages.last?.text == prefix }
                     let expected = prefix.components(separatedBy: .whitespacesAndNewlines).joined()
@@ -1795,7 +1795,7 @@ extension AISelfCheck {
                         throw PerchError("Chat body failed to stream after thinking: \(api.rawValue), fullPage=\(fullPage), rendered=\(rendered)")
                     }
                     try await AIChatPageSelfCheck.check(renderer(host)!,
-                        "!document.querySelector('.assistant .reasoning-text').parentElement.open", "正文开始后思考区未折叠")
+                        "!document.querySelector('.assistant .task-process').classList.contains('open')", "正文开始后思考区未折叠")
                 }
                 try await wait { ai.sessions[tab]?.requestID == nil }
                 precondition(ai.sessions[tab]?.error == nil)
