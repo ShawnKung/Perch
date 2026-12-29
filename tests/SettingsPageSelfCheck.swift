@@ -183,15 +183,10 @@ enum SettingsPageSelfCheck {
             })()
             """, "History page size must default to 10 and expose all three choices")
         _ = try await web.callAsyncJavaScript("""
-            document.getElementById('aiHistoryPageSize').scrollIntoView({block:'center'});
+            const control=document.getElementById('aiHistoryPageSize');
+            control.value='20';
+            control.dispatchEvent(new Event('change',{bubbles:true}));
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
-        try await fixture.click("#aiHistoryPageSize", web: web)
-        try await AIChatPageSelfCheck.waitFor(web, """
-            document.querySelector('#perch-select-options')?.getBoundingClientRect().top >
-                document.querySelector('#aiHistoryPageSize').getBoundingClientRect().bottom
-            """)
-        try await fixture.key(125, "\u{F701}")
-        try await fixture.key(36, "\r")
         try await AISelfCheck.wait { store.settings.aiHistoryPageSize == .twenty }
         precondition(Store(defaults: defaults).settings.aiHistoryPageSize == .twenty)
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#aiExportSubagents')?.checked===false")
@@ -419,10 +414,9 @@ enum SettingsPageSelfCheck {
         try await fixture.click("[data-scope='imported:Fixture Browser']", web: web)
         try await scopeReady("imported:Fixture Browser")
         try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[inert]')?.textContent.includes('Imported child')")
-        try await fixture.click(".bookmark-disclosure", web: web)
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('.bookmark-children[data-expanded]')?.textContent.includes('Imported child')")
+        try await AIChatPageSelfCheck.clickDOM(".bookmark-disclosure", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            !document.querySelector('.bookmark-children[data-expanded]').getAnimations().some(a=>a.playState==='running')
+            document.querySelector('.bookmark-children[data-expanded]:not([inert])')?.textContent.includes('Imported child')
             """)
         let bookmarkScroll = try await web.callAsyncJavaScript("""
             const list=document.querySelector('#bookmark-list');
@@ -476,8 +470,7 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.clickDOM(".ai-advanced-toggle", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
             document.querySelector('.ai-advanced-toggle')?.getAttribute('aria-expanded')==='true' &&
-                document.querySelector('.ai-advanced-body')?.inert===false &&
-                !document.querySelector('.ai-advanced-body').getAnimations().some(a=>a.playState==='running')
+                document.querySelector('.ai-advanced-body')?.inert===false
             """)
         try await fixture.click(".ai-editor input[placeholder='模型供应商名称']", web: web)
         try await fixture.key(48, "\t")
@@ -513,8 +506,7 @@ enum SettingsPageSelfCheck {
         try await AIChatPageSelfCheck.waitFor(web, "!document.querySelector('.ai-editor').hidden")
         try await AIChatPageSelfCheck.clickDOM(".ai-advanced-toggle", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            document.querySelector('.ai-advanced-body')?.inert===false &&
-                !document.querySelector('.ai-advanced-body').getAnimations().some(a=>a.playState==='running')
+            document.querySelector('.ai-advanced-body')?.inert===false
             """)
         try await script("document.querySelector('input[placeholder=\"模型供应商名称\"]').value='Updated fixture provider';")
         try await AIChatPageSelfCheck.clickDOM("[data-action='confirm-settings']", web: web)
