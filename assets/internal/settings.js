@@ -719,6 +719,7 @@
       },'danger');
       editor.replaceChildren(heading,grid);
       let lastDiscovery, discoverySource, discovered=[];
+      const discoveredSelections=new Set();
       let requestID='', checking=false, results={...(p.capabilities??{})}, completedRequest='';
       const probeModel=picker([]), probeNote=make('small','','desc');
       probeNote.setAttribute('role','status');
@@ -746,6 +747,14 @@
         send('cancelCapability');requestID='';checking=false;results={};updateProbe();
       }
       probeModel.addEventListener('change',updateProbe);
+      function selectModel(name, selected) {
+        if(selected) {
+          if(!models.has(name)&&discovered.includes(name))discoveredSelections.add(name);
+          models.add(name);
+        } else {
+          models.delete(name);discoveredSelections.delete(name);
+        }
+      }
       function renderModels() {
         const names=[...new Set([...discovered,...models])].sort();
         catalog.hidden=!names.length;
@@ -754,19 +763,19 @@
           const box=field('checkbox',models.has(n)), label=make('label','','model-choice');
           label.title=n; label.append(box,window.perchModelIcon(n),make('span',n));
           box.addEventListener('change',()=>{
-            if(box.checked)models.add(n);else models.delete(n);
+            selectModel(n,box.checked);
             updateProbe();
           });
           choices.append(label);
         }
         const toolbar=make('div','','ai-editor-heading');
-        toolbar.append(make('strong','模型目录'),group(act('全选',()=>{names.forEach(n=>models.add(n));renderModels();}),
-          act('清空',()=>{models.clear();renderModels();})));
+        toolbar.append(make('strong','模型目录'),group(act('全选',()=>{names.forEach(n=>selectModel(n,true));renderModels();}),
+          act('清空',()=>{models.clear();discoveredSelections.clear();renderModels();})));
         catalog.replaceChildren(toolbar,choices);updateProbe();
       }
       const addModel=()=>{
         const n=manual.value.trim();
-        if(n.length&&n.length<=512){models.add(n);manual.value='';addModelButton.disabled=true;renderModels();}
+        if(n.length&&n.length<=512){models.add(n);discoveredSelections.delete(n);manual.value='';addModelButton.disabled=true;renderModels();}
       };
       const addModelButton=act('添加',addModel), load=act('获取模型列表',()=>{
         discoverySource=endpoint(); send('models',payload());
@@ -829,8 +838,11 @@
         load.disabled=p.id===discoveryID&&discovering;
         load.textContent=load.disabled?'获取中…':'获取模型列表';
         if(first||discoveryID!==p.id||discovering||discoverySource!==endpoint())return;
-        discovered=names;
-        if(!state.error){const available=new Set(names);for(const n of [...models])if(!available.has(n))models.delete(n);}
+        if(!state.error) {
+          discovered=names;
+          const available=new Set(names);
+          for(const n of discoveredSelections)if(!available.has(n))selectModel(n,false);
+        }
         renderModels();
         if(names.length)note.textContent=`探测到 ${names.length} 个模型，请勾选需要的模型`;
       };
