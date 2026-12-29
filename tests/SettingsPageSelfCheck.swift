@@ -534,6 +534,18 @@ enum SettingsPageSelfCheck {
         try await fixture.click(".password-account .settings-menu-items button:nth-child(3)", web: web)
         try await AIChatPageSelfCheck.waitFor(web, "Boolean(document.querySelector('input[autocomplete=new-password]'))")
         try await route(.importer, "document.body.innerText.includes('导出 ZIP')")
+        try await AIChatPageSelfCheck.check(web, """
+            (() => {
+                const button=document.querySelector('button[aria-label="导入操作"]');
+                const row=button.parentElement, detail=row.querySelector('.desc');
+                detail.textContent='部分导入完成：'+'更新书签、新增历史记录，跳过无法导入的 Cookie。'.repeat(20);
+                button.scrollIntoView({block:'center'});
+                const b=button.getBoundingClientRect(), r=row.getBoundingClientRect();
+                const hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
+                return getComputedStyle(button).whiteSpace==='nowrap' && b.height<45 &&
+                    b.right<=r.right && row.scrollWidth===row.clientWidth && hit===button;
+            })()
+            """, "Long import status should leave the import button on one line and clickable")
         try await route(.about, "document.body.innerText.includes('检查更新')")
         panel.setContentSize(NSSize(width: 640, height: 580))
         try await route(.bookmarks, "Boolean(document.querySelector('#bookmark-list')) && innerWidth<=780")
