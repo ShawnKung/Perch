@@ -88,8 +88,9 @@ enum ACPIntegrationCheck {
         ai.stop(owner)
         try await AISelfCheck.wait { ai.sessions[owner]?.requestID == nil }
         try check(!ai.canChangeAgentDirectory(for: owner) && ai.queuedMessages[owner]?.count == 1, "paused queue guard")
-        // Request cancellation completes asynchronously; observe its closed context before resuming.
-        try await AISelfCheck.wait { ai.agentState(for: owner) == .idle }
+        // The fixture acknowledges cancellation, so its binding remains available for the queue.
+        try check(ai.agentState(for: owner) == .ready && ai.sessions[owner]?.agentBinding == original.agentBinding,
+                  "acknowledged cancellation keeps the connection")
         provider.agent?.directory = root.path
         // Changing the default must not relocate a bound session.
         let third = root.appendingPathComponent("new-default")
