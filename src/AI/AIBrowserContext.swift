@@ -188,14 +188,16 @@ final class AIBrowserAccess {
         var latest: [String: Any] = [:]
         var scroll: [String: Any]?
         var task: Task<Void, Never>?, timer: Task<Void, Never>?
-        func payload(_ status: String) -> String {
-            Self.json(latest.merging([
+        func payload(_ status: String, error: String? = nil) -> String {
+            var result = latest.merging([
                 "page_id": id.uuidString, "status": status,
                 "url": Self.safeURL(web.backForwardList.currentItem?.url ?? requested),
                 "title": String((web.title ?? browser.title).prefix(512)),
                 "text": "", "urls": [],
                 "scroll": scroll as Any? ?? NSNull()
-            ]) { old, _ in old })
+            ]) { old, _ in old }
+            result["error"] = error
+            return Self.json(result)
         }
         let results = AsyncThrowingStream<String, Error> { continuation in
             timer = Task {
@@ -215,11 +217,18 @@ final class AIBrowserAccess {
                             let value = try? await web.callAsyncJavaScript(Self.scrollScript,
                                 arguments: ["direction": direction, "expected": token], in: nil, contentWorld: .defaultClient)
                             guard !Task.isCancelled, active, ownsPage() else { break }
-                            if let value = value as? [String: Any] {
-                                scroll = value
-                                try? await Task.sleep(nanoseconds: 250_000_000)
-                                continue
+                            let result = value as? [String: Any]
+                            if web.url != url || browser.pageFrames.mainToken != token || result?["page_changed"] as? Bool == true {
+                                continuation.yield(payload("page_changed", error: "网页已切换，未完成滚动。"))
+                                continuation.finish(); return
                             }
+                            guard let result, result["moved"] is Bool else {
+                                continuation.yield(payload("scroll_failed", error: "无法滚动当前网页。"))
+                                continuation.finish(); return
+                            }
+                            scroll = result
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            continue
                         }
                         if let page = try? await PageSnapshot.capture(browser, expectedURL: url, viewportOnly: true),
                            !Task.isCancelled, active, ownsPage() {
@@ -274,7 +283,7 @@ final class AIBrowserAccess {
     }
 
     private static let scrollScript = """
-    if (window.__perchAIFrame?.token !== expected) throw new Error('Page changed');
+    if (window.__perchAIFrame?.token !== expected) return {page_changed: true};
     const root = document.scrollingElement;
     const canScroll = node => node && node.scrollHeight > node.clientHeight + 1 &&
       (node === root || /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY));
