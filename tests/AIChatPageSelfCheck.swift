@@ -415,21 +415,22 @@ enum AIChatPageSelfCheck {
         if CommandLine.arguments.contains("--chat-research-only") {
             let tabIDs = store.tabs.map(\.id)
             let conversationIDs = Set(store.ai.recentConversations.map(\.id))
-            try await fixture.click(".research-row[data-status=completed] .research-open", web: web)
+            try await clickDOM(".research-row[data-status=completed] .research-open", web: web)
             try await waitFor(web, "document.querySelector('#chat-path').hasAttribute('data-child') && location.hash.startsWith('#subagent/')")
             try await waitFor(web, """
+                document.querySelector('#chat-path [aria-current=page]:not([hidden])')?.textContent==='官方限制' &&
                 document.querySelector('#messages').textContent.includes('完整的派发指令') &&
                 document.querySelector('#messages').textContent.includes('这里是完整回答。') &&
                 document.querySelector('.message.assistant .reasoning-text')?.textContent==='先核对公开资料。'
                 """)
-            try await fixture.click("#chat-child", web: web)
-            try await fixture.click("#chat-children button:not([aria-current])", web: web)
+            try await clickDOM("#chat-child", web: web)
+            try await clickDOM("#chat-children button:not([aria-current])", web: web)
             try await waitFor(web, "document.querySelector('#messages').textContent.includes('另一条派发指令')")
-            try await fixture.click("#chat-parent", web: web)
+            try await clickDOM("#chat-parent", web: web)
             try await waitFor(web, "location.hash==='' && !document.querySelector('#chat-path').hasAttribute('data-child')")
-            try await fixture.click("#chat-child", web: web)
-            try await waitFor(web, "document.querySelectorAll('#chat-children > button').length===2")
-            try await fixture.click("#chat-children button:first-child", web: web)
+            try await clickDOM("#chat-child", web: web)
+            try await waitFor(web, "!document.querySelector('#chat-children').hidden && document.querySelectorAll('#chat-children > button').length===2")
+            try await clickDOM("#chat-children button:first-child", web: web)
             try await waitFor(web, "document.querySelector('#messages').textContent.includes('完整的派发指令')")
             _ = try await web.callAsyncJavaScript("history.back(); return true;", arguments: [:], in: nil, contentWorld: .defaultClient)
             try await waitFor(web, "location.hash==='' && !document.querySelector('#chat-path').hasAttribute('data-child')")
@@ -457,6 +458,7 @@ enum AIChatPageSelfCheck {
         }
         print("PASS: home and new-tab Chat opening leave the address unfocused; explicit address shortcut selects its URL")
         try await type("跨标签共享草稿", fixture: fixture, web: web)
+        try await AISelfCheck.wait { store.ai.drafts[owner] == "跨标签共享草稿" }
         _ = try await web.evaluateJavaScript("document.documentElement.dataset.fixtureShared='true'")
         store.chatHistoryVisible = false
         for id in [firstChat, secondChat, firstChat, secondChat] {
@@ -489,6 +491,7 @@ enum AIChatPageSelfCheck {
             guard try await ready(panel) === web else { throw PerchError("Back navigation replaced shared Chat") }
             try await waitFor(web, "document.getElementById('composer').textContent==='后台更新的共享草稿'")
             try await type("跨标签共享草稿", fixture: fixture, web: web)
+            try await AISelfCheck.wait { store.ai.drafts[owner] == "跨标签共享草稿" }
         }
         store.close(firstChat)
         guard try await ready(panel) === web, store.ai.drafts[owner] == "跨标签共享草稿" else {

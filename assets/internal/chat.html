@@ -14,11 +14,18 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 #chat-scroll{position:relative;flex:1;min-height:0;display:flex}
 #scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain}
 #scroll:focus-visible{outline:none}
-#chat-tools{position:absolute;z-index:6;top:4px;right:8px;display:flex;justify-content:flex-end;align-items:center;pointer-events:none}
-body.sidebar #chat-tools{display:none}
-#chat-display-button{pointer-events:auto;display:grid;place-items:center;width:32px;height:28px;padding:0;border-radius:7px;background:transparent;color:var(--muted);transition:background-color .14s ease,color .14s ease}
-#chat-display-button:hover,#chat-display-button[aria-expanded=true]{background:var(--perch-hover);color:var(--ink)}
-#chat-display-button:focus-visible{outline:none}
+#chat-header{position:relative;z-index:5;display:flex;align-items:center;gap:8px;min-height:38px;padding:0 8px 0 12px;flex:none}
+#chat-tools{position:relative;display:flex;align-items:center;min-width:0;margin-left:auto}
+#chat-toolgroup{display:flex;align-items:center;gap:6px;min-width:0}
+body.sidebar :is(#chat-display-button,#chat-tools-sep),body.sidebar #chat-header:not(:has(#chat-path:not([hidden]),#chat-child:not([hidden]))){display:none}
+.chat-tool{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:5px;flex:none;min-width:0;height:28px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-weight:500;line-height:1;transition:background-color .14s ease,color .14s ease}
+.chat-tool:hover,.chat-tool[aria-expanded=true]{background:var(--perch-hover);color:var(--ink)}
+.chat-tool:focus-visible{outline:none;background:var(--perch-hover)}
+.chat-tool-sep{flex:none;width:1px;height:14px;border-radius:1px;background:var(--perch-line)}
+#chat-display-button{display:grid;place-items:center;width:32px;padding:0}
+#chat-child{flex:0 1 auto;max-width:min(240px,45vw)}
+#chat-child .icon{width:12px;height:12px}
+#chat-child-status{flex:none;margin:0 1px;white-space:nowrap;color:var(--muted);font-size:calc(1em * 10 / 13)}
 .aa-icon{display:inline-flex;align-items:baseline;font-weight:650;line-height:1;letter-spacing:-.02em}
 .aa-icon b{font-size:1em;font-weight:650}.aa-icon i{margin-left:.5px;font-size:calc(1em * 11 / 13.5);font-style:normal;font-weight:600}
 #chat-display-popover{position:absolute;z-index:30;top:calc(100% + 2px);right:0;width:min(264px,calc(100vw - 16px));padding:12px 13px 13px;border:1px solid var(--perch-line);border-radius:12px;background:var(--paper);box-shadow:0 8px 24px rgba(26,42,74,.16);pointer-events:auto}
@@ -31,18 +38,15 @@ body.sidebar #chat-tools{display:none}
 .chat-display-tick{position:absolute;top:4px;left:calc(8px + (100% - 16px) * var(--p));width:1px;height:8px;border-radius:1px;background:#aeb9ca;transform:translateX(-50%);transition:background-color .14s ease}
 .chat-display-tick.active{opacity:0}
 .chat-display-tick.end{top:3px;height:10px}
-#chat-path{position:relative;z-index:5;display:flex;align-items:center;gap:4px;min-height:38px;padding:4px 12px;background:var(--paper);flex:none}
-#chat-path button{display:flex;align-items:center;gap:5px;min-width:0;min-height:30px;padding:0 7px;border-radius:6px;font-weight:600}
-#chat-path button:hover,#chat-path button:focus-visible{background:var(--perch-hover)}
+#chat-path{display:flex;align-items:center;gap:4px;min-width:0;flex:1;overflow:hidden}
+:is(#chat-path,#chat-children) button{display:flex;align-items:center;gap:5px;min-width:0;min-height:30px;padding:0 7px;border-radius:6px;font-weight:600}
+:is(#chat-path,#chat-children) button:hover,:is(#chat-path,#chat-children) button:focus-visible{background:var(--perch-hover)}
 #chat-path:not([data-child]) #chat-parent{pointer-events:none}
-#chat-path:not([data-child]) #chat-child{flex:none;margin-left:auto;color:var(--muted);font-weight:500}
-#chat-child .icon{width:12px;height:12px}
 #chat-path[data-child] #chat-parent{max-width:40%;color:var(--muted);font-weight:500}
-#chat-children{position:absolute;z-index:1;top:calc(100% + 4px);left:12px;width:min(300px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:4px;background:var(--paper);border:1px solid var(--perch-line);border-radius:9px;box-shadow:0 7px 20px #22365120}
-#chat-path:not([data-child]) #chat-children{left:auto;right:12px}
+#chat-path-current{min-width:0;font-weight:600}
+#chat-children{position:absolute;z-index:30;top:calc(100% + 4px);right:0;width:min(300px,calc(100vw - 16px));max-height:50vh;overflow:auto;padding:4px;background:var(--paper);border:1px solid var(--perch-line);border-radius:9px;box-shadow:0 7px 20px #22365120;pointer-events:auto}
 #chat-children button{width:100%;font-weight:500;justify-content:space-between;text-align:left}
 #chat-children button[aria-current]{background:var(--perch-mint)}
-#chat-child-status{margin-left:auto;white-space:nowrap}
 #chat-ancestors{display:contents}
 #chat-ancestors button{max-width:22%;color:var(--muted);font-weight:500}
 .research-open{color:var(--perch-accent);font-size:inherit;white-space:nowrap;padding:4px 6px;border-radius:5px}
@@ -615,8 +619,21 @@ body.sidebar #composer{height:auto}
 #composer-area>.error::before{content:"";flex:none;width:13px;height:13px;background:center/13px 13px no-repeat var(--perch-danger-icon)}
 #composer-area:has(>#length-error:not(:empty),>#file-error:not(:empty)) #composer-box{border-color:var(--perch-danger);box-shadow:0 0 0 3px var(--perch-danger-surface),0 2px 8px rgba(36,51,78,.05)}
 </style></head><body>
+<header id="chat-header">
+<nav id="chat-path" aria-label="会话路径" hidden>
+<button id="chat-parent" type="button"><span class="truncate"></span></button>
+<span id="chat-ancestors"></span>
+<span id="chat-path-slash" class="muted" aria-hidden="true" hidden>/</span>
+<span id="chat-path-current" class="truncate" aria-current="page" hidden></span>
+</nav>
 <div id="chat-tools">
-<button id="chat-display-button" type="button" aria-expanded="false" aria-label="Chat 页显示设置" title="Chat 页显示"><span class="aa-icon" aria-hidden="true"><b>A</b><i>a</i></span></button>
+<div id="chat-toolgroup" role="group" aria-label="Chat 页工具">
+<button id="chat-child" class="chat-tool" type="button" aria-expanded="false" aria-controls="chat-children" hidden><span class="truncate">子 Agent</span></button>
+<span id="chat-child-status" class="small muted" hidden></span>
+<span id="chat-tools-sep" class="chat-tool-sep" aria-hidden="true" hidden></span>
+<button id="chat-display-button" class="chat-tool" type="button" aria-expanded="false" aria-label="Chat 页显示设置" title="Chat 页显示"><span class="aa-icon" aria-hidden="true"><b>A</b><i>a</i></span></button>
+</div>
+<div id="chat-children" aria-label="子 Agent 会话" hidden></div>
 <div id="chat-display-popover" role="dialog" aria-label="Chat 页显示设置" hidden>
 <div class="chat-display-field">
 <div class="chat-display-head"><span>字号</span><output id="chat-font-output">14 pt</output></div>
@@ -636,14 +653,7 @@ body.sidebar #composer{height:auto}
 </div>
 </div>
 </div>
-<nav id="chat-path" aria-label="会话路径" hidden>
-<button id="chat-parent" type="button"><span class="truncate"></span></button>
-<span id="chat-ancestors"></span>
-<span id="chat-path-slash" class="muted" aria-hidden="true" hidden>/</span>
-<button id="chat-child" type="button" aria-expanded="false" aria-controls="chat-children" hidden><span class="truncate"></span></button>
-<span id="chat-child-status" class="small muted" hidden></span>
-<div id="chat-children" aria-label="子 Agent 会话" hidden></div>
-</nav>
+</header>
 <div id="chat-scroll">
 <div id="scroll" tabindex="0" aria-label="对话内容">
 <div id="setup" hidden><div><h3>连接你的 AI</h3><p class="detail muted">为此模型供应商配置模型和密钥后开始聊天。</p><button id="settings">配置 AI</button></div></div>

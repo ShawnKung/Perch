@@ -662,30 +662,38 @@
       ($('chat-children').querySelector('[aria-current]') || $('chat-children').firstElementChild)?.focus();
     }
   };
-  document.addEventListener('click',event=>{if(!event.target.closest('#chat-path'))closeChildren();});
+  document.addEventListener('click',event=>{if(!event.target.closest('#chat-child, #chat-children'))closeChildren();});
   document.addEventListener('keydown',event=>{
     if(event.key==='Escape' && popupOpen($('chat-children'))){closeChildren();$('chat-child').focus();}
   });
   function updatePath(changed, animate) {
     const flag=!!state.child;
+    const parentTitle=state.parentTitle||(flag?'主会话':'');
     const children=state.children||[];
-    $('chat-path').hidden=!state.parentTitle;
+    $('chat-path').hidden=!parentTitle;
     $('chat-path').toggleAttribute('data-child',flag);
-    text($('chat-parent').firstElementChild,state.parentTitle||'');
+    text($('chat-parent').firstElementChild,parentTitle);
     $('chat-parent').tabIndex=flag?0:-1;
-    $('chat-parent').setAttribute('aria-label',flag?`返回 ${state.parentTitle}`:state.parentTitle||'');
+    $('chat-parent').setAttribute('aria-label',flag?`返回 ${parentTitle}`:parentTitle);
     preserve('signature',$('chat-ancestors'),signature(state.childAncestors||[]),()=>{
       $('chat-ancestors').replaceChildren(...(state.childAncestors||[]).flatMap(entry=>{
         const go=button('',()=>navigatePath(entry.id));
         go.append(node('span','truncate',entry.title));go.setAttribute('aria-label',`返回 ${entry.title}`);
-        return [node('span','muted','/'),go];
+        const slash=node('span','muted','/');
+        slash.setAttribute('aria-hidden','true');
+        return [slash,go];
       }));
     });
-    for(const id of ['chat-path-slash','chat-child-status']) $(id).hidden=!flag;
+    const current=$('chat-path-current');
+    current.hidden=!flag;
+    text(current,flag ? state.childTitle || '子 Agent' : '');
+    $('chat-path-slash').hidden=!flag;
+    const status=flag ? (state.childCanStop&&!state.acpChild?'执行中':researchLabels[state.childStatus]||'') : '';
+    $('chat-child-status').hidden=!status;
     $('chat-child').hidden=!children.length;
+    $('chat-tools-sep').hidden=$('chat-child').hidden&&$('chat-child-status').hidden;
     $('chat-child').setAttribute('aria-label',flag?`切换同批子 Agent：${state.childTitle}`:'选择子 Agent 会话');
-    text($('chat-child').firstElementChild,flag?state.childTitle:'子 Agent');
-    text($('chat-child-status'),state.childCanStop&&!state.acpChild?'执行中':researchLabels[state.childStatus]||'');
+    text($('chat-child-status'),status);
     preserve('signature',$('chat-children'),signature([state.child,children]),()=>{
       $('chat-children').replaceChildren(...children.map(item=>{
         const el=button('',()=>item.id===state.child?closeChildren():navigatePath(item.id));
@@ -696,7 +704,7 @@
     });
     if(changed||!children.length)closeChildren(true);
     if(animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      for(const el of [messages,flag?$('chat-child'):$('chat-parent')]) {
+      for(const el of [messages,flag?current:$('chat-parent')]) {
         el.classList.remove('chat-path-reveal','reverse');void el.offsetWidth;
         el.classList.toggle('reverse',!flag);el.classList.add('chat-path-reveal');
         el.onanimationend=e=>{if(e.target===el)el.classList.remove('chat-path-reveal','reverse');};
@@ -2528,6 +2536,7 @@
   chatDisplayButton.onclick = event => {
     event.stopPropagation();
     const open = !popupOpen(chatDisplayPopover);
+    if (open) closeChildren();
     fadePopup(chatDisplayPopover, open);
     chatDisplayButton.setAttribute('aria-expanded', String(open));
   };
@@ -2555,7 +2564,7 @@
     sendChatDisplay(Number(chatFontRange.value), Number(chatWidthRange.value));
   });
   document.addEventListener('click', event => {
-    if (popupOpen(chatDisplayPopover) && !event.target.closest('#chat-tools')) closeChatDisplay();
+    if (popupOpen(chatDisplayPopover) && !event.target.closest('#chat-display-button, #chat-display-popover')) closeChatDisplay();
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && popupOpen(chatDisplayPopover)) closeChatDisplay();

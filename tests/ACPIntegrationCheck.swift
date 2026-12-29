@@ -1347,7 +1347,7 @@ enum ACPIntegrationCheck {
         try await fixture.click("#chat-child", web: web)
         try await fixture.click("#chat-children > button:first-child", web: web)
         try await AIChatPageSelfCheck.waitFor(web, """
-            document.querySelector('#chat-child').textContent.includes('调查员') &&
+            document.querySelector('#chat-path [aria-current=page]:not([hidden])')?.textContent==='调查员' &&
             document.querySelector('#messages').textContent.includes('子会话回答') &&
             document.querySelector('#composer-box').hidden
             """)
@@ -1359,7 +1359,11 @@ enum ACPIntegrationCheck {
             .messages.first { $0.id == childReply }?.tableWidths?["fixture-table"] == [150, 240])
         try await fixture.click("#chat-child", web: web)
         try await fixture.click("#chat-children > button:not([aria-current])", web: web)
-        try await AIChatPageSelfCheck.waitFor(web, "document.querySelector('#messages').textContent.includes('嵌套回答')")
+        try await AIChatPageSelfCheck.waitFor(web, """
+            document.querySelector('#chat-path [aria-current=page]:not([hidden])')?.textContent==='复核员' &&
+            document.querySelector('#chat-ancestors button')?.textContent==='调查员' &&
+            document.querySelector('#messages').textContent.includes('嵌套回答')
+            """)
         try await AIChatPageSelfCheck.check(web, "document.querySelector('#acp-child-stop').hidden", "Nested child unexpectedly offers cancel")
         try await fixture.click("#chat-ancestors button", web: web)
         try await fixture.click("#acp-child-stop", web: web)
