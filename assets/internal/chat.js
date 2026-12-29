@@ -1323,13 +1323,16 @@
   function tokenLength(element) {
     return element.dataset.mention !== undefined ? 1 + element.dataset.mention.length : 1 + String(element.dataset.command || '').length;
   }
+  function mentionStartsAt(text, offset) {
+    return offset === 0 || /[\s\p{Script=Han}]$/u.test(text.slice(Math.max(0,offset-2),offset));
+  }
   function splitMentions(text, accept) {
     const parts = [];
     let last = 0, match;
     const re = /@([^\s@]+)/g;
     while ((match = re.exec(text))) {
       const start = match.index;
-      if (start > 0 && !/\s/.test(text[start-1])) continue;
+      if (!mentionStartsAt(text,start)) continue;
       const name = match[1].replace(/[，。,.!?；;:：、)）]+$/, '');
       if (!name || !accept(name)) continue;
       if (start > last) parts.push({text: text.slice(last, start)});
@@ -1698,7 +1701,7 @@
         const token = editable.slice(i, pos), at = token.lastIndexOf('@');
         if (at !== -1) {
           const start = i + at;
-          if (!(start > 0 && /[A-Za-z0-9._-]/.test(editable[start-1]))) next = {char:'@', start, end:pos, query:token.slice(at+1)};
+          if (mentionStartsAt(composerPlain(),start)) next = {char:'@', start, end:pos, query:token.slice(at+1)};
         }
       }
     }
