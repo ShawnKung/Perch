@@ -348,12 +348,14 @@ final class AIModelRuntime {
                             reasoning.receivedDelta ? .thinking :
                             collector.calls.values.contains(where: { $0.name == "create_text_file" }) ? .creatingFile :
                             !collector.calls.isEmpty ? .tools : nil
-                        if let nextPhase { phase = nextPhase; emit(.message(assistant, phase)) }
-                        if firstText && !delta.isEmpty {
+                        let phaseChanged = nextPhase.map { $0 != phase } ?? false
+                        if let nextPhase { phase = nextPhase }
+                        let startsAnswer = firstText && !delta.isEmpty
+                        if startsAnswer {
                             firstText = false
                             progress?("模型开始返回内容", nil)
-                            try flush()
                         }
+                        if phaseChanged || startsAnswer { try flush() }
                     } else { finished = true }
                 } catch { try flush(); throw error }
                 if Date().timeIntervalSince(lastFlush) > 0.06 { try flush() }
