@@ -802,7 +802,10 @@ final class AIModelRuntime {
             result = (choices?.first?["message"] as? [String: Any])?["content"] as? String ?? ""
         case .responses:
             let output = json["output"] as? [[String: Any]] ?? []
-            result = output.flatMap { $0["content"] as? [[String: Any]] ?? [] }.compactMap { $0["text"] as? String }.joined()
+            result = output.filter { ($0["type"] as? String) != "reasoning" }
+                .flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                .filter { !["reasoning_text", "reasoning"].contains($0["type"] as? String ?? "") }
+                .compactMap { $0["text"] as? String }.joined()
         case .anthropic:
             result = (json["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined()
         }

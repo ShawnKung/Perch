@@ -485,7 +485,10 @@ class Provider(BaseHTTPRequestHandler):
                     time.sleep(0.3)
                 text = "合成标题：对话重点总结与历史记录管理功能验证超过二十字"
                 reply = {"content": [{"type": "text", "text": text}]} if anthropic else (
-                    {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]} if responses else
+                    {"output": [
+                        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "我们需要回答用户。需要理解问题并总结标题。"}]},
+                        {"type": "message", "content": [{"type": "output_text", "text": text}]}
+                    ]} if responses else
                     {"choices": [{"message": {"content": text}}]})
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

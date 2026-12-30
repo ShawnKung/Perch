@@ -1979,6 +1979,7 @@ final class AIController: ObservableObject {
         configuration.capabilities = configuration.capabilities.filter { $0.value.credential == AIModelCapability.credentialID(key) }
         let originalConfiguration = configuration
         configuration = originalConfiguration.resolved(for: model)
+        let titleConfiguration = configuration
         let route = resolvedSearch(searchOverride ?? (searchEnabled(for: tab) ? searchChoice(for: tab) : .off), configuration: configuration, search: search)
         if route == .native { configuration = originalConfiguration.resolved(for: model, searching: true) }
         let searchKey: String?
@@ -2025,7 +2026,6 @@ final class AIController: ObservableObject {
             session.reasoningEffort = effort
         }
         let shouldSummarize = session.titleAttempted != true && session.summaryTitle == nil && !session.hasContent
-        session.titleAttempted = true
         if session.origin == nil { session.origin = origin }
         if let url = sidebarURL.flatMap(Self.pageURL), !(session.webPageURLs ?? []).contains(url) {
             session.webPageURLs = (session.webPageURLs ?? []) + [url]
@@ -2138,13 +2138,14 @@ final class AIController: ObservableObject {
                 }
                 if shouldSummarize {
                     let title: String?
-                    if configuration.agent == nil {
-                        title = try? await self.modelRuntime.summarizeTitle(String(question.prefix(500)), configuration: configuration, model: model, key: key)
+                    if titleConfiguration.agent == nil {
+                        title = try? await self.modelRuntime.summarizeTitle(String(question.prefix(500)), configuration: titleConfiguration, model: model, key: key)
                         try Task.checkCancellation()
                         guard self.sessions[tab]?.requestID == requestID else { return }
                     } else { title = nil }
                     if self.sessions[tab]?.summaryTitle == nil {
                         self.sessions[tab]?.summaryTitle = title ?? String((question.isEmpty ? "附件对话" : question).prefix(20))
+                        self.sessions[tab]?.titleAttempted = true
                     }
                     self.saveConversations()
                 }
