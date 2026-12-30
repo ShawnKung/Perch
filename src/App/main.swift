@@ -1411,7 +1411,7 @@ final class Store: ObservableObject {
     var updateDownloader: (UpdateCheck.Release, URLSession, @escaping @Sendable (Double?) -> Void) async throws -> URL = {
         try await UpdateInstaller.download($0, session: $1, progress: $2)
     }
-    var updatePreparer: (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate = UpdateInstaller.prepare
+    var updatePreparer: (URL, UpdateCheck.Release, URL) async throws -> PreparedUpdate = UpdateInstaller.prepareInBackground
     var updateLauncher: (PreparedUpdate) throws -> Void = UpdateInstaller.launchInstall
     var quitForUpdate: () -> Void = { NSApplication.shared.terminate(nil) }
     @Published var importing = false
@@ -1645,7 +1645,7 @@ final class Store: ObservableObject {
                 guard isCurrent() else { return }
                 self.updateDownloadProgress = nil
                 self.updatePhase = .staging
-                let prepared = try prepare(downloaded, release, target)
+                let prepared = try await prepare(downloaded, release, target)
                 guard isCurrent() else {
                     try? FileManager.default.removeItem(at: prepared.stagingDirectory)
                     return

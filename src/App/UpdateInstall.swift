@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum UpdatePhase: Equatable {
     case idle
@@ -229,7 +230,19 @@ enum UpdateInstaller {
         }
     }
 
+    static func prepareInBackground(archive: URL, release: UpdateCheck.Release, targetApp: URL) async throws -> PreparedUpdate {
+        let worker = Task.detached(priority: .utility) {
+            try prepare(archive: archive, release: release, targetApp: targetApp)
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
     static func prepare(archive: URL, release: UpdateCheck.Release, targetApp: URL) throws -> PreparedUpdate {
+        try Task.checkCancellation()
         let fm = FileManager.default
         guard fm.fileExists(atPath: archive.path) else { throw PerchError("更新包不存在。") }
         let target = targetApp.standardizedFileURL
@@ -263,6 +276,7 @@ enum UpdateInstaller {
             if fm.fileExists(atPath: target.path) {
                 try checkKeychainCompatibility(newApp: extractedApp, target: target)
             }
+            try Task.checkCancellation()
             let stagedApp = staging.appendingPathComponent(appName, isDirectory: true)
             try fm.moveItem(at: extractedApp, to: stagedApp)
             try? fm.removeItem(at: extracted)
@@ -365,20 +379,7 @@ enum UpdateInstaller {
     }
 
     private static func signingOutput(_ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do { try process.run() }
-        catch { throw PerchError("无法读取应用签名信息：\(error.localizedDescription)") }
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            throw PerchError("无法读取 \(arguments.last ?? "应用") 的签名信息。")
-        }
-        return String(data: data, encoding: .utf8) ?? ""
+        try run("/usr/bin/codesign", arguments, errorPrefix: "无法读取应用签名信息")
     }
 
     private static func isSymlink(_ url: URL) -> Bool {
@@ -386,22 +387,47 @@ enum UpdateInstaller {
     }
 
     @discardableResult
-    private static func run(_ executable: String, _ arguments: [String], errorPrefix: String) throws -> String {
+    static func run(_ executable: String, _ arguments: [String], errorPrefix: String,
+                    timeout: TimeInterval = 120) throws -> String {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent("PerchUpdateOutput-\(UUID())", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+                               attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("output")
+        try Data().write(to: file, options: .withoutOverwriting)
+        let writer = try FileHandle(forWritingTo: file)
+        defer { try? writer.close() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let stderr = Pipe()
-        let stdout = Pipe()
-        process.standardError = stderr
-        process.standardOutput = stdout
+        process.standardInput = FileHandle.nullDevice
+        // The child can write diagnostic output while we wait for its exit.
+        process.standardError = writer
+        process.standardOutput = writer
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() }
         catch { throw PerchError("\(errorPrefix)：\(error.localizedDescription)") }
-        process.waitUntilExit()
-        let output = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let deadline = DispatchTime.now() + timeout
+        while exited.wait(timeout: min(deadline, .now() + .milliseconds(50))) == .timedOut {
+            if Task.isCancelled || DispatchTime.now() >= deadline {
+                if process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                    _ = exited.wait(timeout: .now() + .seconds(1))
+                }
+                try Task.checkCancellation()
+                throw PerchError("\(errorPrefix)：操作超时。")
+            }
+        }
+        try Task.checkCancellation()
+        let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
+        let output = String(decoding: try reader.read(upToCount: 64 * 1024) ?? Data(), as: UTF8.self)
         if process.terminationStatus != 0 {
-            let detail = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let firstLine = detail.split(separator: "\n").first.map(String.init) ?? ""
+            let firstLine = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "\n").first.map { String($0.prefix(500)) } ?? ""
             throw PerchError(firstLine.isEmpty
                 ? "\(errorPrefix)（退出码 \(process.terminationStatus)）。"
                 : "\(errorPrefix)：\(firstLine)")

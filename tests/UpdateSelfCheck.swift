@@ -148,6 +148,15 @@ enum UpdateSelfCheck {
     }
 
     @MainActor static func run() async throws {
+        let diagnostics = try UpdateInstaller.run("/usr/bin/head", ["-c", "131072", "/dev/zero"],
+                                                   errorPrefix: "fixture", timeout: 2)
+        precondition(diagnostics.utf8.count == 65_536, "A chatty updater subprocess must finish with bounded diagnostics")
+        do {
+            _ = try UpdateInstaller.run("/bin/sleep", ["5"], errorPrefix: "fixture", timeout: 0.1)
+            preconditionFailure("A stuck updater subprocess must time out")
+        } catch {
+            precondition(error.localizedDescription == "fixture：操作超时。")
+        }
         for (current, remote, expected) in [
             ("0.2.9", "v0.2.10", "0.2.10"),
             ("0.2.5", "v0.3.0", "0.3.0"),
@@ -471,7 +480,7 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.pageBodies = [:]
         print("PASS: release history shares the update request, caches across launches and paginates once per page")
 
-        func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate {
+        func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) async throws -> PreparedUpdate {
             { _, release, target in
                 let staging = root.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -687,6 +696,7 @@ enum UpdateSelfCheck {
         var launched = false
         var quit = false
         let flowGate = UpdateTestGate()
+        let stageGate = UpdateTestGate()
         flowStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
         flowStore.updateTargetURL = stagingRoot.appendingPathComponent("Perch.app")
         flowStore.updateDownloader = { release, _, progress in
@@ -700,6 +710,7 @@ enum UpdateSelfCheck {
         }
         flowStore.updatePreparer = { _, release, target in
             preparedTarget = target
+            await stageGate.wait()
             let staging = stagingRoot.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             return PreparedUpdate(release: release, stagingDirectory: staging,
@@ -713,12 +724,38 @@ enum UpdateSelfCheck {
         try await AISelfCheck.wait { flowStore.updatePhase == .downloading && flowStore.updateDownloadProgress == 0.42 }
         precondition(flowStore.updateDownloadProgress == 0.42, "Downloads must publish progress")
         flowGate.open()
+        try await AISelfCheck.wait { flowStore.updatePhase == .staging && preparedTarget != nil }
+        precondition(flowStore.updateDownloadProgress == nil)
+        stageGate.open()
         try await AISelfCheck.wait { flowStore.updatePhase == .ready }
         precondition(downloadTag == "v0.2.10" && preparedTarget == flowStore.updateTargetURL &&
                      flowStore.updateDownloadProgress == nil,
                      "Progress must clear after download completes")
         flowStore.performUpdateAction()
         precondition(launched && quit && flowStore.updatePhase == .installing)
+
+        let cancelledStage = Store(defaults: defaults)
+        let cancelGate = UpdateTestGate()
+        let staleStage = stagingRoot.appendingPathComponent("cancelled-stage", isDirectory: true)
+        let staleDownload = stagingRoot.appendingPathComponent("cancelled-download", isDirectory: true)
+        cancelledStage.availableUpdate = flowStore.availableUpdate
+        cancelledStage.updateDownloader = { _, _, _ in
+            try FileManager.default.createDirectory(at: staleDownload, withIntermediateDirectories: false)
+            return staleDownload.appendingPathComponent("Perch.zip")
+        }
+        cancelledStage.updatePreparer = { _, release, target in
+            try FileManager.default.createDirectory(at: staleStage, withIntermediateDirectories: false)
+            await cancelGate.wait()
+            return PreparedUpdate(release: release, stagingDirectory: staleStage,
+                                  appURL: staleStage.appendingPathComponent("Perch.app"), targetApp: target,
+                                  backupApp: staleStage.appendingPathComponent("previous.app"))
+        }
+        cancelledStage.performUpdateAction()
+        try await AISelfCheck.wait { cancelledStage.updatePhase == .staging && FileManager.default.fileExists(atPath: staleStage.path) }
+        cancelledStage.cancelPendingUpdate()
+        cancelGate.open()
+        try await AISelfCheck.wait { !FileManager.default.fileExists(atPath: staleStage.path) && !FileManager.default.fileExists(atPath: staleDownload.path) }
+        precondition(cancelledStage.updatePhase == .idle)
 
         let failureStore = Store(defaults: defaults)
         var attempts = 0
