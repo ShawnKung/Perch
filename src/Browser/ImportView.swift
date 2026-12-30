@@ -155,9 +155,9 @@ final class SettingsImportController {
             let result = await Task.detached(priority: .userInitiated) { BrowserImporter.read(options) }.value
             requiresFileAccess = result.requiresFileAccess
             let bookmarksAdded = result.bookmarkTree.map { store.replaceImportedBookmarks($0, source: options.source) } ?? 0
-            let historyBefore = Set(store.history.map { $0.address + "|" + String(Int($0.date.timeIntervalSince1970)) })
+            let historyBefore = Set(store.history.map(\.key))
             if options.history { store.mergeHistory(result.history) }
-            let historyAdded = store.history.filter { !historyBefore.contains($0.address + "|" + String(Int($0.date.timeIntervalSince1970))) }.count
+            let historyAdded = store.history.filter { !historyBefore.contains($0.key) }.count
             var passwordCount = 0
             var passwordError: String?
             if !result.passwords.isEmpty {

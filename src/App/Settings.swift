@@ -576,10 +576,17 @@ enum TabListRow: Equatable {
 }
 
 struct Visit: Identifiable, Codable {
+    struct Key: Hashable {
+        let address: String
+        let second: Double
+    }
     var id = UUID()
     var title: String
     var address: String
     var date: Date
+
+    var second: Double { date.timeIntervalSince1970.rounded(.towardZero) }
+    var key: Key { Key(address: address, second: second) }
 }
 
 struct PerchError: LocalizedError {

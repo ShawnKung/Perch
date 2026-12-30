@@ -4200,10 +4200,10 @@ final class LayoutSelfCheck {
             NSColor.systemGreen.setFill(); NSBezierPath(ovalIn: rect).fill(); return true
         }
         for site in store.sites { FaviconCache.save(icon, for: site.address, defaults: defaults) }
-        store.history = (0..<1000).map {
+        store.mergeHistory((0..<1000).map {
             Visit(title: "记录 \($0)", address: "https://fixture.invalid/history/\($0)",
                   date: Date().addingTimeInterval(-Double($0) * 60))
-        }
+        })
         store.activate(store.tabs[0].id)
         // Retain the original home instead of measuring only pristine-home reuse.
         store.homeAddressDrafts[store.selected!] = [true: "retained fixture"]

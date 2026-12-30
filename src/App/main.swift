@@ -1106,7 +1106,7 @@ final class Store: ObservableObject {
         let retained = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.retainTabs(Set(retained.map(\.id) + retained.compactMap(\.aiOwner) + [AIController.homeID, fullChatOwner]))
     } }
-    @Published var history: [Visit] = [] { didSet { suggestionRevision &+= 1 } }
+    @Published private(set) var history: [Visit] = [] { didSet { suggestionRevision &+= 1 } }
     @Published var tabGroups: [TabGroup] = []
     @Published var workspaces: [Workspace] = []
     @Published var activeWorkspaceID: UUID?
@@ -1814,7 +1814,7 @@ final class Store: ObservableObject {
         let savedPages = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.classifyWebConversations(owners: Set(savedPages.filter { !$0.isHome && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
         for tab in tabs { icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults) }
-        history = restore([Visit].self, key: "history") ?? []
+        history = Self.normalizedHistory(restore([Visit].self, key: "history") ?? [])
         if let data = defaults.data(forKey: UpdateCheck.historyCacheKey),
            let cached = try? JSONDecoder().decode(UpdateCheck.ReleaseHistory.self, from: data),
            !cached.releases.isEmpty {
@@ -2917,18 +2917,44 @@ final class Store: ObservableObject {
         defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner")
     }
 
-    func mergeHistory(_ visits: [Visit]) {
-        var keys = Set<String>()
-        history = Array((history + visits).filter { URLInput.parse($0.address, search: false) != nil }
+    private static let historyLimit = 10_000
+    private static func normalizedHistory(_ visits: [Visit]) -> [Visit] {
+        var keys = Set<Visit.Key>()
+        return Array(visits.filter { URLInput.parse($0.address, search: false) != nil }
             .sorted { $0.date > $1.date }.filter {
-                keys.insert($0.address + "|" + String(Int($0.date.timeIntervalSince1970))).inserted
-            }.prefix(10000))
+                keys.insert($0.key).inserted
+            }.prefix(historyLimit))
+    }
+
+    func mergeHistory(_ visits: [Visit]) {
+        history = Self.normalizedHistory(history + visits)
         persist(history, key: "history")
     }
 
-    func recordVisit(title: String, address: String) {
-        guard settings.historyRecordingEnabled else { return }
-        mergeHistory([Visit(title: title, address: address, date: Date())])
+    private func firstVisitIndex(where predicate: (Visit) -> Bool) -> Int {
+        var low = 0, high = history.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            if predicate(history[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    func recordVisit(title: String, address: String, at date: Date = Date()) {
+        guard settings.historyRecordingEnabled, URLInput.parse(address, search: false) != nil else { return }
+        let visit = Visit(title: title, address: address, date: date)
+        let start = firstVisitIndex { $0.second <= visit.second }
+        let duplicate = history[start...].prefix(while: { $0.second == visit.second })
+            .firstIndex(where: { $0.address == address })
+        if let duplicate, history[duplicate].date >= date { return }
+        let index = firstVisitIndex { $0.date < date }
+        guard index < Self.historyLimit else { return }
+        var updated = history
+        if let duplicate { updated.remove(at: duplicate) }
+        updated.insert(visit, at: index)
+        if updated.count > Self.historyLimit { updated.removeLast() }
+        history = updated
+        persist(history, key: "history")
     }
 
     func deleteHistory(_ id: UUID? = nil) {
