@@ -30,7 +30,7 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path == "/nav/retry" and path.query not in retryable_navigation:
+        if path.path == "/nav/retry" and path.query not in retryable_navigation:
             self.close_connection = True
             return
         if path.path == "/nav/strict-login":
