@@ -1197,19 +1197,30 @@
     preserve('signature',root,signature(permission),()=>{
       root.replaceChildren();root.hidden=!permission;
       if(!permission)return;
-      const detail=node('details'), title=node('strong','','Agent 请求授权');
+      const detail=node('details'), heading=node('div','row permission-heading');
+      heading.append(icon('shield'),node('strong','',`${state?.provider||'Agent'} 请求授权`));
       const summary=summaryNode('','查看完整操作');
       anchorDisclosure(summary);
-      detail.append(summary,node('pre','plain-text',permission.detail));
-      root.append(title,node('p','',permission.title),detail);
-      for(const option of permission.options){
-        const choice=button(option.name,()=>{
+      const actions=node('div','permission-actions');
+      const priority={reject_once:0,reject_always:1,allow_always:2,allow_once:3};
+      const labels={reject_once:'拒绝',reject_always:'始终拒绝',allow_once:'允许一次'};
+      const original=node('ul','small muted permission-detail');
+      for(const option of [...permission.options].sort((a,b)=>priority[a.kind]-priority[b.kind])){
+        const unique=permission.options.filter(item=>item.kind===option.kind).length===1;
+        const prefix=option.kind==='allow_always'&&/commands? that starts? with `[^`]+`/i.test(option.name);
+        const label=unique?(labels[option.kind]||(prefix?'始终允许此前缀':option.name)):option.name;
+        if(label!==option.name)original.append(node('li','',option.name));
+        const choice=button(label,()=>{
           for(const b of root.querySelectorAll('button'))b.disabled=true;
           send('permission',{id:permission.id,option:option.optionId});
-        });
+        },option.kind==='allow_once'?'permission-primary':'');
+        choice.title=option.name;
         choice.dataset.permissionOption=option.optionId;
-        root.append(choice);
+        actions.append(choice);
       }
+      detail.append(summary,node('pre','plain-text permission-detail',permission.detail));
+      if(original.childElementCount)detail.append(original);
+      root.append(heading,node('pre','permission-command',permission.title),detail,actions);
     });
   }
   function updateMessageExtras(card,value,last) {

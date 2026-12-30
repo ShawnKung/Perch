@@ -97,8 +97,19 @@ body.sidebar :is(#chat-display-button,#chat-tools-sep),body.sidebar #chat-header
 .message time{min-width:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400;opacity:0;transition:opacity .16s ease-in-out}
 .message.hovered time,.message:focus-within time{opacity:1}
 .plain-text{white-space:pre-wrap}.message blockquote{margin:8px 0;padding:8px;background:var(--perch-sidebar);border-radius:7px;color:var(--muted);font-size:calc(1em * 11 / 13)}
-.agent-permission:not([hidden]){margin:12px 0;padding:12px;border:1px solid var(--perch-accent);border-radius:8px}
-.agent-permission button{margin:8px 8px 0 0}.agent-permission pre,.agent-activity pre{max-height:240px;overflow:auto;overflow-wrap:anywhere}
+.agent-permission:not([hidden]){margin:12px 0;padding:11px 12px;border:1px solid var(--perch-line);border-radius:11px;background:color-mix(in srgb,var(--paper) 84%,var(--perch-hover))}
+.permission-heading{gap:8px;margin-bottom:8px;font-size:1em}
+.permission-heading .icon{width:26px;height:26px;padding:5px;border:1px solid var(--perch-line);border-radius:8px;color:var(--perch-accent);background:var(--perch-hover)}
+.permission-command{padding:7px 9px;background:var(--perch-hover);border-radius:7px;margin:0;white-space:pre-wrap;font:calc(1em * 11 / 13)/1.6 ui-monospace,monospace}
+.agent-permission details{margin-top:6px}
+.agent-permission details>summary{width:fit-content;gap:5px;color:var(--muted)}
+.agent-permission .permission-detail{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.agent-permission pre,.agent-activity pre{max-height:240px;overflow:auto;overflow-wrap:anywhere}
+.permission-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-top:10px}
+.permission-actions button{min-height:30px;max-width:100%;padding:4px 10px;border:1px solid var(--perch-line);border-radius:7px;background:var(--paper);text-align:center;overflow-wrap:anywhere}
+.permission-actions button:hover:not(:disabled){background:var(--perch-hover)}
+.permission-actions .permission-primary{color:white;background:var(--perch-accent);border-color:transparent}
+.permission-actions .permission-primary:hover:not(:disabled){background:color-mix(in srgb,var(--perch-accent) 87%,var(--ink))}
 .agent-activity:empty{display:none}.agent-activity{margin:8px 0;color:var(--muted)}.agent-activity details{margin:6px 0}
 .message-timeline>.timeline-block{margin:8px 0}.message-timeline>.timeline-block:first-child{margin-top:0}
 .agent-tool pre{max-height:240px;overflow:auto;overflow-wrap:anywhere;color:var(--muted);font-size:calc(1em * 11 / 13)}
