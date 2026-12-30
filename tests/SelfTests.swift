@@ -184,6 +184,50 @@ enum SelfTests {
         print("PASS: new tab placement defaults below the current tab, supports the bottom and persists")
     }
 
+    @MainActor
+    static func tabCloseSelection() throws {
+        let suite = "dev.perch.tab-close-selection.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(defaults: defaults)
+        store.newTab(); let source = store.selected!
+        store.newTab(); let neighbor = store.selected!
+        store.newTab(); let last = store.selected!
+        store.activate(source)
+        store.newTab(); let first = store.selected!
+        store.newTab(); let second = store.selected!
+        store.newTab(); let third = store.selected!
+        precondition(store.activeWorkspaceTabs.map(\.id) == [source, first, second, third, neighbor, last])
+        for (closed, expected) in [(third, second), (second, first), (first, source)] {
+            store.close(closed)
+            precondition(store.selected == expected, "Consecutive closes should cross the new tabs before reaching old neighbors")
+        }
+        var settings = store.settings
+        settings.newTabPlacement = .bottom
+        try store.saveSettings(settings)
+        store.activate(source)
+        store.newTab(); let quickLookup = store.selected!
+        store.close(quickLookup)
+        precondition(store.selected == source, "Closing a new tab should find its opener across the list")
+        store.newTab(); let revisited = store.selected!
+        store.activate(neighbor, userInitiated: true)
+        store.activate(revisited, userInitiated: true)
+        store.close(revisited)
+        precondition(store.selected == last, "Leaving a new tab clears its temporary opener; fall back to its neighbor")
+
+        store.activate(source)
+        store.newTab(address: "http://127.0.0.1:9/first", after: source, select: false)
+        let firstLink = store.activeWorkspaceTabs[1].id
+        store.newTab(address: "http://127.0.0.1:9/second", after: source, select: false)
+        let secondLink = store.activeWorkspaceTabs[1].id
+        store.activate(firstLink, userInitiated: true)
+        store.close(firstLink)
+        precondition(store.selected == secondLink, "A tab opened from the same source outranks an unrelated neighbor")
+        store.close(secondLink)
+        precondition(store.selected == source, "The source outranks an unrelated neighbor")
+        print("PASS: Chrome-style tab close selection honors opener lifetime, related tabs and adjacent fallback")
+    }
+
     @MainActor static func tabContents() throws {
         let suite = "dev.perch.content-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -304,6 +348,7 @@ enum SelfTests {
         try tabContents()
         try workspaces()
         try newTabPlacement()
+        try tabCloseSelection()
         try bookmarkOrdering()
         let source = NSRect(x: 0, y: 25, width: 1440, height: 875)
         let target = NSRect(x: -1920, y: 100, width: 1920, height: 1040)
@@ -401,14 +446,14 @@ enum SelfTests {
         store.activate(existing[1])
         store.activate(recent)
         store.close(recent)
-        precondition(store.selected == existing[1], "Closing returns to the most recently active tab, independent of row order")
+        precondition(store.selected == existing[1], "Closing a revisited tab falls back to its following neighbor")
         store.newTab(); let inactive = store.selected!
         store.activate(existing[1])
         store.close(inactive)
         precondition(store.selected == existing[1], "Closing an inactive tab preserves selection")
         store.close(existing[1])
-        precondition(store.selected == existing[0], "Closed tabs are pruned from activation history")
-        print("PASS: tab closing restores activation history and preserves selection when closing inactive tabs")
+        precondition(store.selected == existing[0], "Closing the last tab falls back to its preceding neighbor")
+        print("PASS: adjacent tab fallback and selection preservation when closing inactive tabs")
         store.mergeHistory([Visit(title: "Example", address: "https://example.com", date: Date(timeIntervalSince1970: 123456))])
         store.mergeHistory(store.history)
         precondition(store.history.count == 1)
@@ -3696,6 +3741,18 @@ final class LayoutSelfCheck {
         }
         precondition(command("r", code: 15), "Command-R must be handled while WebKit is active")
         precondition(command("r", code: 15, flags: [.command, .shift]))
+        let beforeNewTabs = store.selected
+        var newTabs: [UUID] = []
+        for _ in 0..<3 {
+            precondition(command("t", code: 17))
+            newTabs.append(store.selected!)
+        }
+        precondition(Set(newTabs).count == 3)
+        for expected in [Optional(newTabs[1]), Optional(newTabs[0]), beforeNewTabs] {
+            precondition(command("w", code: 13) && store.selected == expected,
+                         "Consecutive Command-W should move back through the newly created tabs")
+        }
+        print("PASS: native Command-T and Command-W return through consecutive new tabs")
         let originalSelection = store.selected
         let originalTabs = Set(store.tabs.map(\.id))
         let firstURL = URL(string: "http://127.0.0.1:9/zoom-first")!
@@ -4902,8 +4959,13 @@ enum WorkspaceStatusSelfCheck {
         let created = store.newTabDetached(inGroup: work)
         precondition(created != nil && store.tabs.first { $0.id == created }?.groupID == work &&
                      store.activeTab(forTabGroup: work)?.id == created && store.selected == a)
-        store.close(created!)
-        precondition(store.activeTab(forTabGroup: work)?.id == b)
+        let second = store.newTabDetached(inGroup: work)!
+        let third = store.newTabDetached(inGroup: work)!
+        for (closed, expected) in [(third, second), (second, created!), (created!, b)] {
+            controller!.closeTab()
+            precondition(!store.tabs.contains { $0.id == closed } &&
+                         store.activeTab(forTabGroup: work)?.id == expected && store.selected == a)
+        }
         store.close(b)
         precondition(store.activeTab(forTabGroup: work)?.id == b2)
         let restored = Store(defaults: defaults)

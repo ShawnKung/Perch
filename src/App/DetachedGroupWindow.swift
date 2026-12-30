@@ -132,13 +132,13 @@ final class DetachedGroupWindowController: NSObject, NSWindowDelegate {
         guard !members.isEmpty else { return }
         let current = selectedTabID.flatMap { id in members.firstIndex { $0.id == id } } ?? 0
         let next = members[(current + offset + members.count) % members.count]
-        store.selectDetachedTab(groupID: groupID, tabID: next.id)
+        scope.activate(next.id)
     }
 
     func numberedTab(_ index: Int) {
         let members = scope.tabs
         guard members.indices.contains(index) else { return }
-        store.selectDetachedTab(groupID: groupID, tabID: members[index].id)
+        scope.activate(members[index].id)
     }
 
 }

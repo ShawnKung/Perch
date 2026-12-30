@@ -1231,9 +1231,10 @@ final class Store: ObservableObject {
         }
         return mainSelection ?? first
     }
-    func selectDetachedTab(groupID: UUID, tabID: UUID) {
+    func selectDetachedTab(groupID: UUID, tabID: UUID, userInitiated: Bool = false) {
         guard let index = tabGroups.firstIndex(where: { $0.id == groupID && $0.independentInBar && !$0.hidden }),
               tabs.contains(where: { $0.id == tabID && $0.groupID == groupID }) else { return }
+        updateTabOpeners(from: activeTab(forTabGroup: groupID)?.id, to: tabID, userInitiated: userInitiated)
         tabGroups[index].selectedTabID = tabID
         ensureTabLoaded(tabID)
         persistTabs()
@@ -1251,6 +1252,7 @@ final class Store: ObservableObject {
         } else if let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
             tabs.insert(tab, at: last + 1)
         } else { tabs.append(tab) }
+        recordTabOpener(for: tab, after: after, current: group.selectedTabID, select: select)
         icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults)
         if select {
             selectDetachedTab(groupID: groupID, tabID: tab.id)
@@ -1264,6 +1266,8 @@ final class Store: ObservableObject {
     func setTabGroupIndependent(_ id: UUID, _ independent: Bool) {
         guard let index = tabGroups.firstIndex(where: { $0.id == id }),
               tabGroups[index].independentInBar != independent else { return }
+        let memberIDs = Set(tabs.lazy.filter { $0.groupID == id }.map(\.id))
+        tabOpeners = tabOpeners.filter { memberIDs.contains($0.key) == memberIDs.contains($0.value.id) }
         if independent {
             let members = tabs.filter { $0.groupID == id }
             if !members.contains(where: { $0.id == tabGroups[index].selectedTabID }) {
@@ -1356,6 +1360,7 @@ final class Store: ObservableObject {
         if visible { ai.restoreAgentSession(chatOwner(for: tabID)) }
     }
     @Published var selected: UUID? { didSet {
+        updateTabOpeners(from: oldValue, to: selected, userInitiated: false)
         if oldValue != selected, let oldValue { browsers[oldValue]?.settingsPage.deactivate() }
         if oldValue != selected {
             pageZoom.close()
@@ -1421,6 +1426,7 @@ final class Store: ObservableObject {
     private(set) var pendingInternalPageLoads: Set<UUID> = []
     var windowedTabLists: [UUID?: () -> Bool] = [:]
     private var activationHistory: [UUID] = []
+    private var tabOpeners: [UUID: (id: UUID, temporary: Bool)] = [:]
     let defaults: UserDefaults
     let pageZoom: PageZoom
     var selectedZoomKey: String? { zoomKey(for: selected) }
@@ -1888,11 +1894,12 @@ final class Store: ObservableObject {
         activate(first.id)
     }
 
-    func activate(_ id: UUID, select: Bool = true, startsAtHome: Bool = false, nextAfterInitialLoad: URL? = nil) {
+    func activate(_ id: UUID, select: Bool = true, startsAtHome: Bool = false, nextAfterInitialLoad: URL? = nil,
+                  userInitiated: Bool = false) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         if let groupID = tab.groupID, isDetached(groupID: groupID) {
             ensureTabLoaded(id, startsAtHome: startsAtHome, nextAfterInitialLoad: nextAfterInitialLoad)
-            if select { selectDetachedTab(groupID: groupID, tabID: id) }
+            if select { selectDetachedTab(groupID: groupID, tabID: id, userInitiated: userInitiated) }
             return
         }
         if select, let workspaceID = workspaceID(of: tab), workspaceID != activeWorkspaceID,
@@ -1902,7 +1909,10 @@ final class Store: ObservableObject {
         if select, selected != id, let groupID = tab.groupID, let index = tabGroups.firstIndex(where: { $0.id == groupID }),
            tabGroups[index].collapsed { tabGroups[index].collapsed = false }
         ensureTabLoaded(id, startsAtHome: startsAtHome, nextAfterInitialLoad: nextAfterInitialLoad)
-        if select { selected = id }
+        if select {
+            if userInitiated { updateTabOpeners(from: selected, to: id, userInitiated: true) }
+            selected = id
+        }
         if let browser = browsers[id], SettingsRoute(browser.webView.url) != nil { browser.settingsPage.start() }
     }
 
@@ -2056,6 +2066,7 @@ final class Store: ObservableObject {
             tab.groupID = tabs[index].groupID
             tabs.insert(tab, at: tabs[index].pinned ? tabs.filter(\.pinned).count : index + 1)
         } else { tabs.append(tab) }
+        recordTabOpener(for: tab, after: after, current: selected, select: select)
         activate(tab.id, select: select)
         if select && address.isEmpty { pendingAddressFocus = tab.id }
         persistTabs()
@@ -2318,13 +2329,79 @@ final class Store: ObservableObject {
         closeTabs([id], remember: true)
     }
 
+    private func tabScope(of tab: Tab) -> UUID? {
+        isDetached(groupID: tab.groupID) ? tab.groupID : workspaceID(of: tab)
+    }
+
+    private func clearTabOpeners(in scope: UUID?, temporaryOnly: Bool = false) {
+        for tab in tabs where tabScope(of: tab) == scope && (!temporaryOnly || tabOpeners[tab.id]?.temporary == true) {
+            tabOpeners.removeValue(forKey: tab.id)
+        }
+    }
+
+    private func recordTabOpener(for tab: Tab, after: UUID?, current: UUID?, select: Bool) {
+        let temporary = tab.address.isEmpty
+        guard let source = temporary ? (select ? current : nil) : after,
+              let opener = tabs.first(where: { $0.id == source }), tabScope(of: opener) == tabScope(of: tab) else { return }
+        // Perch can insert after the current tab; preserve a run of new tabs even with old tabs below it.
+        if select && !(temporary && tabOpeners[source]?.temporary == true) {
+            clearTabOpeners(in: tabScope(of: tab))
+        }
+        tabOpeners[tab.id] = (source, temporary)
+    }
+
+    private func updateTabOpeners(from old: UUID?, to next: UUID?, userInitiated: Bool) {
+        guard old != next, !tabOpeners.isEmpty else { return }
+        let oldOpener = old.flatMap { tabOpeners[$0] }
+        if let old, oldOpener?.temporary == true, let oldTab = tabs.first(where: { $0.id == old }) {
+            let continuesNewTabs = !userInitiated && next.flatMap { tabOpeners[$0] }.map {
+                $0.temporary && $0.id == old
+            } == true
+            if !continuesNewTabs { clearTabOpeners(in: tabScope(of: oldTab), temporaryOnly: true) }
+        }
+        guard userInitiated, let next, let tab = tabs.first(where: { $0.id == next }) else { return }
+        let newOpener = tabOpeners[next]?.id
+        if newOpener != oldOpener?.id, newOpener != old, oldOpener?.id != next {
+            clearTabOpeners(in: tabScope(of: tab))
+        }
+    }
+
+    private func tabAfterClosing(_ selected: UUID, in members: [Tab], removing ids: Set<UUID>) -> UUID? {
+        guard let index = members.firstIndex(where: { $0.id == selected }) else { return nil }
+        let candidates = Array(members.dropFirst(index + 1)) + Array(members.prefix(index).reversed())
+        let remaining = candidates.filter { !ids.contains($0.id) }
+        let collapsedGroups = Set(tabGroups.lazy.filter { $0.collapsed && !$0.independentInBar }.map(\.id))
+        let expanded = remaining.filter { $0.groupID.map(collapsedGroups.contains) != true }
+        if let child = expanded.first(where: { tabOpeners[$0.id]?.id == selected }) { return child.id }
+        if let opener = tabOpeners[selected]?.id, members.contains(where: { $0.id == opener }) {
+            if let sibling = expanded.first(where: { tabOpeners[$0.id]?.id == opener }) { return sibling.id }
+            if expanded.contains(where: { $0.id == opener }) { return opener }
+        }
+        if let group = members[index].groupID,
+           let sibling = remaining.first(where: { $0.groupID == group }) { return sibling.id }
+        return expanded.first?.id ?? remaining.first?.id
+    }
+
     private func closeTabs(_ ids: Set<UUID>, remember: Bool) {
-        let activeBefore = activeWorkspaceTabs
-        let removedIndex = activeBefore.firstIndex { ids.contains($0.id) }
         let removed = tabs.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return }
-        let selectedBefore = selected
+        let closesMainSelection = selected.map(ids.contains) == true
+        let mainSuccessor = selected.flatMap { closesMainSelection ? tabAfterClosing($0, in: activeWorkspaceTabs, removing: ids) : nil }
         let affectedGroups = Set(removed.compactMap(\.groupID))
+        for index in tabGroups.indices where affectedGroups.contains(tabGroups[index].id) &&
+            tabGroups[index].independentInBar && !tabGroups[index].hidden {
+            let groupID = tabGroups[index].id
+            guard let current = activeTab(forTabGroup: groupID)?.id, ids.contains(current) else { continue }
+            tabGroups[index].selectedTabID = tabAfterClosing(current, in: tabs.filter { $0.groupID == groupID }, removing: ids)
+        }
+        // Keep surviving children related to the nearest surviving opener when their parent closes.
+        let previousOpeners = tabOpeners
+        for (id, relation) in previousOpeners where !ids.contains(id) && ids.contains(relation.id) {
+            var opener: UUID? = relation.id
+            while let candidate = opener, ids.contains(candidate) { opener = previousOpeners[candidate]?.id }
+            tabOpeners[id] = opener.flatMap { $0 == id ? nil : ($0, relation.temporary) }
+        }
+        for id in ids { tabOpeners.removeValue(forKey: id) }
         tabs.removeAll { ids.contains($0.id) }
         let remaining = Set(tabs.map(\.id))
         activationHistory.removeAll { !remaining.contains($0) }
@@ -2353,15 +2430,9 @@ final class Store: ObservableObject {
                 tabGroups[index].selectedTabID = nil
             }
         }
-        if let selectedBefore, ids.contains(selectedBefore) {
-            let remainingActive = activeWorkspaceTabs
-            if let previous = activationHistory.last(where: { id in remainingActive.contains { $0.id == id } }) {
-                activate(previous)
-            } else if !remainingActive.isEmpty {
-                activate(remainingActive[min(removedIndex ?? 0, remainingActive.count - 1)].id)
-            } else {
-                self.selected = nil
-            }
+        if closesMainSelection {
+            if let mainSuccessor { activate(mainSuccessor) }
+            else { selected = nil }
         }
         persistTabs()
     }
@@ -2695,6 +2766,7 @@ final class Store: ObservableObject {
         guard let index = tabs.firstIndex(where: { $0.id == tabID }),
               let targetIndex = workspaces.firstIndex(where: { $0.id == targetID }),
               let oldWorkspace = workspaceID(of: tabs[index]), oldWorkspace != targetID else { return }
+        tabOpeners = tabOpeners.filter { $0.key != tabID && $0.value.id != tabID }
         let oldMembers = tabs.filter { $0.id != tabID && workspaceID(of: $0) == oldWorkspace }
         let oldIndex = tabs.filter { workspaceID(of: $0) == oldWorkspace }.firstIndex(where: { $0.id == tabID }) ?? 0
         let neighbor = activationHistory.reversed().compactMap { id in oldMembers.first { $0.id == id } }.first
@@ -2804,7 +2876,7 @@ final class Store: ObservableObject {
         } else { visible = activeWorkspaceTabs }
         guard let index = visible.firstIndex(where: { $0.id == id }) else { return }
         let ids = visible.enumerated().filter { $0.element.id != id && !$0.element.pinned && (!below || $0.offset > index) }.map { $0.element.id }
-        ids.forEach { close($0) }
+        closeTabs(Set(ids), remember: true)
     }
 
     func reload(_ id: UUID) {
@@ -2997,6 +3069,10 @@ final class Store: ObservableObject {
             return
         }
         let target = tabID == AIController.homeID ? selected : (tabID ?? selected)
+        if !tabOpeners.isEmpty, let target, let tab = tabs.first(where: { $0.id == target }),
+           !tab.address.isEmpty || tabOpeners[target]?.temporary != true {
+            clearTabOpeners(in: tabScope(of: tab))
+        }
         if HomeHistoryPage.matches(url), let target, pendingInternalPageLoads.remove(target) != nil {
             activate(target, nextAfterInitialLoad: url)
             return
@@ -5511,7 +5587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let visible = store.activeWorkspaceTabs
         guard !store.adding, panel?.attachedSheet == nil,
               let index = visible.firstIndex(where: { $0.id == store.selected }), !visible.isEmpty else { return }
-        store.activate(visible[(index + offset + visible.count) % visible.count].id)
+        store.activate(visible[(index + offset + visible.count) % visible.count].id, userInitiated: true)
     }
     @objc func numberedTab(_ sender: NSMenuItem) {
         let visible = store.activeWorkspaceTabs
@@ -5521,7 +5597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         guard !store.adding, panel?.attachedSheet == nil, !visible.isEmpty else { return }
         let index = sender.tag == 9 ? visible.count - 1 : sender.tag - 1
-        if visible.indices.contains(index) { store.activate(visible[index].id) }
+        if visible.indices.contains(index) { store.activate(visible[index].id, userInitiated: true) }
     }
     @objc func toggle() {
         toggleWindow(on: mouseScreen())

@@ -63,9 +63,9 @@ final class WindowScope {
 
     func activate(_ id: UUID) {
         if let groupID {
-            store.selectDetachedTab(groupID: groupID, tabID: id)
+            store.selectDetachedTab(groupID: groupID, tabID: id, userInitiated: true)
         } else {
-            store.activate(id)
+            store.activate(id, userInitiated: true)
         }
     }
 
