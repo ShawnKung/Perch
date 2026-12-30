@@ -4333,6 +4333,8 @@ struct WindowTools: View {
                 }
             }
         }
+        .accessibilityLabel(title)
+        .accessibilityValue(detail ?? "")
     }
     private func menuGroup<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 1) {
