@@ -398,8 +398,18 @@ enum AIChatPageSelfCheck {
         }
         _ = try await web.evaluateJavaScript("document.querySelector('.assistant .task-process-header').click()")
         try await waitFor(web, "document.querySelector('.assistant .task-process').classList.contains('open')")
+        try await waitFor(web, """
+            (()=>{const chev=document.querySelector('.assistant .task-process-header .chev');
+                return !!chev && getComputedStyle(chev.querySelector('.arrow-right')).opacity==='0'
+                    && getComputedStyle(chev.querySelector('.arrow-down')).opacity==='1';})()
+            """)
         try await waitFor(web, "document.querySelector('.research:not([hidden]) > summary')?.textContent.includes('并行子任务 · 2/3 执行中')")
         try await check(web, "!document.querySelector('.research:not([hidden])').open", "并行子任务应默认折叠")
+        try await check(web, """
+            (()=>{const chev=document.querySelector('.research:not([hidden]) > summary .chev');
+                return !!chev && getComputedStyle(chev.querySelector('.arrow-right')).opacity==='1'
+                    && getComputedStyle(chev.querySelector('.arrow-down')).opacity==='0';})()
+            """, "任务过程展开时，内部折叠项仍应显示向右箭头")
         _ = try await web.evaluateJavaScript("document.querySelector('.research:not([hidden]) > summary').click()")
         try await check(web, "document.querySelectorAll('.research[open] .research-row[open]').length===0", "每路子任务应默认折叠")
         _ = try await web.evaluateJavaScript("document.querySelector('.research-row[data-status=completed] > summary').click()")
@@ -423,6 +433,10 @@ enum AIChatPageSelfCheck {
                 document.querySelector('#messages').textContent.includes('这里是完整回答。') &&
                 document.querySelector('.message.assistant .reasoning-text')?.textContent==='先核对公开资料。'
                 """)
+            try await check(web, """
+                (()=>{const style=getComputedStyle(document.querySelector('#chat-child .truncate'));
+                    return parseFloat(style.lineHeight)>=parseFloat(style.fontSize)*1.2;})()
+                """, "子 Agent 按钮文字被裁切")
             try await clickDOM("#chat-child", web: web)
             try await clickDOM("#chat-children button:not([aria-current])", web: web)
             try await waitFor(web, "document.querySelector('#messages').textContent.includes('另一条派发指令')")
@@ -786,13 +800,26 @@ enum AIChatPageSelfCheck {
             sources.parentElement.open=true;
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         try await check(web, """
-            (()=>{const sources=document.querySelector('.assistant .sources');
+            (()=>{const sources=document.querySelector('.assistant .sources'),task=sources.closest('.task-process');
                 return sources.parentElement.open && sources.clientHeight>0 && sources.clientHeight<sources.scrollHeight &&
+                    getComputedStyle(sources.parentElement).borderTopWidth==='0px' &&
+                    task.querySelector('.process-state').textContent==='' &&
                     !!sources.previousElementSibling.querySelector('svg.chev .arrow-down');
             })()
-            """, "联网搜索结果缺少高度限制或空心折叠箭头")
+            """, "联网搜索结果缺少高度限制、空心折叠箭头或多余分隔线")
         _ = try await web.evaluateJavaScript("document.querySelector('.assistant .sources').scrollTop=100")
         try await waitFor(web, "document.querySelector('.assistant .sources').scrollTop>0")
+        try await check(web, """
+            (()=>{const details=document.querySelector('.assistant .sources').parentElement;
+                details.querySelector('summary').click();
+                if(matchMedia('(prefers-reduced-motion: reduce)').matches)
+                    return !details.open && !details.classList.contains('disclosure-closing');
+                return details.open && details.classList.contains('disclosure-closing');})()
+            """, "折叠动画期间箭头应先切回向右状态")
+        try await waitFor(web, """
+            (()=>{const details=document.querySelector('.assistant .sources').parentElement;
+                return !details.open && !details.classList.contains('disclosure-closing');})()
+            """)
         print("PASS: search results use a bounded, independently scrollable list")
         try await check(web, """
             (()=>{const code=document.querySelector('.markdown pre'),tools=code.querySelector('.code-tools');

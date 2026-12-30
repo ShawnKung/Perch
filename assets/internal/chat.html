@@ -18,7 +18,7 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.4}
 #chat-tools{position:relative;display:flex;align-items:center;min-width:0;margin-left:auto}
 #chat-toolgroup{display:flex;align-items:center;gap:6px;min-width:0}
 body.sidebar :is(#chat-display-button,#chat-tools-sep),body.sidebar #chat-header:not(:has(#chat-path:not([hidden]),#chat-child:not([hidden]))){display:none}
-.chat-tool{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:5px;flex:none;min-width:0;height:28px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-weight:500;line-height:1;transition:background-color .14s ease,color .14s ease}
+.chat-tool{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:5px;flex:none;min-width:0;height:28px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-weight:500;line-height:1.4;transition:background-color .14s ease,color .14s ease}
 .chat-tool:hover,.chat-tool[aria-expanded=true]{background:var(--perch-hover);color:var(--ink)}
 .chat-tool:focus-visible{outline:none;background:var(--perch-hover)}
 .chat-tool-sep{flex:none;width:1px;height:14px;border-radius:1px;background:var(--perch-line)}
@@ -117,8 +117,10 @@ summary::-webkit-details-marker{display:none}
 .chev path{fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;transition:opacity .2s ease,transform .24s cubic-bezier(.2,.7,.2,1);transform-box:fill-box;transform-origin:center}
 .chev .arrow-right{opacity:1;transform:translate(0,0) scale(1)}
 .chev .arrow-down{opacity:0;transform:translate(-1.5px,-1px) scale(.94)}
-details[open]>summary .chev .arrow-right{opacity:0;transform:translate(1.5px,0) scale(.94)}
-details[open]>summary .chev .arrow-down{opacity:1;transform:translate(0,0) scale(1)}
+details[open]>summary .chev .arrow-right,.task-process.open>.task-process-header .chev .arrow-right{opacity:0;transform:translate(1.5px,0) scale(.94)}
+details[open]>summary .chev .arrow-down,.task-process.open>.task-process-header .chev .arrow-down{opacity:1;transform:translate(0,0) scale(1)}
+details[open].disclosure-closing>summary .chev .arrow-right{opacity:1;transform:translate(0,0) scale(1)}
+details[open].disclosure-closing>summary .chev .arrow-down{opacity:0;transform:translate(-1.5px,-1px) scale(.94)}
 @media(prefers-reduced-motion:reduce){.chev path{transition:none}}
 .reasoning-text{position:relative;max-height:220px;overflow:auto;white-space:pre-wrap;color:var(--muted);font-size:calc(1em * 11 / 13);overscroll-behavior:auto}
 .research-rows{margin:2px 0 8px 14px;padding-left:10px;border-left:1px solid var(--perch-line);font-size:calc(1em * 11 / 13);max-height:220px;overflow:auto}
@@ -357,6 +359,7 @@ body.sidebar #composer-area{padding:10px 12px 12px}
 .markdown a.source-citation:hover,.markdown a.source-citation:focus-visible{background:#eaf2fd;border-color:#bfd2ea}
 .message details:has(.sources){margin-top:12px;padding-top:10px;border-top:1px solid #edf1f7}
 .message details:has(.sources)>summary{color:#7e8ba0;font-size:calc(1em * 10.5 / 13)}
+.message .task-process-panel details:has(.sources){margin-top:0;padding-top:0;border-top:0}
 .sources{padding:2px 0 4px}
 .sources a{display:flex;align-items:center;gap:7px;margin:5px 0;padding:5px 7px;border:1px solid #e1e9f3;border-radius:7px;background:#fbfdff;color:#4c5e78;font-size:calc(1em * 11 / 13);line-height:1.4;text-decoration:none}
 #models button{cursor:default;-webkit-user-select:none;user-select:none}

@@ -143,7 +143,7 @@
       card.processLabel.textContent = answered
         ? `任务耗时 ${formatDuration((now - card.processStart) / 1000)}`
         : `任务进行中 · ${formatDuration((now - card.processStart) / 1000)}`;
-      card.processState.textContent = answered ? '点击查看过程' : (value.phase || '处理中');
+      card.processState.textContent = answered ? '' : (value.phase || '处理中');
       card.processDot.hidden = answered;
       return;
     }
@@ -157,7 +157,7 @@
       duration = (end - card.processStart) / 1000;
     }
     card.processLabel.textContent = duration === null ? '任务过程' : `任务耗时 ${formatDuration(duration)}`;
-    card.processState.textContent = answered ? '点击查看过程' : '';
+    card.processState.textContent = '';
     card.processDot.hidden = true;
   }
   function updateTaskProcess(card, value, active, answered, visible) {
@@ -321,11 +321,13 @@
       if (disclosureStates.get(details) === state) disclosureStates.delete(details);
       cancelAnimationFrame(state.frame);
       state.animation?.cancel();
+      details.classList.remove('disclosure-closing');
       details.style.height = ''; details.style.overflow = '';
       details.open = state.opening;
       activeDisclosures = Math.max(0, activeDisclosures - 1);
       pin(); restoredLayout = layoutSize(); capture(false);
     };
+    if (!opening) details.classList.add('disclosure-closing');
     details.style.overflow = 'hidden';
     const animation = details.animate(
       [{height: `${start}px`}, {height: `${end}px`}],
