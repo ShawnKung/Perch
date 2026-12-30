@@ -2425,7 +2425,7 @@
     const selected=$('model-list').querySelector('[aria-checked=true]:not(:disabled)');
     const target=pane==='model'&&!$('model-search').hidden ? $('model-search') :
       selected||$('model-list').querySelector('button:not(:disabled)')||$('model-back');
-    selected?.scrollIntoView({block:'nearest'});target.focus();
+    selected?.scrollIntoView({block:'nearest'});target.focus({preventScroll:true});
   }
   $('model-button').onclick = event => {
     if(popupOpen($('models'))){closeModels();return;}
@@ -2467,7 +2467,7 @@
     }
     if(!['root','model','reasoning'].includes(modelPane)&&!(state.agentOptions||[]).some(o=>'option:'+o.id===modelPane))modelPane='root';
     if(modelPane==='reasoning'&&(state.agent||!state.reasoningLevels?.length))modelPane='root';
-    const menu=$('models'), list=$('model-list'), height=menu.getBoundingClientRect().height;
+    const menu=$('models'), list=$('model-list'), height=menu.offsetHeight;
     const query = $('model-search').value.trim().toLocaleLowerCase();
     const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.agentRebind,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
     const changed=menu.dataset.pane!==modelPane||list.signature!==contentSignature;
@@ -2599,7 +2599,7 @@
         list.querySelector('button:not(:disabled)'))?.focus();
     }
     if(changed&&popupOpen(menu)&&!reducedMotion.matches) {
-      const nextHeight=menu.getBoundingClientRect().height;
+      const nextHeight=menu.offsetHeight;
       if(Math.abs(height-nextHeight)>.5) {
         const animation=menu.animate([{height:height+'px'},{height:nextHeight+'px'}],
           {duration:200,easing:'cubic-bezier(.2,.8,.2,1)'});
