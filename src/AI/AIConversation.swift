@@ -367,7 +367,9 @@ struct AISession: Codable, Identifiable {
                 sections.append(message.sourceURL.map { "引用：\(source)（<\($0.absoluteString)>）" } ?? "引用：\(source)")
             }
             for file in message.attachments {
-                if file.isImage, let mime = file.mime {
+                if file.contentUnavailable {
+                    sections.append("附件不可用：\(file.name)")
+                } else if file.isImage, let mime = file.mime {
                     sections.append("附件：\(file.name)\n\n![图片附件](data:\(mime);base64,\(file.data.base64EncodedString()))")
                 } else if let text = file.text {
                     var fence = "```"

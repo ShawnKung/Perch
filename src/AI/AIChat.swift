@@ -170,10 +170,8 @@ final class AIController: ObservableObject {
                                 try FileManager.default.copyItem(at: file, to: backup)
                             }
                             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-                            let data = try JSONEncoder().encode(repair.archive)
-                            try data.write(to: file, options: .atomic)
+                            try Self.writeArchive(repair.archive, attachments: AIAttachmentArchive(directory), directory: directory)
                             archive = repair.archive
-                            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
                         } catch {
                             storageError = "历史副本修复未能完成，原始记录备份或存档已保留。"
                         }
@@ -2062,6 +2060,7 @@ final class AIController: ObservableObject {
             question.dropFirst().first.map { !$0.isWhitespace && $0 != "/" } == true ? question : nil
         guard !question.isEmpty || !attachments.isEmpty, question.count <= 8000,
               quote?.valid != false,
+              !attachments.contains(where: \.contentUnavailable),
               attachments.count <= 5, attachments.reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else { return false }
         let key: String
         do {

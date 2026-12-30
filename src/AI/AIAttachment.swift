@@ -49,11 +49,13 @@ struct AIAttachment: Identifiable, Codable {
     let data: Data
     let text: String?
     let mime: String?
-    var isImage: Bool { mime != nil }
-    private enum CodingKeys: String, CodingKey { case id, name, data, text, mime, externalContent }
+    let contentUnavailable: Bool
+    var isImage: Bool { mime != nil && !contentUnavailable }
+    private enum CodingKeys: String, CodingKey { case id, name, data, text, mime, externalContent, contentUnavailable }
 
     init(id: UUID = UUID(), name: String, data: Data, text: String?, mime: String?) {
         self.id = id; self.name = name; self.data = data; self.text = text; self.mime = mime
+        contentUnavailable = false
     }
 
     init(from decoder: Decoder) throws {
@@ -65,11 +67,16 @@ struct AIAttachment: Identifiable, Codable {
             guard let archive = decoder.userInfo[AIAttachmentArchive.key] as? AIAttachmentArchive else {
                 throw PerchError("无法读取对话附件存储。")
             }
-            let content = try archive.read(id)
-            data = content.data; text = content.text
+            let content = archive.read(id)
+            data = content?.data ?? Data(); text = content?.text
+            contentUnavailable = content == nil
+        } else if try fields.decodeIfPresent(Bool.self, forKey: .contentUnavailable) == true {
+            data = Data(); text = nil
+            contentUnavailable = true
         } else {
             data = try fields.decode(Data.self, forKey: .data)
             text = try fields.decodeIfPresent(String.self, forKey: .text)
+            contentUnavailable = false
         }
     }
 
@@ -81,6 +88,8 @@ struct AIAttachment: Identifiable, Codable {
         if let archive = encoder.userInfo[AIAttachmentArchive.key] as? AIAttachmentArchive {
             try archive.write(self)
             try fields.encode(true, forKey: .externalContent)
+        } else if contentUnavailable {
+            try fields.encode(true, forKey: .contentUnavailable)
         } else {
             try fields.encode(data, forKey: .data)
             try fields.encodeIfPresent(text, forKey: .text)
@@ -167,7 +176,9 @@ struct AIAttachment: Identifiable, Codable {
         let textType = apiProtocol == .responses ? "input_text" : "text"
         var parts: [[String: Any]] = [["type": textType, "text": question.isEmpty ? "请分析这些附件。" : question]]
         for file in files {
-            if let mime = file.mime {
+            if file.contentUnavailable {
+                parts.append(["type": textType, "text": "附件不可用：\(file.name)"])
+            } else if let mime = file.mime {
                 parts.append(["type": textType, "text": "附件：\(file.name)"])
                 if apiProtocol == .responses {
                     parts.append(["type": "input_image", "image_url": "data:\(mime);base64,\(file.data.base64EncodedString())"])
@@ -189,12 +200,13 @@ final class AIAttachmentArchive: Sendable {
     struct Content: Codable, Sendable { let data: Data; let text: String? }
     private struct State: Sendable {
         var loaded: [UUID: Content] = [:]
+        var unavailable: Set<UUID> = []
         var retained: Set<UUID> = []
     }
     static let key = CodingUserInfoKey(rawValue: "perch.attachmentArchive")!
     private let directory: URL
     private let state = OSAllocatedUnfairLock(initialState: State())
-    var readExternalContent: Bool { state.withLock { !$0.loaded.isEmpty } }
+    var readExternalContent: Bool { state.withLock { !$0.loaded.isEmpty || !$0.unavailable.isEmpty } }
 
     init(_ directory: URL) {
         self.directory = directory.appendingPathComponent("attachments", isDirectory: true)
@@ -202,10 +214,15 @@ final class AIAttachmentArchive: Sendable {
 
     private func url(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString).appendingPathExtension("plist") }
 
-    func read(_ id: UUID) throws -> Content {
-        try state.withLock { state in
+    func read(_ id: UUID) -> Content? {
+        state.withLock { state in
             if let content = state.loaded[id] { return content }
-            let content = try PropertyListDecoder().decode(Content.self, from: Data(contentsOf: url(id)))
+            guard !state.unavailable.contains(id) else { return nil }
+            guard let content = try? PropertyListDecoder().decode(Content.self, from: Data(contentsOf: url(id))),
+                  !content.data.isEmpty else {
+                state.unavailable.insert(id)
+                return nil
+            }
             state.loaded[id] = content
             return content
         }
@@ -215,7 +232,7 @@ final class AIAttachmentArchive: Sendable {
         try state.withLock { state in
             guard !state.retained.contains(attachment.id) else { return }
             let destination = url(attachment.id)
-            if !FileManager.default.fileExists(atPath: destination.path) {
+            if !attachment.contentUnavailable && !FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
                 let encoder = PropertyListEncoder(); encoder.outputFormat = .binary

@@ -699,6 +699,26 @@ enum AISelfCheck {
         guard !FileManager.default.fileExists(atPath: orphan.path) else {
             throw PerchError("Orphan attachment survived a successful archive save")
         }
+        let originalBlob = try Data(contentsOf: blob)
+        try FileManager.default.removeItem(at: blob)
+        for corrupt in [false, true] {
+            if corrupt { try Data("invalid plist".utf8).write(to: blob) }
+            let recovered = AIController(defaults: defaults, conversationDirectory: directory)
+            guard let file = recovered.draftFiles[owner]?.first else {
+                throw PerchError("Missing attachment prevented loading its draft")
+            }
+            precondition(recovered.drafts[webOwner] == "Separate web draft" && recovered.drafts[owner] == finalDraft)
+            precondition(file.contentUnavailable && file.id == attachment.id && file.name == attachment.name)
+            precondition(!recovered.send("Try missing file", tab: owner, browser: nil, usePage: false, attachments: [file]))
+            let exported = try JSONDecoder().decode(AIAttachment.self, from: JSONEncoder().encode(file))
+            precondition(exported.contentUnavailable && exported.id == file.id)
+            recovered.shutdown()
+            precondition(FileManager.default.fileExists(atPath: blob.path) == corrupt)
+            let savedIndex = try String(contentsOf: indexURL, encoding: .utf8)
+            precondition(savedIndex.contains("externalContent") && savedIndex.contains(attachment.id.uuidString))
+        }
+        try originalBlob.write(to: blob, options: .atomic)
+        print("PASS: missing and corrupt attachment blobs preserve unrelated drafts and attachment metadata")
         precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
         precondition(ai.activeConversations.isEmpty)
         precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)

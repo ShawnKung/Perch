@@ -1103,6 +1103,10 @@
         a.append(marker,node('span','truncate',ref.title));card.refs.append(a);
       }
       for (const file of value.attachments || []) {
+        if (file.unavailable) {
+          card.refs.append(node('span','chip','附件不可用：'+file.name));
+          continue;
+        }
         const label=file.image ?
           button('',()=>send('previewAttachment',{id:file.id,messageID:value.id}),'message-attachment image') :
           button('',()=>send('openAttachment',{id:file.id,messageID:value.id}),'message-attachment');
@@ -2782,6 +2786,12 @@
           continue;
         }
         const row=node('div','chip attachment');
+        if (file.unavailable) {
+          row.append(icon('document'),node('span','grow truncate','附件不可用：'+file.name),
+            iconButton('close','移除附件',() => send('removeFile',{id:file.id})));
+          tokens.append(row);
+          continue;
+        }
         row.title='打开附件';
         row.setAttribute('role','button'); row.tabIndex=0;
         row.onclick=event=>{if(!event.target.closest('button'))send('openAttachment',{id:file.id});};
