@@ -35,9 +35,26 @@ final class HomePageSchemeHandler: NSObject, WKURLSchemeHandler {
 
 final class HomePageWebView: WKWebView {
     weak var controller: HomePageController?
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let panel = window as? Panel
+        let accepted = panel?.browserScope != nil && LocalHTMLDrop.accepts(sender)
+        panel?.showLocalHTMLDropHint(accepted)
+        return accepted ? .copy : []
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        (window as? Panel)?.showLocalHTMLDropHint(false)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        (window as? Panel)?.browserScope != nil && LocalHTMLDrop.accepts(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        (window as? Panel)?.openLocalHTMLDrop(sender) ?? false
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        registerForDraggedTypes([.fileURL])
         window?.acceptsMouseMovedEvents = true
         if window == nil {
             controller?.stop()

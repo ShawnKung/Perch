@@ -1521,7 +1521,7 @@ enum WebTabSelfCheck {
 @MainActor
 final class BookmarkTestDrag: NSObject, NSDraggingInfo {
     var draggingDestinationWindow: NSWindow?
-    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggingSourceOperationMask: NSDragOperation = .move
     var draggingLocation = NSPoint.zero
     var draggedImageLocation = NSPoint.zero
     nonisolated var draggedImage: NSImage? { nil }
@@ -5259,10 +5259,55 @@ final class WebSelfCheck: NSObject, WKNavigationDelegate {
             fputs("FAIL: WebKit self-check timed out\n", stderr); exit(1)
         }
     }
+    private func checkLocalHTMLDrop() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let file = directory.appendingPathComponent("拖放 测试.html")
+        try Data("<title>Local HTML fixture</title><p>drop complete</p>".utf8).write(to: file)
+        let suite = "dev.perch.drop-self-test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let store = Store(defaults: defaults)
+        store.newTab()
+        let panel = Panel.browserWindow(scope: WindowScope(store: store), title: "Local HTML fixture")
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            panel.orderOut(nil)
+            panel.contentView = nil
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        panel.orderFront(nil)
+        func find<T: NSView>(_ view: NSView?, _ type: T.Type) -> T? {
+            guard let view else { return nil }
+            return (view as? T) ?? view.subviews.lazy.compactMap { find($0, type) }.first
+        }
+        try await AISelfCheck.wait { find(panel.contentView, HomePageWebView.self) != nil }
+        let home = find(panel.contentView, HomePageWebView.self)!
+        let table = find(panel.contentView, TabTable.self)!
+        precondition(board.writeObjects([file as NSURL, directory as NSURL]))
+        let drag = BookmarkTestDrag(board: board, table: table)
+        drag.draggingSource = nil
+        drag.draggingSourceOperationMask = .copy
+        precondition(LocalHTMLDrop.files(from: board).map(\.path) == [file.path])
+        for destination in [home as NSView, table] {
+            let before = store.tabs.count
+            precondition(destination.draggingEntered(drag) == .copy)
+            precondition(destination.prepareForDragOperation(drag))
+            precondition(destination.performDragOperation(drag))
+            precondition(store.tabs.count == before + 1)
+            try await AISelfCheck.wait { store.browser?.webView.title == "Local HTML fixture" }
+            let body = try await store.browser?.webView.evaluateJavaScript("document.body.textContent")
+            precondition(body as? String == "drop complete")
+        }
+        print("PASS: native home and tab bar drops open exactly one readable local HTML tab each")
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         favicon.load(from: webView)
         Task { @MainActor [self] in
             do {
+                try await checkLocalHTMLDrop()
                 let cookieDataStore = WKWebsiteDataStore.nonPersistent()
                 let cookieStore = cookieDataStore.httpCookieStore
                 func fixture(_ name: String, _ domain: String) -> HTTPCookie {

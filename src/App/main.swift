@@ -68,6 +68,111 @@ extension NSMenu {
     }
 }
 
+enum LocalHTMLDrop {
+    static func files(from pasteboard: NSPasteboard) -> [URL] {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                         options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        var seen = Set<URL>()
+        return urls.compactMap { URLInput.localHTMLFile($0.absoluteString) }
+            .filter { seen.insert($0).inserted }
+    }
+
+    static func accepts(_ info: NSDraggingInfo) -> Bool {
+        info.draggingSourceOperationMask.contains(.copy) && !files(from: info.draggingPasteboard).isEmpty
+    }
+}
+
+private final class LocalHTMLDropOverlay: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 20, bounds.height > 20 else { return }
+        let accent = NSColor(Style.accent)
+        accent.withAlphaComponent(0.10).setFill()
+        bounds.fill()
+
+        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 6), xRadius: 12, yRadius: 12)
+        border.lineWidth = 1.5
+        border.setLineDash([6, 4], count: 2, phase: 0)
+        accent.withAlphaComponent(0.62).setStroke()
+        border.stroke()
+
+        let text = NSAttributedString(string: "松开以打开本地 HTML", attributes: [
+            .font: NSFont.systemFont(ofSize: 17, weight: .semibold), .foregroundColor: NSColor(Style.ink)
+        ])
+        let textSize = text.size()
+        let cardSize = NSSize(width: ceil(textSize.width) + 50, height: 104 + ceil(textSize.height))
+        let rect = NSRect(x: bounds.midX - cardSize.width / 2, y: bounds.midY - cardSize.height / 2,
+                          width: cardSize.width, height: cardSize.height)
+        let card = NSBezierPath(roundedRect: rect, xRadius: 22, yRadius: 22)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = accent.withAlphaComponent(0.13)
+        shadow.shadowBlurRadius = 16
+        shadow.shadowOffset = NSSize(width: 0, height: -5)
+        shadow.set()
+        NSColor(Style.paper).setFill()
+        card.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor(Style.line).setStroke()
+        card.lineWidth = 1
+        card.stroke()
+
+        drawFileIcon(at: NSPoint(x: rect.midX - 26.5, y: rect.minY + 22), accent: accent)
+        text.draw(at: NSPoint(x: rect.midX - textSize.width / 2, y: rect.minY + 84))
+    }
+
+    private func drawFileIcon(at origin: NSPoint, accent: NSColor) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: origin.x, y: origin.y)
+        context.saveGState()
+        context.translateBy(x: 11, y: 7)
+        context.rotate(by: -.pi * 14 / 180)
+        let back = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 29, height: 36), xRadius: 6, yRadius: 6)
+        NSColor(Style.mint).setFill()
+        accent.withAlphaComponent(0.30).setStroke()
+        back.fill()
+        back.stroke()
+        context.restoreGState()
+
+        let front = NSBezierPath()
+        front.move(to: NSPoint(x: 21, y: 5))
+        front.line(to: NSPoint(x: 35, y: 5))
+        front.line(to: NSPoint(x: 45, y: 15))
+        front.line(to: NSPoint(x: 45, y: 39))
+        front.curve(to: NSPoint(x: 39, y: 45), controlPoint1: NSPoint(x: 45, y: 43), controlPoint2: NSPoint(x: 43, y: 45))
+        front.line(to: NSPoint(x: 21, y: 45))
+        front.curve(to: NSPoint(x: 15, y: 39), controlPoint1: NSPoint(x: 17, y: 45), controlPoint2: NSPoint(x: 15, y: 43))
+        front.line(to: NSPoint(x: 15, y: 11))
+        front.curve(to: NSPoint(x: 21, y: 5), controlPoint1: NSPoint(x: 15, y: 7), controlPoint2: NSPoint(x: 17, y: 5))
+        front.close()
+        front.lineWidth = 1.5
+        NSColor(Style.paper).setFill()
+        accent.setStroke()
+        front.fill()
+        front.stroke()
+
+        let detail = NSBezierPath()
+        for points in [[(35, 5), (35, 12), (38, 15), (45, 15)],
+                       [(26, 23), (22, 27), (26, 31)], [(34, 23), (38, 27), (34, 31)],
+                       [(32, 21), (28, 33)]] {
+            detail.move(to: NSPoint(x: points[0].0, y: points[0].1))
+            for (x, y) in points.dropFirst() { detail.line(to: NSPoint(x: x, y: y)) }
+        }
+        detail.lineCapStyle = .round
+        detail.lineJoinStyle = .round
+        detail.lineWidth = 1.55
+        detail.stroke()
+    }
+}
+
 final class PageWebView: WKWebView {
     var extendMenu: ((NSMenu) -> Void)?
     private let scrollRouting = ScrollRouting()
@@ -324,6 +429,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var mainFrameRequestURL: URL?
     private var provisionalGET: URL?
     private var retryURL: URL?
+    private var localHTMLRoots: Set<URL> = []
+    private var pendingLocalHTML: URL?
     private var pendingHistoryItem: WKBackForwardListItem?
     private var provisionalFailure = false
     private var nextAfterInitialLoad: URL?
@@ -486,7 +593,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "back": syncNavigationState(); return canGoBack
         case "forward": syncNavigationState(); return canGoForward
         case "stop": return webView.isLoading
-        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil
+        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil || URLInput.localHTMLFile(values[1]) != nil
         case "bookmark": return URLInput.parse(values[1], search: false) != nil
         case "save", "saveMarkdown": return webView.url != nil && !isHome
         case "find": return true
@@ -527,6 +634,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         httpAlternative = nil
         address = displayAddress(url)
         provisionalFailure = false; pendingHistoryItem = nil
+        if url.isFileURL {
+            guard let file = URLInput.localHTMLFile(url.absoluteString) else {
+                error = "无法打开本地 HTML：文件不存在、已移动或格式不受支持。"
+                syncNavigationState()
+                return
+            }
+            let root = file.deletingLastPathComponent().standardizedFileURL
+            localHTMLRoots.insert(root)
+            pendingLocalHTML = file
+            activeNavigation = webView.loadFileURL(file, allowingReadAccessTo: root)
+            syncNavigationState()
+            return
+        }
+        pendingLocalHTML = nil
         if reuseSettings, let destination = SettingsRoute(url), let source = webView.url,
            SettingsRoute(source) != nil, source != url, !webView.isLoading {
             webView.callAsyncJavaScript("return window.perchNavigateSettings?.(route, url) === true",
@@ -566,6 +687,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // Ignore late callbacks from the request the user stopped.
         rememberInterruptedNavigation()
         nextAfterInitialLoad = nil
+        pendingLocalHTML = nil
         stoppedNavigation = activeNavigation
         activeNavigation = nil
         pendingHistoryItem = nil
@@ -697,6 +819,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard navigation === activeNavigation else { return }
         if recoveringServiceWorker { return }
         provisionalGET = nil
+        pendingLocalHTML = nil
         pendingHistoryItem = nil; provisionalFailure = false
         title = webView.title ?? ""
         if DownloadsPage.matches(webView.url) { downloadsPage.start() }
@@ -716,6 +839,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             finishServiceWorkerRecovery(navigation: navigation)
             return
         }
+        pendingLocalHTML = nil
         pendingHistoryItem = nil; provisionalFailure = false
         error = nil; httpAlternative = nil
         syncNavigationState()
@@ -785,6 +909,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         guard let url = navigationAction.request.url,
               ["http", "https", "about"].contains(url.scheme?.lowercased() ?? "") ||
+                allowsLocalFileNavigation(url, navigationType: navigationAction.navigationType) ||
                 (downloads != nil && ["blob", "data"].contains(url.scheme?.lowercased() ?? "")) ||
                 DownloadsPage.matches(url) ||
                 HistoryPage.matches(url) ||
@@ -807,6 +932,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             provisionalGET = Self.retryableGET(navigationAction.request)
         }
         decisionHandler(download ? .download : .allow)
+    }
+
+    private func allowsLocalFileNavigation(_ url: URL, navigationType: WKNavigationType) -> Bool {
+        guard url.isFileURL, let file = URLInput.localHTMLFile(url.absoluteString) else { return false }
+        let root = file.deletingLastPathComponent().standardizedFileURL
+        guard localHTMLRoots.contains(root) else { return false }
+        if pendingLocalHTML?.standardizedFileURL == file.standardizedFileURL { return true }
+        if let current = webView.url, current.isFileURL { return true }
+        if navigationType == .backForward {
+            let items = webView.backForwardList.backList + webView.backForwardList.forwardList
+            return items.contains { $0.url.standardizedFileURL == url.standardizedFileURL }
+        }
+        return false
     }
 
     private func opensInBackground(_ action: WKNavigationAction) -> Bool {
@@ -849,7 +987,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if !isAgentBackground(), navigationAction.targetFrame == nil, let url = navigationAction.request.url,
-           ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+           ["https", "http"].contains(url.scheme?.lowercased() ?? "") ||
+            allowsLocalFileNavigation(url, navigationType: .other) {
             onNewTab?(url, opensInBackground(navigationAction))
         }
         return nil
@@ -1752,11 +1891,16 @@ final class Store: ObservableObject {
         if let browser = browsers[id], SettingsRoute(browser.webView.url) != nil { browser.settingsPage.start() }
     }
 
+    func pageTitle(for address: String) -> String {
+        if let title = URLInput.localHTMLTitle(address) { return title }
+        return URL(string: address)?.host ?? address
+    }
+
     func ensureTabLoaded(_ id: UUID, startsAtHome: Bool = false, nextAfterInitialLoad: URL? = nil) {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         if icons[id] == nil { icons[id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         if browsers[id] == nil, !pendingInternalPageLoads.contains(id),
-           let url = URLInput.parseNavigation(tab.address, search: false) {
+           let url = URLInput.localHTMLFile(tab.address) ?? URLInput.parseNavigation(tab.address, search: false) {
             let agent = tab.groupID == TabGroup.agentID
             let currentViewport = browser?.webView.bounds.size ?? .zero
             let viewport = currentViewport.width > 0 && currentViewport.height > 0 ?
@@ -1775,7 +1919,7 @@ final class Store: ObservableObject {
             view.onPageChanged = { [weak self, weak view] home in
                 guard let self, let view, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 let title = home ? (view.address.isEmpty ? "新标签页" : HomeHistoryPage.title) :
-                    (view.title.isEmpty ? URL(string: view.address)?.host ?? view.address : view.title)
+                    (view.title.isEmpty ? self.pageTitle(for: view.address) : view.title)
                 guard self.tabs[index].address != view.address || self.tabs[index].title != title else { return }
                 self.tabs[index].address = view.address
                 self.tabs[index].title = title
@@ -1786,7 +1930,7 @@ final class Store: ObservableObject {
             view.onVisit = { [weak self] address, title in
                 guard let self, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 self.tabs[index].address = address
-                self.tabs[index].title = title.isEmpty ? URL(string: address)?.host ?? address : title
+                self.tabs[index].title = title.isEmpty ? self.pageTitle(for: address) : title
                 self.persistTabs()
                 self.recordVisit(title: title, address: address)
             }
@@ -1857,10 +2001,26 @@ final class Store: ObservableObject {
         if let browser = browsers[id], SettingsRoute(browser.webView.url) != nil { browser.settingsPage.start() }
     }
 
+    func openLocalHTMLFiles(_ rawURLs: [URL], in scope: WindowScope? = nil) {
+        let files = rawURLs.compactMap { URLInput.localHTMLFile($0.absoluteString) }
+        guard !files.isEmpty else { return }
+        var anchor = scope?.selected ?? selected
+        for file in files {
+            let title = file.deletingPathExtension().lastPathComponent
+            if let groupID = scope?.groupID {
+                anchor = newTabDetached(inGroup: groupID, after: anchor, address: file.absoluteString, title: title)
+            } else {
+                newTab(address: file.absoluteString, title: title, after: anchor)
+                anchor = selected
+            }
+        }
+    }
+
     func newTab(address: String = "", title: String = "新标签页", after: UUID? = nil, select: Bool = true,
                 customTitle: String? = nil) {
         let url = URL(string: address)
-        let pageTitle = HomeHistoryPage.matches(url) ? HomeHistoryPage.title : URL(string: address)?.host ?? title
+        let pageTitle = HomeHistoryPage.matches(url) ? HomeHistoryPage.title :
+            URLInput.localHTMLTitle(address) ?? URL(string: address)?.host ?? title
         if let after, let groupID = tabs.first(where: { $0.id == after })?.groupID, isDetached(groupID: groupID) {
             _ = newTabDetached(inGroup: groupID, after: after, address: address,
                                title: title == "新标签页" ? pageTitle : title, select: select, customTitle: customTitle)
@@ -2803,8 +2963,8 @@ final class Store: ObservableObject {
     }
 
     func navigate(_ text: String, tabID: UUID? = nil) {
-        guard let url = URLInput.parseNavigation(text, searchTemplate: settings.searchURL) else {
-            notice = "请输入有效的 http / https 网址，或输入关键词搜索。"
+        guard let url = URLInput.localHTMLFile(text) ?? URLInput.parseNavigation(text, searchTemplate: settings.searchURL) else {
+            notice = "请输入有效的 http / https 网址、本地 HTML 文件路径，或输入关键词搜索。"
             return
         }
         if tabID == nil || tabID == selected || tabID == AIController.homeID {
@@ -2825,7 +2985,7 @@ final class Store: ObservableObject {
         if let target, let browser = browsers[target] {
             if !HomeHistoryPage.matches(url), let index = tabs.firstIndex(where: { $0.id == target }) {
                 tabs[index].address = url.absoluteString
-                tabs[index].title = url.host ?? url.absoluteString
+                tabs[index].title = URLInput.localHTMLTitle(url.absoluteString) ?? url.host ?? url.absoluteString
                 persistTabs()
             }
             browser.load(url)
@@ -2835,6 +2995,7 @@ final class Store: ObservableObject {
             pendingInternalPageLoads.remove(target)
             tabs[index].address = url.absoluteString
             if HomeHistoryPage.matches(url) { tabs[index].title = HomeHistoryPage.title }
+            else if let title = URLInput.localHTMLTitle(url.absoluteString) { tabs[index].title = title }
             activate(target, startsAtHome: startsAtHome)
         } else if tabID == nil || tabID == AIController.homeID {
             newTab()
@@ -4178,6 +4339,33 @@ struct SidebarResizeHandle: NSViewRepresentable {
 }
 
 final class RootHostingView<Content: View>: NSHostingView<Content> {
+    private func acceptsLocalHTML(_ info: NSDraggingInfo) -> Bool {
+        guard (window as? Panel)?.browserScope != nil,
+              LocalHTMLDrop.accepts(info) else { return false }
+        let point = superview?.convert(info.draggingLocation, from: nil) ?? info.draggingLocation
+        var target = hitTest(point)
+        while let view = target, view !== self {
+            if view is WKWebView { return view is HomePageWebView }
+            target = view.superview
+        }
+        return target != nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let accepted = acceptsLocalHTML(sender)
+        (window as? Panel)?.showLocalHTMLDropHint(accepted)
+        return accepted ? .copy : []
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        (window as? Panel)?.showLocalHTMLDropHint(false)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { acceptsLocalHTML(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard acceptsLocalHTML(sender) else { return false }
+        return (window as? Panel)?.openLocalHTMLDrop(sender) ?? false
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         resizeHandle(in: self, rootPoint: point) ?? super.hitTest(point)
     }
@@ -4342,6 +4530,7 @@ struct RootView: View {
                                           set: { if !$0 && ownsWindowPresentation { store.notice = nil } })) {
             Button("知道了") { store.notice = nil }
         } message: { Text(store.notice ?? "") }
+
     }
 
     static func sidebarSize(_ width: Double, available: Double) -> Double {
@@ -4411,9 +4600,42 @@ final class Panel: NSPanel {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
         panel.browserScope = scope
         panel.contentView = RootHostingView(rootView: RootView(store: scope.store, scope: scope))
+        panel.contentView?.registerForDraggedTypes([.fileURL])
         panel.bindTabFocus(to: scope.store, scope: scope)
         return panel
     }
+    private var localHTMLDropHint: LocalHTMLDropOverlay?
+
+    func showLocalHTMLDropHint(_ visible: Bool) {
+        if !visible {
+            localHTMLDropHint?.removeFromSuperview()
+            localHTMLDropHint = nil
+            return
+        }
+        guard localHTMLDropHint?.superview == nil,
+              let contentView, let frameView = contentView.superview else { return }
+        let overlay = LocalHTMLDropOverlay()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        // 提示与 SwiftUI 内容并列，避免在原生 WebView 重排时被盖住。
+        frameView.addSubview(overlay, positioned: .above, relativeTo: contentView)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: contentView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+        localHTMLDropHint = overlay
+    }
+
+    func openLocalHTMLDrop(_ info: NSDraggingInfo) -> Bool {
+        showLocalHTMLDropHint(false)
+        guard let scope = browserScope, info.draggingSourceOperationMask.contains(.copy) else { return false }
+        let files = LocalHTMLDrop.files(from: info.draggingPasteboard)
+        guard !files.isEmpty else { return false }
+        scope.store.openLocalHTMLFiles(files, in: scope)
+        return true
+    }
+
     private weak var relocatedSheet: NSWindow?
     private var sheetDismissalFrame: NSRect?
     private var consumedAddressClick = false
@@ -4778,6 +5000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var fittingScreen = false
     private var menuScreen: NSScreen?
     private var pendingPlacementRestore = false
+    private var pendingOpenURLs: [URL] = []
 
     private static func statusImage() -> NSImage? {
         guard let symbol = NSImage(systemSymbolName: "rectangle.topthird.inset.filled",
@@ -4824,9 +5047,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try hotkeys.apply(store.settings) }
         catch { store.notice = error.localizedDescription }
         if store.settings.showWindowOnLaunch { showMainWindow(recordControl: false) }
+        if !pendingOpenURLs.isEmpty {
+            let urls = pendingOpenURLs
+            pendingOpenURLs = []
+            showMainWindow(recordControl: false)
+            store.openLocalHTMLFiles(urls)
+        }
         // Isolated previews and self-checks must never contact GitHub or display update prompts.
         if store.defaults === UserDefaults.standard {
             store.startUpdateScheduling()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter { URLInput.localHTMLFile($0.absoluteString) != nil }
+        guard !files.isEmpty else { return }
+        guard panel != nil else { pendingOpenURLs.append(contentsOf: files); return }
+        showMainWindow(recordControl: false)
+        store.openLocalHTMLFiles(files)
+    }
+
+    @objc func openLocalHTML() {
+        let chooser = NSOpenPanel()
+        chooser.allowedContentTypes = [UTType.html, UTType(filenameExtension: "htm"), UTType(filenameExtension: "xhtml")].compactMap { $0 }
+        chooser.allowsMultipleSelection = true
+        chooser.canChooseDirectories = false
+        chooser.canChooseFiles = true
+        chooser.begin { [weak self] response in
+            guard response == .OK, let self, !chooser.urls.isEmpty else { return }
+            if !self.panel.isVisible { self.showMainWindow(recordControl: false) }
+            self.store.openLocalHTMLFiles(chooser.urls)
         }
     }
 
@@ -5056,6 +5306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let location = NSMenuItem(title: "输入网址", action: #selector(focusAddress), keyEquivalent: "l")
         location.target = self
         appMenu.addItem(location)
+        let openLocalHTML = NSMenuItem(title: "打开本地 HTML…", action: #selector(openLocalHTML), keyEquivalent: "o")
+        openLocalHTML.target = self
+        appMenu.addItem(openLocalHTML)
         for (title, action, key, shift) in [
             ("新建标签页", #selector(newTab), "t", false),
             ("关闭标签页", #selector(closeTab), "w", false),

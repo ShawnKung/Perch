@@ -245,7 +245,30 @@ final class TabTable: NSTableView {
         if pressedID != nil { prepareSelection?() }
         super.mouseDown(with: event)
     }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let panel = window as? Panel, LocalHTMLDrop.accepts(sender) {
+            panel.showLocalHTMLDropHint(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        LocalHTMLDrop.accepts(sender) || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let panel = window as? Panel, LocalHTMLDrop.accepts(sender) {
+            return panel.openLocalHTMLDrop(sender)
+        }
+        return super.performDragOperation(sender)
+    }
+
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let panel = window as? Panel, LocalHTMLDrop.accepts(sender) {
+            panel.showLocalHTMLDropHint(true)
+            return .copy
+        }
         let operation = super.draggingUpdated(sender)
         guard sender.draggingSource as? NSTableView === self, dragID != nil else { return operation }
         // AppKit can skip validateDrop at the original row because it considers that a no-op.
@@ -291,6 +314,7 @@ final class TabTable: NSTableView {
         clearDrag()
     }
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        (window as? Panel)?.showLocalHTMLDropHint(false)
         resetGroupPreview?()
         previewDrag(to: nil); dragInsertion = nil
         super.draggingExited(sender)
@@ -1256,7 +1280,7 @@ struct NativeTabList: NSViewRepresentable {
         table.dataSource = context.coordinator
         table.target = context.coordinator
         table.action = #selector(Coordinator.clicked(_:))
-        table.registerForDraggedTypes([.string])
+        table.registerForDraggedTypes([.string, .fileURL])
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.closeTab = { [weak store] id in store?.close(id) }
         table.isTabOpen = { [weak store] id in store?.tabs.contains(where: { $0.id == id }) == true }
