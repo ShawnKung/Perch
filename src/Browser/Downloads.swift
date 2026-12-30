@@ -78,6 +78,7 @@ final class DownloadsPageBridge: NSObject, WKScriptMessageHandler {
 
 struct DownloadRecord: Identifiable, Codable {
     enum State: String, Codable { case downloading, paused, completed, failed, cancelled }
+    var isFinished: Bool { state != .downloading && state != .paused }
     var id = UUID()
     var source: URL
     var filename: String
@@ -368,13 +369,8 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
         if let transfer = paused.removeValue(forKey: id) { try? FileManager.default.removeItem(at: transfer.temporary) }
         records.removeAll { $0.id == id }; save()
     }
-    func clear() {
-        for transfer in paused.values { try? FileManager.default.removeItem(at: transfer.temporary) }
-        paused.removeAll()
-        records.removeAll(); save()
-    }
     func clearFinished() {
-        records.removeAll { $0.state != .downloading && $0.state != .paused }
+        records.removeAll(where: \.isFinished)
         save()
     }
     private func save() {
@@ -478,9 +474,9 @@ struct DownloadsList: View {
             HStack {
                 Text(recent ? "近期下载任务" : "下载记录").font(.system(size: recent ? 15 : 22, weight: .semibold))
                 Spacer()
-                Button("全部清空") { downloads.clear() }.buttonStyle(.plain)
-                    .foregroundStyle(Style.muted).disabled(downloads.records.isEmpty)
-                    .help("仅清空记录，保留文件和正在进行的下载")
+                Button("清空已结束") { downloads.clearFinished() }.buttonStyle(.plain)
+                    .foregroundStyle(Style.muted).disabled(!downloads.records.contains(where: \.isFinished))
+                    .help("保留已下载的文件、正在下载或已暂停的任务")
             }.padding(recent ? 16 : 24)
             if let error = downloads.storageError { Text(error).font(.caption).foregroundStyle(Style.muted).padding(8) }
             ScrollView {
