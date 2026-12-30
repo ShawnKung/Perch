@@ -1592,7 +1592,7 @@ final class Store: ObservableObject {
         switch updatePhase {
         case .idle, .failed: downloadUpdate()
         case .ready:
-            if ai.hasRunningConversation {
+            if ai.hasRunningConversation || downloads.hasUnfinishedTransfers {
                 confirmingUpdate = true
             } else {
                 installUpdate()
@@ -4641,7 +4641,8 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
             if ownsWindowPresentation, store.confirmingUpdate, let release = store.availableUpdate {
-                UpdateConfirmationDialog(release: release,
+                UpdateConfirmationDialog(release: release, interruptsAI: store.ai.hasRunningConversation,
+                    interruptsDownloads: store.downloads.hasUnfinishedTransfers,
                     cancel: { store.cancelUpdateConfirmation() },
                     confirm: { store.confirmUpdateInstall() })
                     .transition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .identity : .opacity)
@@ -6099,6 +6100,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowDidChangeScreen(_ notification: Notification) { clampToScreen(); saveWindowPlacement() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store.updatePhase != .installing, store.downloads.hasUnfinishedTransfers else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "有下载尚未完成"
+        alert.informativeText = "退出会中断正在进行或暂停的下载。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "退出 Perch")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
     func applicationWillTerminate(_ notification: Notification) {
         store.stopUpdateScheduling()
         store.cancelUpdateCheck()

@@ -292,8 +292,24 @@ private enum UpdateDialogArt {
 struct UpdateConfirmationDialog: View {
     @ObservedObject private var theme = PerchTheme.shared
     let release: UpdateCheck.Release
+    let interruptsAI: Bool
+    let interruptsDownloads: Bool
     let cancel: () -> Void
     let confirm: () -> Void
+
+    private var interruptionTitle: String {
+        if interruptsAI && interruptsDownloads { return "有 AI 对话和下载尚未完成" }
+        if interruptsAI { return "有 AI 对话正在执行" }
+        if interruptsDownloads { return "有下载尚未完成" }
+        return "更新并重启"
+    }
+
+    private var interruptionMessage: String {
+        var message = "现在将更新到 \(release.version) 并重启。"
+        if interruptsAI { message += "正在运行的对话和工具调用会中断，已生成的内容会保留。" }
+        if interruptsDownloads { message += "正在进行或暂停的下载会中断。" }
+        return message
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -317,11 +333,11 @@ struct UpdateConfirmationDialog: View {
             HStack(alignment: .top, spacing: 12) {
                 iconTile
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("有 AI 对话正在执行")
+                    Text(interruptionTitle)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Style.ink)
                         .padding(.bottom, 5)
-                    Text("现在更新到 \(release.version) 并重启会中断正在运行的对话和工具调用。已生成的内容会保留，未完成的回答不会继续。")
+                    Text(interruptionMessage)
                         .font(.system(size: 12.5))
                         .foregroundStyle(Style.ink.opacity(0.84))
                         .lineSpacing(5)

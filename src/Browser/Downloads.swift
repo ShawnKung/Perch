@@ -148,6 +148,7 @@ final class DownloadController: NSObject, ObservableObject, WKDownloadDelegate {
     private var progressTimer: Timer?
     let started = PassthroughSubject<Date, Never>()
     var isDownloading: Bool { !active.isEmpty }
+    var hasUnfinishedTransfers: Bool { records.contains { !$0.isFinished } }
     var progressRecord: DownloadRecord? {
         records.first(where: { $0.state == .downloading })
     }

@@ -222,6 +222,27 @@ enum DownloadSelfCheck {
         guard store.downloads.records.first?.state == .paused else {
             throw PerchError("Could not pause a resumable attachment: \(store.downloads.records[0].detail)")
         }
+        store.availableUpdate = .init(tag: "v0.9.0", version: "0.9.0")
+        store.updateTargetURL = directory.appendingPathComponent("Perch.app")
+        store.updateDownloader = { _, _, _ in
+            let folder = directory.appendingPathComponent("test-update-download", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return folder.appendingPathComponent("Perch.zip")
+        }
+        store.updatePreparer = { _, release, target in
+            let staging = directory.appendingPathComponent("test-update-stage", isDirectory: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+            return PreparedUpdate(release: release, stagingDirectory: staging, appURL: staging.appendingPathComponent("Perch.app"),
+                                  targetApp: target, backupApp: staging.appendingPathComponent("previous.app"))
+        }
+        var updateLaunched = false
+        store.updateLauncher = { _ in updateLaunched = true }
+        store.quitForUpdate = {}
+        store.performUpdateAction()
+        try await waitForStore { store.updatePhase == .ready }
+        store.performUpdateAction()
+        precondition(store.confirmingUpdate && !updateLaunched, "A paused transfer must gate installing an update")
+        store.cancelPendingUpdate()
         store.downloads.clearFinished()
         precondition(store.downloads.records.map(\.id) == [resumable])
         store.downloads.resume(resumable)
