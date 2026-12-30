@@ -1088,11 +1088,23 @@ enum AIChatPageSelfCheck {
                     }
                     const over=new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true});
                     const drop=new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true});
-                    const composer=document.getElementById('composer');
-                    composer.dispatchEvent(over);composer.dispatchEvent(drop);
-                    return over.defaultPrevented && drop.defaultPrevented;
+                    const messages=document.getElementById('messages'), composer=document.getElementById('composer');
+                    const hint=document.getElementById('attachment-drop-hint');
+                    const outsideOver=new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    const outsideDrop=new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true});
+                    messages.dispatchEvent(outsideOver);messages.dispatchEvent(outsideDrop);
+                    const outsideIgnored=hint.hidden && !outsideOver.defaultPrevented && !outsideDrop.defaultPrevented;
+                    composer.dispatchEvent(over);
+                    const visible=!hint.hidden && getComputedStyle(hint).pointerEvents==='none';
+                    composer.dispatchEvent(new DragEvent('dragleave',{dataTransfer:transfer,bubbles:true,relatedTarget:document.getElementById('attach')}));
+                    const staysVisible=!hint.hidden;
+                    composer.dispatchEvent(new DragEvent('dragleave',{dataTransfer:transfer,bubbles:true,relatedTarget:messages}));
+                    const hiddenOnExit=hint.hidden;
+                    composer.dispatchEvent(new DragEvent('dragover',{dataTransfer:transfer,bubbles:true,cancelable:true}));
+                    composer.dispatchEvent(drop);
+                    return outsideIgnored && over.defaultPrevented && drop.defaultPrevented && visible && staysVisible && hiddenOnExit && hint.hidden;
                 })()
-                """, "File drop must suppress WebKit path insertion", arguments: ["files": files])
+                """, "Only the composer box accepts files and clears its drag hint on exit or drop", arguments: ["files": files])
         }
         try await type("保留拖入前的草稿", fixture: fixture, web: web)
         try await selectComposer(web, start: 2, end: 5)

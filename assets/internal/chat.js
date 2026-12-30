@@ -2125,15 +2125,30 @@
     pasteComposer(event);
   });
   const fileDrop = event => Array.from(event.dataTransfer?.types || []).includes('Files');
-  composer.addEventListener('dragover',event => {
+  const composerBox = $('composer-box');
+  const attachmentDropHint = $('attachment-drop-hint');
+  const canDropAttachments = () => state && !state.archived && !state.loadingFiles && !droppingFiles;
+  const hideAttachmentDropHint = () => { attachmentDropHint.hidden = true; };
+  composerBox.addEventListener('dragover',event => {
     if (!fileDrop(event)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = state && !state.archived && !state.loadingFiles && !droppingFiles ? 'copy' : 'none';
+    const accepted = canDropAttachments();
+    event.dataTransfer.dropEffect = accepted ? 'copy' : 'none';
+    attachmentDropHint.hidden = !accepted;
   });
-  composer.addEventListener('drop',async event => {
-    if (!fileDrop(event)) { event.preventDefault(); return; }
+  composerBox.addEventListener('dragleave',event => {
+    if (!composerBox.contains(event.relatedTarget)) hideAttachmentDropHint();
+  });
+  window.addEventListener('dragend',hideAttachmentDropHint);
+  window.addEventListener('blur',hideAttachmentDropHint);
+  composerBox.addEventListener('drop',async event => {
+    hideAttachmentDropHint();
+    if (!fileDrop(event)) {
+      if (composer.contains(event.target)) event.preventDefault();
+      return;
+    }
     event.preventDefault();
-    if (!state || state.archived || state.loadingFiles || droppingFiles) return;
+    if (!canDropAttachments()) return;
     const files = Array.from(event.dataTransfer.files), owner = state.owner, conversation = state.conversation;
     droppingFiles = true;updateSend();
     try {

@@ -299,7 +299,11 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #messages>.message:not(.user):has(+ #chat-status){margin-bottom:0}
 #composer-area{max-width:var(--perch-chat-width,720px);padding:12px 16px 16px}
 body.sidebar #composer-area{padding:10px 12px 12px}
-#composer-box{border-color:#d5e0ee;border-radius:16px;box-shadow:0 2px 8px rgba(36,51,78,.05)}
+#composer-box{position:relative;border-color:#d5e0ee;border-radius:16px;box-shadow:0 2px 8px rgba(36,51,78,.05)}
+#attachment-drop-hint{position:absolute;inset:0;z-index:3;display:grid;place-items:center;border-radius:inherit;background:color-mix(in srgb,var(--perch-accent) 10%,transparent);pointer-events:none}
+#attachment-drop-hint::before{content:"";position:absolute;inset:6px;border:1.5px dashed color-mix(in srgb,var(--perch-accent) 62%,transparent);border-radius:10px}
+.attachment-drop-card{position:relative;display:grid;justify-items:center;gap:3px;padding:8px 15px;border:1px solid var(--perch-line);border-radius:12px;background:var(--paper);box-shadow:0 6px 18px #253e6516;color:var(--ink);font-size:14px;font-weight:650;text-align:center}
+.attachment-drop-card svg{display:block;width:34px;height:32px;color:var(--perch-accent)}
 .message{border-radius:0;padding:0;margin-bottom:22px}
 .message.user{width:fit-content;max-width:88%;min-width:0;margin:0 0 26px auto;padding:12px 14px 12px;border-radius:16px 16px 6px 16px;background:linear-gradient(180deg,#f9fbff 0%,#f3f7fd 100%);box-shadow:inset 0 0 0 1px #dce7f4,0 1px 2px rgba(40,63,101,.04);overflow-wrap:anywhere}
 .message.user .plain-text{color:#293850;font-size:1em;line-height:1.65;font-weight:460}
@@ -704,6 +708,16 @@ body.sidebar #composer{height:auto}
 <button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><select id="search-source" aria-label="选择联网方式"></select></span>
 <button id="model-button" class="truncate" aria-label="选择模型"></button>
 <button id="stop" aria-label="停止生成" title="停止生成" hidden></button><button id="send" aria-label="发送"></button></div>
+<div id="attachment-drop-hint" aria-hidden="true" hidden>
+<div class="attachment-drop-card">
+<svg viewBox="0 0 53 51" fill="none">
+<rect x="11" y="7" width="29" height="36" rx="6" transform="rotate(-14 11 7)" fill="var(--perch-hover)" stroke="var(--perch-line)"/>
+<path d="M21 5h15l9 9v25a6 6 0 0 1-6 6H21a6 6 0 0 1-6-6V11a6 6 0 0 1 6-6Z" fill="var(--paper)" stroke="currentColor" stroke-width="1.5"/>
+<path d="M35 5v7a3 3 0 0 0 3 3h7M22 24h16m-16 7h12" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+</svg>
+<span>松开以添加附件</span>
+</div>
+</div>
 </div>
 </section>
 <section id="models" aria-label="模型与推理等级" data-pane="root" hidden><div id="model-header"><span id="model-title" class="small muted"></span><button id="model-back" aria-label="返回模型与推理等级" hidden></button><div id="model-agent-switch" role="group" aria-label="执行器" hidden><button id="model-use-chat" aria-pressed="false">Chat</button><button id="model-use-agent" aria-pressed="false">Agent</button></div></div><input id="model-search" placeholder="搜索模型…" aria-label="搜索模型" hidden><div id="model-list" role="menu"></div></section>
