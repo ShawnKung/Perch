@@ -221,7 +221,9 @@
   }
   for (const [id,name] of [['attach','plus'],['send','send'],['stop','stop'],['search-enabled','globe']]) $(id).append(icon(name));
   $('agent-directory').prepend(icon('folder'));
-  const permissionCaret=icon('caret');permissionCaret.classList.add('toolbar-caret');
+  for(const id of ['agent-directory','agent-permission-mode']) {
+    const caret=icon('caret');caret.classList.add('toolbar-caret');$(id).append(caret);
+  }
   $('agent-permission-mode').prepend(icon('shield'));
   $('agent-permission-mode').append(permissionCaret);
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
@@ -2282,7 +2284,6 @@
   };
   $('goal-clear').onclick = () => { if (state?.goal) send('goal',{op:'clear'}); };
   $('send').onclick = () => {submitComposer();composer.focus();};
-  $('agent-directory').onclick = () => { if (!$('agent-directory').disabled) { publish('draft'); send('agentDirectory'); } };
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
   $('cancel-edit').onclick = () => {
     if (queueEditing) {
@@ -2325,8 +2326,10 @@
     refreshToolbarHover();
   }
   const toolbarMenus=[
+    {trigger:$('agent-directory'),menu:$('agent-directories')},
     {trigger:$('agent-permission-mode'),menu:$('agent-permissions')}
   ];
+  const directoryName=path=>path.split('/').filter(Boolean).pop()||'/';
   const fullAccess=choice=>['agent-full-access','bypassPermissions','bypass_permissions','danger-full-access'].includes(choice?.value);
   const permissionName=choice=>fullAccess(choice)?'完全访问':choice?.name||'';
   for (const menu of [$('model-list'), ...toolbarMenus.map(({menu})=>menu)])
@@ -2350,22 +2353,32 @@
     for(const {trigger,menu} of toolbarMenus) {
       if(!popupOpen(menu))continue;
       if(trigger.hidden||trigger.disabled) {closeToolbarMenus();break;}
-      const entries=option.options, selected=option.currentValue;
+      const directory=menu.id==='agent-directories';
+      const title=directory?'工作目录':'权限';
+      const entries=directory?(state.agentDirectories||[]).map((path,index)=>({
+        value:path,name:directoryName(path),description:index===0?'Agent 默认目录':path
+      })):option.options;
+      const selected=directory?state.agentDirectory:option.currentValue;
       preserve('signature',menu,signature([entries,selected]),()=>{
         const hadFocus=menu.contains(document.activeElement);
-        menu.replaceChildren(node('div','menu-heading small','权限'));
+        menu.replaceChildren(node('div','menu-heading small',title));
         for(const entry of entries) {
           const item=button('',()=>{
             closeToolbarMenus(true);
-            send('agentPermission',{option:option.id,value:entry.value});
+            if(directory) {publish('draft');send('agentDirectory',{directory:entry.value});}
+            else send('agentPermission',{option:option.id,value:entry.value});
           });
           item.setAttribute('role','menuitemradio');
           item.setAttribute('aria-checked',String(entry.value===selected));
-          item.title=entry.description||entry.name;
-          item.append(node('span',fullAccess(entry)?'permission-full-access':'',permissionName(entry)));
+          item.title=directory?entry.value:entry.description||entry.name;
+          item.append(node('span',directory?'truncate':fullAccess(entry)?'permission-full-access':'',directory?entry.name:permissionName(entry)));
           if(entry.value===selected)item.append(icon('check'));
           if(entry.description)item.append(node('small','muted truncate',entry.description));
           menu.append(item);
+        }
+        if(directory) {
+          const item=button('选择其他目录…',()=>{closeToolbarMenus(true);publish('draft');send('agentDirectory');});
+          item.dataset.chooseDirectory='true';item.setAttribute('role','menuitem');menu.append(item);
         }
         if(hadFocus)focusToolbarMenu(menu);
       });
@@ -2935,7 +2948,7 @@
     $('attach').hidden=!!state.child;
     $('model-button').hidden=!!state.child;
     composer.dataset.placeholder=state.child?`向${state.childTitle}提问`:'输入问题，/ 调用指令，@ 引用标签页或图片';
-    $('agent-directory').hidden=!state.agent;
+    $('agent-directory').hidden=!state.agent||!!state.child;
     $('agent-directory').disabled=!state.canChangeAgentDirectory || state.loadingFiles;
     text($('agent-directory-name'),(state.agentDirectory||'').split('/').filter(Boolean).pop()||'/');
     $('agent-directory').title=`${state.agentDirectoryDefault?'默认工作目录':'当前对话工作目录'}：${state.agentDirectory||''}`;

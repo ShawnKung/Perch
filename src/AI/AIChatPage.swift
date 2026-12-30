@@ -390,7 +390,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agent"] = provider.agent != nil
         state["agentBrand"] = provider.agent?.iconPreset ?? ""
         state["agentDirectory"] = provider.agent?.directory ?? ""
-        state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
+        let directories = provider.agent == nil ? [] : ai.agentDirectories(for: owner)
+        state["agentDirectories"] = directories
+        state["agentDirectoryDefault"] = provider.agent?.directory == directories.first
         state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
         state["agentPermission"] = encoded(ai.agentPermission(for: owner))
         state["agentPermissionNeedsRebind"] = ai.agentPermissionNeedsRebind(owner)
@@ -648,16 +650,20 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                   selectedTab.map({ store.isPageVisible($0) }) ?? (store.selected == nil),
                   store.chatOwner(for: selectedTab) == originalOwner,
                   self.fileTask == nil, self.ai.canChangeAgentDirectory(for: originalOwner) else { return }
-            do {
-                let destination = try self.ai.setAgentDirectory(url.path, for: originalOwner)
-                if destination != originalOwner, let id = self.ai.sessions[destination]?.id {
-                    if self.fullPage { store.openChat(owner: destination, sourceTabID: self.sourceTabID) }
-                    else { store.openSidebarConversation(id, tabID: selectedTab) }
-                }
-                self.ai.configureAgent(tab: destination)
-                self.update()
-            } catch { self.fail(error) }
+            self.applyAgentDirectory(url.path)
         }
+    }
+    private func applyAgentDirectory(_ directory: String) {
+        guard fileTask == nil, ai.canChangeAgentDirectory(for: owner), let store else { return }
+        do {
+            let destination = try ai.setAgentDirectory(directory, for: owner)
+            if destination != owner, let id = ai.sessions[destination]?.id {
+                if fullPage { store.openChat(owner: destination, sourceTabID: sourceTabID) }
+                else { store.openSidebarConversation(id, tabID: sourceTabID ?? store.selected) }
+            }
+            ai.configureAgent(tab: destination)
+            update()
+        } catch { fail(error) }
     }
     private func loadFiles(_ read: @escaping @Sendable () throws -> [AIAttachment]) {
         guard canEdit, fileTask == nil else { return }
@@ -979,7 +985,11 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 try addFiles([AIAttachment(name: file.name, data: file.data, text: nil, mime: file.mime)], owner: owner)
             } catch { fail(error) }
         case "attach": attach()
-        case "agentDirectory": chooseAgentDirectory()
+        case "agentDirectory":
+            if let directory = body["directory"] as? String {
+                guard ai.agentDirectories(for: owner).contains(directory) else { return }
+                applyAgentDirectory(directory)
+            } else { chooseAgentDirectory() }
         case "dropFiles": dropFiles(body)
         case "pasteImage":
             guard canEdit else { return }

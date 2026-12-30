@@ -521,6 +521,14 @@ final class AIController: ObservableObject {
             sessions[owner]?.isArchived != true && !isConfiguringAgent(for: owner) &&
             pendingEdits[owner] == nil && queuedMessages[owner]?.isEmpty != false
     }
+    func agentDirectories(for owner: UUID) -> [String] {
+        let current = provider(for: owner)
+        guard let standard = providers.first(where: { $0.id == current.id })?.agent?.directory,
+              let used = current.agent?.directory else { return [] }
+        let recent = directoryPreferences.reversed().filter { $0.providerID == current.id && !$0.hidden }.compactMap(\.path)
+        var seen = Set<String>()
+        return Array(([standard, used] + recent).filter { seen.insert($0).inserted }.prefix(6))
+    }
     @discardableResult
     func setAgentDirectory(_ directory: String, for owner: UUID) throws -> UUID {
         guard canChangeAgentDirectory(for: owner) else { return owner }

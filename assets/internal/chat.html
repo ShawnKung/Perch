@@ -219,19 +219,18 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #draft-items .image-remove svg.icon{width:16px;height:16px}
 #references{position:fixed;z-index:50;bottom:80px;right:12px;width:min(280px,calc(100vw - 24px));max-height:50vh;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--paper);border:1px solid var(--perch-line);border-radius:10px;box-shadow:0 3px 15px #0002;line-height:normal}
 #toolbar{height:34px;display:flex;gap:8px;align-items:center}#toolbar #attach{flex:none}
+#toolbar-spacer{flex:1;min-width:0}
+#toolbar :is(#agent-directory,#agent-permission-mode,#model-button){display:inline-flex;align-items:center;gap:5px;min-width:0;height:30px;padding:0 7px;border-radius:8px;font-size:calc(1em * 11 / 13)}
+#agent-directory{max-width:32%;background:color-mix(in srgb,var(--paper) 48%,var(--perch-hover));color:var(--ink)}
+#agent-permission-mode{border:1px solid var(--perch-line);background:var(--paper)}
+#toolbar :is(#agent-directory,#agent-permission-mode)>.icon{flex:none;width:14px;height:14px;color:var(--muted)}
+#toolbar :is(#agent-directory,#agent-permission-mode,#model-button):hover:not(:disabled,[aria-expanded=true]){background:var(--perch-hover)}
+#toolbar :is(#agent-directory,#agent-permission-mode,#model-button)[aria-expanded=true]{background:var(--perch-mint)}
 #toolbar #attach{width:28px;height:28px;padding:0;border-radius:50%;background:color-mix(in srgb,var(--paper) 48%,var(--perch-hover));box-shadow:0 1px 3px #25385812}
 #toolbar #attach:hover:not(:disabled){background:var(--perch-hover)}
-#toolbar-spacer{flex:1;min-width:0}
-#agent-directory{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:32%;min-height:28px;color:var(--muted);font-size:calc(1em * 11 / 13)}
-#agent-directory svg{flex:none;width:14px;height:14px}
-#model-button{display:inline-flex;align-items:center;gap:5px;max-width:45%;min-height:28px;font-size:calc(1em * 11 / 13);line-height:normal;color:var(--muted)}
-#agent-permission-mode{display:inline-flex;align-items:center;gap:5px;min-width:0;height:30px;padding:0 7px;border:1px solid var(--perch-line);border-radius:8px;background:var(--paper);font-size:calc(1em * 11 / 13)}
-#agent-permission-mode:hover:not(:disabled,[aria-expanded=true]){background:var(--perch-hover)}
-#agent-permission-mode[aria-expanded=true]{background:var(--perch-mint)}
-#agent-permission-mode>.icon{flex:none;width:14px;height:14px;color:var(--muted)}
-#agent-permission-mode>.toolbar-caret{width:11px;height:11px;transition:transform .16s}
-#agent-permission-mode[aria-expanded=true]>.toolbar-caret{transform:rotate(180deg)}
-@media(prefers-reduced-motion:reduce){#agent-permission-mode>.toolbar-caret{transition:none}}
+#toolbar :is(#agent-directory,#agent-permission-mode)>.toolbar-caret{width:11px;height:11px;transition:transform .16s}
+#toolbar [aria-expanded=true] .toolbar-caret{transform:rotate(180deg)}
+#model-button{max-width:45%;line-height:normal;color:var(--muted)}
 #model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
 #model-button .perch-model-icon{--agent-icon-slot:14px}
 .model-chevron{display:flex;align-items:center;height:1em;flex:none}
@@ -309,12 +308,13 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 .agent-control-menu button.hovered:not(:disabled):not([aria-checked=true]){background:var(--perch-hover)}
 .agent-control-menu button small{grid-column:1/-1}
 .permission-full-access{color:#b64024}
+@media(prefers-reduced-motion:reduce){#migration-notice,#toolbar .toolbar-caret{transition:none}}
 @media(max-width:330px){
 #toolbar{flex-wrap:wrap;height:auto;min-height:34px;gap:4px;justify-content:flex-end}
 #toolbar-spacer{display:none}
 #toolbar #attach{margin-right:auto}
 #agent-directory{max-width:24%}
-#model-button{flex:1 1 0;min-width:42px;padding-inline:0;container-type:inline-size}
+#toolbar #model-button{flex:1 1 0;min-width:42px;padding-inline:0;container-type:inline-size}
 }
 @container (max-width:60px){
 #model-button .model-name,#model-button .model-effort{display:none}
@@ -732,7 +732,7 @@ body.sidebar #composer{height:auto}
 <div id="draft-items"></div>
 <div id="composer" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="false" aria-label="向 AI 提问，输入 @ 引用图片或标签页，输入 / 调用指令" data-placeholder="输入问题，/ 调用指令，@ 引用标签页或图片"></div>
 <div id="toolbar"><button id="attach" class="icon-button" aria-label="添加附件" title="添加文本、代码、PDF 或图片"></button>
-<button id="agent-directory" hidden><span class="truncate" id="agent-directory-name"></span></button><button id="agent-permission-mode" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="agent-permissions" hidden><span class="truncate" id="agent-permission-name"></span></button><span id="toolbar-spacer"></span>
+<button id="agent-directory" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="agent-directories" hidden><span class="truncate" id="agent-directory-name"></span></button><button id="agent-permission-mode" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="agent-permissions" hidden><span class="truncate" id="agent-permission-name"></span></button><span id="toolbar-spacer"></span>
 <button id="search-enabled" aria-label="联网搜索"></button><span id="search-source-control"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></svg><select id="search-source" aria-label="选择联网方式"></select></span>
 <button id="model-button" class="truncate" aria-label="选择模型"></button>
 <button id="stop" aria-label="停止生成" title="停止生成" hidden></button><button id="send" aria-label="发送"></button></div>
@@ -749,6 +749,7 @@ body.sidebar #composer{height:auto}
 </div>
 </section>
 <section id="models" aria-label="模型与推理等级" data-pane="root" hidden><div id="model-header"><span id="model-title" class="small muted"></span><button id="model-back" aria-label="返回模型与推理等级" hidden></button><div id="model-agent-switch" role="group" aria-label="执行器" hidden><button id="model-use-chat" aria-pressed="false">Chat</button><button id="model-use-agent" aria-pressed="false">Agent</button></div></div><input id="model-search" placeholder="搜索模型…" aria-label="搜索模型" hidden><div id="model-list" role="menu"></div></section>
+<section id="agent-directories" class="agent-control-menu" role="menu" aria-label="工作目录" hidden></section>
 <section id="agent-permissions" class="agent-control-menu" role="menu" aria-label="Agent 权限" hidden></section>
 <section id="references" aria-label="引用的标签页" hidden></section>
 </body></html>

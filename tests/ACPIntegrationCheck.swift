@@ -680,6 +680,15 @@ enum ACPIntegrationCheck {
         panel.contentView = RootHostingView(rootView: RootView(store: store).defaultAppStorage(uiDefaults))
         panel.bindTabFocus(to: store); panel.makeKeyAndOrderFront(nil)
         let fixture = HomePageFixture(store: store, panel: panel)
+        func openDirectoryPicker(_ web: WKWebView) async throws {
+            try await fixture.click("#agent-directory", web: web)
+            try await AIChatPageSelfCheck.check(web, """
+                (()=>{const button=document.getElementById('agent-directory').getBoundingClientRect(),
+                  menu=document.getElementById('agent-directories').getBoundingClientRect();
+                  return Math.min(Math.abs(button.top-menu.bottom-6),Math.abs(menu.top-button.bottom-6))<1;})()
+                """, "目录菜单未贴着按钮")
+            try await fixture.click("[data-choose-directory]", web: web)
+        }
         let home = try await fixture.home()
         try await fixture.click("[data-action='chat']", web: home)
         let web = try await AIChatPageSelfCheck.ready(panel), uiOwner = store.chatOwner
@@ -742,11 +751,11 @@ enum ACPIntegrationCheck {
             presentedDirectory = true; done(nil)
         }
         try await AIChatPageSelfCheck.waitFor(web, "!document.getElementById('agent-directory').hidden")
-        try await fixture.click("#agent-directory", web: web)
+        try await openDirectoryPicker(web)
         try await AISelfCheck.wait { presentedDirectory }
         precondition(store.ai.sessions[uiOwner]?.agentDirectory == nil)
         chatBridge.presentDirectoryPanel = { _, _, done in done(directory.appendingPathComponent("alternate 工作区")) }
-        try await fixture.click("#agent-directory", web: web)
+        try await openDirectoryPicker(web)
         try await AISelfCheck.wait { store.ai.sessions[uiOwner]?.agentDirectory == directory.appendingPathComponent("alternate 工作区").path }
         try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: uiOwner) }
         try await AIChatPageSelfCheck.check(web, """
@@ -754,7 +763,7 @@ enum ACPIntegrationCheck {
                 document.getElementById('agent-directory').title.startsWith('当前对话工作目录')
             """, "工作目录按钮未显示会话覆盖目录")
         chatBridge.presentDirectoryPanel = { _, _, done in done(directory) }
-        try await fixture.click("#agent-directory", web: web)
+        try await openDirectoryPicker(web)
         try await AISelfCheck.wait { store.ai.sessions[uiOwner]?.agentDirectory == directory.path }
         try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: uiOwner) }
         print("PASS: real native WebKit directory-button click, directory-only panel contract, cancellation and selected path projection")
@@ -838,7 +847,10 @@ enum ACPIntegrationCheck {
             "document.querySelector('[data-agent-connection=\"ready\"]')?.textContent.includes('已连接') && !!document.querySelector('[data-agent-refresh]') && !document.querySelector('[data-agent-connect]')",
             "后台配置未自动显示或仍需手动连接")
         precondition(store.ai.sessions[uiOwner]?.messages.isEmpty == true)
-        try await AIChatPageSelfCheck.check(web, "!document.body.textContent.includes('Agent 默认')", "虚假的 Agent 默认模型仍在显示")
+        try await AIChatPageSelfCheck.check(web, """
+            ![document.getElementById('model-button'),document.getElementById('model-list')]
+                .some(element=>element.textContent.includes('Agent 默认'))
+            """, "虚假的 Agent 默认模型仍在显示")
         try await AIChatPageSelfCheck.clickDOM("[data-config-value='smart']", web: web)
         try await AISelfCheck.wait { !store.ai.configuringAgents.contains(uiOwner) }
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('model-button').textContent.includes('Smart')")
@@ -1331,7 +1343,7 @@ enum ACPIntegrationCheck {
             done(directory.appendingPathComponent("alternate 工作区"))
         }
         try await AIChatPageSelfCheck.waitFor(directoryWeb, "!document.getElementById('agent-directory').disabled")
-        try await fixture.click("#agent-directory", web: directoryWeb)
+        try await openDirectoryPicker(directoryWeb)
         try await AISelfCheck.wait { store.chatOwner != uiOwner }
         let directoryForkOwner = store.chatOwner
         try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: directoryForkOwner) }
@@ -1348,7 +1360,7 @@ enum ACPIntegrationCheck {
         }
         sidebarWeb.controller!.presentDirectoryPanel = { _, _, done in done(directory) }
         try await AIChatPageSelfCheck.waitFor(sidebarWeb, "!document.getElementById('agent-directory').disabled")
-        try await fixture.click("#agent-directory", web: sidebarWeb)
+        try await openDirectoryPicker(sidebarWeb)
         try await AISelfCheck.wait { store.chatOwner != directoryForkOwner }
         let sidebarOwner = store.chatOwner
         try await AISelfCheck.wait { !store.ai.isConfiguringAgent(for: sidebarOwner) }
@@ -1359,7 +1371,7 @@ enum ACPIntegrationCheck {
         let currentSidebarWeb = try await AIChatPageSelfCheck.ready(panel)
         currentSidebarWeb.controller!.presentDirectoryPanel = nativeDirectoryPanel
         try await AIChatPageSelfCheck.waitFor(currentSidebarWeb, "!document.getElementById('agent-directory').disabled")
-        try await fixture.click("#agent-directory", web: currentSidebarWeb)
+        try await openDirectoryPicker(currentSidebarWeb)
         try await AISelfCheck.wait { panel.attachedSheet is NSOpenPanel }
         let nativePicker = panel.attachedSheet as! NSOpenPanel
         precondition(nativePicker.isVisible && nativePicker.canChooseDirectories && !nativePicker.canChooseFiles)
@@ -1368,7 +1380,7 @@ enum ACPIntegrationCheck {
         precondition(store.chatOwner == sidebarOwner && store.ai.provider(for: sidebarOwner).agent?.directory == directory.path)
         var delayedDirectory: ((URL?) -> Void)?
         currentSidebarWeb.controller!.presentDirectoryPanel = { _, _, done in delayedDirectory = done }
-        try await fixture.click("#agent-directory", web: currentSidebarWeb)
+        try await openDirectoryPicker(currentSidebarWeb)
         try await AISelfCheck.wait { delayedDirectory != nil }
         store.openChat(owner: directOwner)
         delayedDirectory?(directory.appendingPathComponent("alternate 工作区"))
