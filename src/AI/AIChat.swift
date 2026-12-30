@@ -543,19 +543,9 @@ final class AIController: ObservableObject {
         var destination = owner
         if let original = sessions[owner], original.hasContent {
             guard let id = forkConversation(original.id), var copy = conversations[id] else { return owner }
-            let messageIDs = Dictionary(uniqueKeysWithValues: zip(original.messages, copy.messages).map { ($0.id, $1.id) })
             copy.agentDirectory = directory; copy.agentOptions = []
             conversations[id] = copy
-            destination = resumeConversation(id, tab: UUID())
-            drafts[destination] = drafts[owner]
-            draftFiles[destination] = draftFiles[owner]
-            draftReferences[destination] = draftReferences[owner]
-            draftClosedReferences[destination] = draftClosedReferences[owner]
-            if let quote = draftQuotes[owner] {
-                draftQuotes[destination] = AIQuote(messageID: quote.messageID.map { messageIDs[$0] ?? $0 },
-                    text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
-            }
-            self[composerSelection: destination] = self[composerSelection: owner]
+            destination = openConversationCopy(copy, from: owner)
         } else {
             if sessions[owner] == nil { sessions[owner] = AISession(providerID: provider.id) }
             if let id = sessions[owner]?.id { agents.removeValue(forKey: id)?.close() }
@@ -564,6 +554,43 @@ final class AIController: ObservableObject {
         }
         saveConversations()
         return destination
+    }
+    private func openConversationCopy(_ copy: AISession, from owner: UUID) -> UUID {
+        let destination = resumeConversation(copy.id, tab: UUID())
+        drafts[destination] = drafts[owner]
+        draftFiles[destination] = draftFiles[owner]
+        draftReferences[destination] = draftReferences[owner]
+        draftClosedReferences[destination] = draftClosedReferences[owner]
+        if let quote = draftQuotes[owner] {
+            let sourceMessages = sessions[owner]?.messages ?? []
+            let copiedMessages = copy.migrationSourceID == nil ? sourceMessages : sourceMessages.filter(\.isVisibleInTranscript)
+            let messageIDs = Dictionary(uniqueKeysWithValues: zip(copiedMessages, copy.messages).map { ($0.id, $1.id) })
+            draftQuotes[destination] = AIQuote(messageID: quote.messageID.flatMap { messageIDs[$0] ?? (copy.migrationSourceID == nil ? $0 : nil) },
+                text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
+        }
+        self[composerSelection: destination] = self[composerSelection: owner]
+        return destination
+    }
+    func canMigrateConversation(for owner: UUID) -> Bool {
+        guard let session = sessions[owner], session.hasContent, session.isArchived != true, !session.isExecuting,
+              !damaged, !damagedArchive, removedAgent(for: owner) == nil else { return false }
+        return !isConfiguringAgent(for: owner) && !isRewindingAgent(owner) && !goalIsRunning(owner) &&
+            subagentRequests[owner]?.isEmpty != false && pendingEdits[owner] == nil && queuedMessages[owner]?.isEmpty != false
+    }
+    func canMigrate(to provider: AIConfiguration) -> Bool {
+        if let agent = provider.agent { return agent.enabled }
+        return provider.endpoint != nil && keyedProviders.contains(provider.id) && !provider.models.isEmpty
+    }
+    func migrateConversation(for owner: UUID, to id: UUID, model: String) -> UUID? {
+        guard canMigrateConversation(for: owner), let source = sessions[owner],
+              let target = providers.first(where: { $0.id == id }), canMigrate(to: target),
+              (provider(for: owner).agent == nil) != (target.agent == nil),
+              target.agent == nil ? target.models.contains(model) : model.isEmpty,
+              let copy = conversationCopy(source.id, using: target, migrationModel: model) else { return nil }
+        conversations[copy.id] = copy
+        _ = openConversationCopy(copy, from: owner)
+        saveConversations()
+        return copy.id
     }
     func model(for tab: UUID) -> String {
         let value = provider(for: tab)
@@ -1653,6 +1680,8 @@ final class AIController: ObservableObject {
         if edit.fork {
             conversations[original.id] = original
             revised.id = UUID(); revised.updated = Date(); revised.error = nil
+            revised.migrationSourceID = nil
+            revised.migrationNoticeDismissed = nil
             revised.summaryTitle = String(original.title.prefix(17)) + " 副本"
             revised.titleAttempted = true; revised.isArchived = false; revised.isPinned = false
         }
@@ -1743,6 +1772,9 @@ final class AIController: ObservableObject {
             session.titleAttempted = true
         }
     }
+    func dismissMigrationNotice(for id: UUID) {
+        updateConversations([id]) { if $0.migrationSourceID != nil { $0.migrationNoticeDismissed = true } }
+    }
     func pinConversations(_ ids: Set<UUID>, pinned: Bool) {
         updateConversations(ids) { session in
             if session.isArchived != true { session.isPinned = pinned }
@@ -1769,6 +1801,12 @@ final class AIController: ObservableObject {
     }
     @discardableResult
     func forkConversation(_ id: UUID, through messageID: UUID? = nil, using replacement: AIConfiguration? = nil) -> UUID? {
+        guard let copy = conversationCopy(id, through: messageID, using: replacement) else { return nil }
+        conversations[copy.id] = copy; saveConversations()
+        return copy.id
+    }
+    private func conversationCopy(_ id: UUID, through messageID: UUID? = nil,
+                                  using replacement: AIConfiguration? = nil, migrationModel: String? = nil) -> AISession? {
         guard var copy = sessions.values.first(where: { $0.id == id }) ?? conversations[id] else { return nil }
         guard replacement != nil ||
             AIHistoryGroup.removedAgentID(for: copy, providers: providers, removedAgents: removedAgents) == nil else { return nil }
@@ -1789,19 +1827,35 @@ final class AIController: ObservableObject {
             copy.acpChildren = nil
         }
         copy.finishActivity(searchStatus: "搜索已中断")
-        copy.summaryTitle = String(copy.title.prefix(17)) + " 副本"; copy.titleAttempted = true; copy.isArchived = false; copy.isPinned = false
+        copy.migrationSourceID = migrationModel == nil ? nil : id
+        copy.migrationNoticeDismissed = nil
+        copy.summaryTitle = migrationModel == nil ? String(copy.title.prefix(17)) + " 副本" : copy.title
+        if let migrationModel, let replacement {
+            copy.messages.removeAll { !$0.isVisibleInTranscript }
+            copy.model = migrationModel
+            copy.reasoningEffort = resolvedReasoningEffort(provider: replacement, model: migrationModel)
+            copy.userActivity = copy.updated
+        }
+        copy.titleAttempted = true; copy.isArchived = false; copy.isPinned = false
         let messageIDs = Dictionary(uniqueKeysWithValues: copy.messages.map { ($0.id, UUID()) })
         if let goalMessageID, let remapped = messageIDs[goalMessageID] { copy.goal?.messageID = remapped }
         else { copy.goal = nil }
         for index in copy.messages.indices {
             copy.messages[index].id = messageIDs[copy.messages[index].id]!
+            if migrationModel != nil {
+                copy.messages[index].researchTasks = copy.messages[index].displayedResearchTasks
+                copy.messages[index].toolRounds = nil
+                copy.messages[index].responseText = nil
+                copy.messages[index].acpRewindPoint = nil
+                copy.messages[index].acpMessageID = nil
+                copy.messages[index].acpDirected = nil
+            }
             if let quote = copy.messages[index].quote {
                 copy.messages[index].quote = AIQuote(messageID: quote.messageID.map { messageIDs[$0] ?? $0 },
                     text: quote.text, page: quote.page, sourceRange: quote.sourceRange)
             }
         }
-        conversations[copy.id] = copy; saveConversations()
-        return copy.id
+        return copy
     }
     func seedPreview(answer: String? = nil, sources: [AISearchSource] = [], references: [AIPageReference] = [],
                      researchTasks: [AIResearchTaskSummary]? = nil, generating: Bool = false) {
@@ -2175,7 +2229,8 @@ final class AIController: ObservableObject {
                     slashCommand: slashCommand, attachments: attachments,
                     pages: AIBrowserAccess(references: toolReferences, referenceIDs: referenceIDs, available: available, store: self.browserStore,
                         snapshots: snapshots, referencedURLs: registry.compactMap(\.url), documentTokens: tokens),
-                    assistant: self.sessions[tab]!.messages.last!, goal: activeGoal, goalRun: goalID != nil)
+                    assistant: self.sessions[tab]!.messages.last!, goal: activeGoal, goalRun: goalID != nil,
+                    migrated: self.sessions[tab]?.migrationSourceID != nil)
                 self.browserAccess[tab] = input.pages
                 defer {
                     input.pages.invalidate()

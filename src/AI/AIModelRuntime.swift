@@ -20,6 +20,7 @@ struct AITurnInput {
     let assistant: AIMessage
     var goal: String? = nil
     var goalRun = false
+    var migrated = false
 }
 
 enum AIExecutionEvent {
@@ -95,7 +96,8 @@ final class AIModelRuntime {
     }
 
     static func replayHistory(_ input: [AIMessage], protocol apiProtocol: AIProtocol,
-                              budget: Int = historyBudget, countingTokens: Bool = false) throws -> [[String: Any]] {
+                              budget: Int = historyBudget, countingTokens: Bool = false,
+                              onSelection: ((Int) -> Void)? = nil) throws -> [[String: Any]] {
         func entry(_ message: AIMessage, text: String, files: [AIAttachment]) -> [[String: Any]] {
             var text = text
             if let sources = message.searchSources, !sources.isEmpty {
@@ -168,6 +170,7 @@ final class AIModelRuntime {
             remaining -= extra
             return replay
         }
+        onSelection?(selected.count)
         return fragments.reversed().flatMap { $0 }
     }
 
@@ -368,7 +371,11 @@ final class AIModelRuntime {
         }
         if let retryHistoryBudget { historyBudget = min(historyBudget, retryHistoryBudget) }
         let history = try Self.replayHistory(input.history, protocol: configuration.apiProtocol,
-                                             budget: historyBudget, countingTokens: countingTokens)
+                                             budget: historyBudget, countingTokens: countingTokens) { retained in
+            guard input.migrated else { return }
+            assistant.agentNotice = retained == input.history.count ? nil :
+                (retained == 0 ? "历史超出上下文预算，本次仅发送新消息。" : "历史超出上下文预算，本次带入最近 \(retained) 条消息。")
+        }
         let messageKey = configuration.apiProtocol == .responses ? "input" : "messages"
         if var payload = body[messageKey] as? [[String: Any]] {
             payload.insert(contentsOf: history, at: configuration.apiProtocol == .openAI ? 2 : 0)

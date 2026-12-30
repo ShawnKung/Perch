@@ -404,6 +404,12 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentConnectionError"] = connection.error ?? ""
         state["agentConfiguring"] = ai.isConfiguringAgent(for: owner) || ai.isRewindingAgent(owner)
         state["newConversation"] = !value.hasContent
+        state["canMigrate"] = child == nil && acpChild == nil && fileTask == nil &&
+            referencePreparation == nil && ai.canMigrateConversation(for: owner)
+        if let source = value.migrationSourceID {
+            state["migrated"] = value.migrationNoticeDismissed != true
+            state["migrationSource"] = ai.conversations[source] == nil ? "" : source.uuidString
+        }
         if provider.agent == nil, let options = provider.reasoning(for: ai.model(for: owner)) {
             state["reasoningLevels"] = options.levels.map { ["value": $0, "name": $0] }
             state["reasoningEffort"] = ai.reasoningEffort(for: owner) ?? ""
@@ -475,7 +481,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["revealWidth"] = store.settings.aiRevealWidth
         state["expandTaskProcess"] = store.settings.aiExpandTaskProcess
         state["providers"] = ai.providers.map { ["id": $0.id.uuidString, "name": $0.name,
-            "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil] as [String: Any] }
+            "models": $0.agent == nil ? $0.models : [], "agent": $0.agent != nil,
+            "migrationTarget": ai.canMigrate(to: $0)] as [String: Any] }
         state["chatAgents"] = ai.providers.filter { $0.agent?.enabled == true }.map {
             ["id": $0.id.uuidString, "name": $0.name, "brand": $0.agent?.iconPreset ?? ""]
         }
@@ -1074,6 +1081,20 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             if let id, let question = body["question"] as? String { ai.updateQueuedMessage(id, question: question, tab: owner) }
         case "model":
             if let id, let model = body["model"] as? String { ai.selectModel(model, provider: id, tab: owner) }
+        case "migrateConversation":
+            guard fileTask == nil, referencePreparation == nil,
+                  let id, let model = body["model"] as? String,
+                  let destination = ai.migrateConversation(for: owner, to: id, model: model) else {
+                fail(PerchError("暂时无法迁移，请检查会话状态和目标配置。"))
+                return
+            }
+            if fullPage { store.openChat(conversation: destination, sourceTabID: sourceTabID) }
+            else { store.openSidebarConversation(destination, tabID: sourceTabID) }
+        case "migrationSource":
+            guard let source = session.migrationSourceID, ai.conversations[source] != nil else { return }
+            if fullPage { store.openChat(conversation: source, sourceTabID: sourceTabID) }
+            else { store.openSidebarConversation(source, tabID: sourceTabID) }
+        case "dismissMigrationNotice": ai.dismissMigrationNotice(for: session.id)
         case "chatExecutor":
             if body["mode"] as? String == "chat" { ai.selectNewChatExecutor(nil, tab: owner) }
             else if let id { ai.selectNewChatExecutor(id, tab: owner) }

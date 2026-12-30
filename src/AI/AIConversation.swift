@@ -264,6 +264,8 @@ struct AISession: Codable, Identifiable {
     var agentBinding: ACPSessionBinding?
     var agentDirectory: String?
     var acpChildren: [ACPChildSession]?
+    var migrationSourceID: UUID?
+    var migrationNoticeDismissed: Bool?
     var goal: AIGoal?
     // Cached only for the live connection; the Agent owns persisted selections.
     var agentOptions: [ACPConfigOption] = []
@@ -284,7 +286,7 @@ struct AISession: Codable, Identifiable {
         } == true)
     }
     // A request cannot resume after the application exits.
-    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren, goal }
+    enum CodingKeys: String, CodingKey { case id, updated, userActivity, messages, error, origin, summaryTitle, titleAttempted, isArchived, isPinned, webPageURLs, pageReferences, readingPosition, searchChoice, searchEnabled, providerID, model, reasoningEffort, agentBinding, agentDirectory, acpChildren, migrationSourceID, migrationNoticeDismissed, goal }
     mutating func finishActivity(searchStatus: String) {
         phase = nil
         if let index = messages.indices.last, let tasks = messages[index].researchTasks {

@@ -188,6 +188,8 @@ def agent():
             turns += 1
             (saved / current).write_text(str(turns))
             prompt = "\n".join(c.get("text", "") for c in params["prompt"])
+            if any(c.get("text") == "Migration followup" for c in params["prompt"]):
+                assert "Chat received Agent history" in prompt, prompt
             if any(content.get("text") == "fork followup" for content in params["prompt"]):
                 message_id, cursor_id = f"prompt-{turns}", f"before-{turns}"
                 cursors[current, cursor_id] = turns - 1
@@ -370,6 +372,22 @@ def agent():
 
 
 class Page(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert request["model"] == "migration-fixture", request["model"]
+        assert any(m["role"] == "assistant" and "Agent turn 3 verified" in m["content"]
+                   for m in request["messages"]), request["messages"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in ({"choices": [{"delta": {"content": "Chat received Agent history"}}]},
+                      {"choices": [{"delta": {}, "finish_reason": "stop"}]}):
+            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
     def do_GET(self):
         body = b"<html><title>Synthetic page</title><body>Synthetic browser content</body></html>"
         self.send_response(200)

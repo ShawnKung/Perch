@@ -303,6 +303,21 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list button:has(>.perch-model-icon){gap:8px}
 .model-setting>.icon{flex:none;width:12px;height:12px}
 #model-list button[role=menuitemradio] .icon{margin-left:auto;flex:none;width:14px;height:14px}
+.migration-choice .perch-agent-icon{--agent-icon-slot:18px;--agent-icon-size:15px}
+.migration-confirm{padding:5px 6px 4px}
+.migration-confirm p{margin:5px 0 12px;line-height:1.55}
+.migration-model{margin-top:4px;overflow-wrap:anywhere}
+.migration-actions{display:flex;gap:6px}
+#model-list .migration-actions button{flex:1;min-width:0;min-height:32px;padding:5px 8px;justify-content:center;text-align:center;border:1px solid var(--perch-line)}
+#model-list .migration-actions .migration-accept{background:var(--perch-accent);color:white;border-color:transparent}
+#model-list .migration-actions .migration-accept.hovered:not(:disabled){background:color-mix(in srgb,var(--perch-accent) 87%,var(--ink))}
+#migration-notice{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .18s ease,opacity .15s ease}
+#migration-notice[data-visible=true]{grid-template-rows:1fr;opacity:1}
+#migration-clip{overflow:hidden;min-height:0}
+#migration-status{margin-bottom:8px;gap:5px;padding:2px 5px 2px 8px;border:1px solid var(--perch-line);border-radius:8px;background:var(--perch-hover)}
+#migration-source{flex:none;padding:3px 5px;color:var(--perch-accent)}
+#migration-dismiss{flex:none;color:var(--muted)}
+#migration-dismiss .icon{width:13px;height:13px}
 .agent-control-menu{position:fixed;z-index:50;width:min(294px,calc(100vw - 24px));max-height:var(--model-space,100vh);padding:6px;border:1px solid var(--perch-line);border-radius:11px;background:var(--paper);box-shadow:0 3px 15px #0002;overflow:auto;scrollbar-width:none;overscroll-behavior:contain}
 .agent-control-menu::-webkit-scrollbar{display:none}
 .agent-control-menu .menu-heading{padding:4px 8px;color:var(--muted)}
@@ -730,6 +745,7 @@ body.sidebar #composer{height:auto}
 <div id="acp-child-permission" class="agent-permission" hidden></div>
 <div class="row small"><span class="grow muted" id="acp-child-mode"></span><button id="acp-child-stop" type="button" hidden>停止子 Agent</button></div>
 </div>
+<div id="migration-notice" inert><div id="migration-clip"><div id="migration-status" class="row small"><span class="grow muted">已迁移 · 可见历史已带入</span><button id="migration-source" type="button">查看原对话</button><button id="migration-dismiss" class="icon-button" type="button" aria-label="关闭迁移提示" title="关闭迁移提示"></button></div></div></div>
 <div id="composer-box">
 <div id="editing" class="row" hidden><span id="edit-label" class="grow muted"></span><button id="cancel-edit" type="button" aria-keyshortcuts="Escape">取消 <kbd>Esc</kbd></button></div>
 <div id="draft-items"></div>

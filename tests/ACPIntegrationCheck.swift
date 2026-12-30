@@ -74,6 +74,64 @@ enum ACPIntegrationCheck {
         print("PASS: an unavailable legacy Traex session can change permission without losing the local draft")
     }
 
+    private static func migration(_ ai: AIController, sourceOwner: UUID, source: AISession, endpoint: String) async throws {
+        let previousProvider = ai.configuration.id
+        defer { ai.select(previousProvider) }
+        let direct = AIConfiguration(provider: .custom, baseURL: endpoint + "/v1", model: "migration-fixture")
+        precondition(ai.save(direct, key: "synthetic-key"))
+        let agentID = ai.provider(for: sourceOwner).id
+        ai.drafts[sourceOwner] = "Draft to carry"
+        ai.draftQuotes[sourceOwner] = AIQuote(messageID: source.messages.last!.id, text: source.messages.last!.text)
+        let chatID = ai.migrateConversation(for: sourceOwner, to: direct.id, model: direct.model)!
+        let chatOwner = ai.resumeConversation(chatID, tab: UUID())
+        let chat = ai.sessions[chatOwner]!
+        precondition(chat.migrationSourceID == source.id && chat.title == source.title && chat.agentBinding == nil)
+        precondition(chat.messages.map(\.text) == source.messages.map(\.text) &&
+                     Set(chat.messages.map(\.id)).isDisjoint(with: source.messages.map(\.id)))
+        precondition(ai.drafts[chatOwner] == "Draft to carry" && ai.draftQuotes[chatOwner]?.messageID == chat.messages.last!.id)
+        let decoded = try JSONDecoder().decode(AISession.self, from: JSONEncoder().encode(chat))
+        precondition(decoded.migrationSourceID == source.id)
+        ai.dismissMigrationNotice(for: chatID)
+        precondition(ai.sessions[chatOwner]?.migrationNoticeDismissed == true)
+        precondition(ai.conversations[chatID]?.migrationNoticeDismissed == true)
+        precondition(ai.editMessage(chat.messages.first!.id, tab: chatOwner) != nil)
+        precondition(!ai.canMigrateConversation(for: chatOwner))
+        ai.cancelEditing(chatOwner)
+        ai.setSearchEnabled(false, tab: chatOwner)
+        ai.draftQuotes[chatOwner] = nil
+        precondition(ai.send("Continue in Chat", tab: chatOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait { ai.sessions[chatOwner]?.requestID == nil }
+        precondition(ai.sessions[chatOwner]?.messages.last?.text == "Chat received Agent history",
+                     ai.sessions[chatOwner]?.error ?? "Missing Chat response")
+        precondition(ai.sessions[sourceOwner]?.agentBinding == source.agentBinding)
+        precondition(ai.migrateConversation(for: chatOwner, to: direct.id, model: direct.model) == nil)
+        let returnedID = ai.migrateConversation(for: chatOwner, to: agentID, model: "")!
+        let returnedOwner = ai.resumeConversation(returnedID, tab: UUID())
+        precondition(ai.sessions[returnedOwner]?.migrationSourceID == chatID)
+        precondition(ai.sessions[returnedOwner]?.messages.last?.text == "Chat received Agent history")
+        ai.draftQuotes[returnedOwner] = nil
+        precondition(ai.send("Migration followup", tab: returnedOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait { ai.sessions[returnedOwner]?.requestID == nil }
+        let returned = ai.sessions[returnedOwner]!
+        precondition(returned.messages.last?.text == "Agent turn 1 verified · copied context")
+        precondition(returned.agentBinding?.sessionID != source.agentBinding?.sessionID)
+        precondition(ai.send("Migration second turn", tab: returnedOwner, browser: nil, usePage: false))
+        try await AISelfCheck.wait { ai.sessions[returnedOwner]?.requestID == nil }
+        precondition(ai.sessions[returnedOwner]?.messages.last?.text == "Agent turn 2 verified" &&
+                     ai.drafts[sourceOwner] == "Draft to carry")
+        ai.drafts[sourceOwner] = nil
+        ai.draftQuotes[sourceOwner] = nil
+        let file = AIAttachment(name: "fixture.png", data: Data([1]), text: nil, mime: "image/png")
+        let bounded = ACPRuntime.copiedHistory([
+            AIMessage(role: "user", text: String(repeating: "早", count: 100)),
+            AIMessage(role: "user", text: "Recent question", attachments: [file]),
+            AIMessage(role: "assistant", text: "Recent answer")
+        ], supportsImages: false, textBudget: 180)
+        precondition(bounded.text.contains("Recent answer") && bounded.text.contains("fixture.png") &&
+                     !bounded.text.contains("早") && bounded.files.isEmpty && bounded.notice?.contains("最近 2 条") == true)
+        print("PASS: bidirectional migration preserves source binding and drafts, and sends bounded context once to a fresh Agent session")
+    }
+
     static func errorGuidance() {
         let missing = "Internal error: turn failed: llm-deepseek: no API key for provider route synthetic-secret"
         let variable = "Internal error: turn failed: unknown prompt variable synthetic-secret in section deployment:persona-suffix"
@@ -374,6 +432,7 @@ enum ACPIntegrationCheck {
         precondition(fork.messages.last?.text == "Agent turn 1 verified · copied context")
         precondition(fork.agentBinding != continued.agentBinding)
         precondition(fork.agentOptions.first(where: { $0.id == "model" })?.currentValue == "smart")
+        try await migration(restored, sourceOwner: owner, source: continued, endpoint: pageURL)
         let editIDs = Set(restored.conversations.keys)
         let editTitle = fork.title
         precondition(restored.editMessage(fork.messages[2].id, tab: forkOwner) == nil)
@@ -821,7 +880,7 @@ enum ACPIntegrationCheck {
               return !toggle.hidden && toggle.querySelectorAll('button').length===2 && Math.abs(t.right-h.right)<1 &&
                 document.getElementById('model-use-agent').getAttribute('aria-pressed')==='true' &&
                 !document.querySelector('[data-agent-provider]') &&
-                document.getElementById('model-title').textContent.includes('（当前）');})()
+                document.getElementById('model-title').textContent==='\(uiAgent.name)';})()
             """, "执行器切换未收敛到弹窗右上角小开关")
         let emptyID = store.ai.sessions[uiOwner]?.id
         try await AIChatPageSelfCheck.clickDOM("#model-use-chat", web: web)
@@ -913,11 +972,36 @@ enum ACPIntegrationCheck {
         precondition(store.ai.sessions[uiOwner]?.id == establishedID && store.ai.provider(for: uiOwner).id == uiAgent.id)
         try await fixture.click("#model-button", web: web)
         try await AIChatPageSelfCheck.check(web, """
-            document.getElementById('model-agent-switch').hidden && !document.querySelector('[data-agent-provider]') &&
+            !document.getElementById('model-agent-switch').hidden && !document.querySelector('[data-agent-provider]') &&
                 ![...document.querySelectorAll('#model-list .model-group')].some(e=>e.textContent==='Chat'||e.textContent==='Second fixture Agent')
-            """, "已有会话仍能切换执行器")
-        try await fixture.click("#model-button", web: web)
+            """, "已有会话应通过分段菜单进入迁移")
+        try await AIChatPageSelfCheck.clickDOM("#model-use-chat", web: web)
+        try await AIChatPageSelfCheck.check(web,
+            "document.querySelector('#model-list').firstElementChild.textContent.startsWith('一次性迁移')",
+            "迁移提示未置于列表顶部")
+        try await AIChatPageSelfCheck.clickDOM(".migration-choice", label: "fixture", web: web)
+        try await AIChatPageSelfCheck.check(web,
+            "getComputedStyle(document.querySelector('.migration-accept')).justifyContent==='center'",
+            "迁移确认按钮文案未居中")
+        try await AIChatPageSelfCheck.clickDOM(".migration-actions button", label: "取消", web: web)
+        precondition(store.ai.sessions[uiOwner]?.id == establishedID && store.ai.provider(for: uiOwner).id == uiAgent.id)
         try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('models').hidden")
+        try await AIChatPageSelfCheck.type("Keep this draft", fixture: fixture, web: web)
+        try await AISelfCheck.wait { store.ai.drafts[uiOwner] == "Keep this draft" }
+        try await AIChatPageSelfCheck.clickDOM("#model-button", web: web)
+        try await AIChatPageSelfCheck.clickDOM("#model-use-chat", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".migration-choice", label: "fixture", web: web)
+        try await AIChatPageSelfCheck.clickDOM(".migration-accept", web: web)
+        try await AISelfCheck.wait { store.chatOwner != uiOwner }
+        try await AIChatPageSelfCheck.waitFor(web, """
+            !document.getElementById('migration-notice').inert &&
+                document.getElementById('composer').textContent==='Keep this draft' &&
+                !document.getElementById('search-enabled').hidden
+            """)
+        try await AIChatPageSelfCheck.clickDOM("#migration-source", web: web)
+        try await AISelfCheck.wait { store.chatOwner == uiOwner }
+        try await AIChatPageSelfCheck.waitFor(web, "document.getElementById('migration-notice').inert")
+        store.ai.updateUserDraft("", owner: uiOwner)
         try await AIChatPageSelfCheck.check(web, "document.getElementById('search-enabled').hidden", "Agent must own search policy")
         print("PASS: native WebKit permission button, stale permission rejection, Agent search UI")
 

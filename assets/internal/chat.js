@@ -4,7 +4,7 @@
   const scroll = $('scroll'), messages = $('messages'), composer = $('composer');
   let state = null, revision = 0, composing = false, mention = null, mentionIndex = 0, focus = '';
   let droppingFiles = false;
-  let modelPane = 'root', pendingModelChoice = null, paneAnimation;
+  let modelPane = 'root', pendingModelChoice = null, migrationTarget = null, paneAnimation;
   const popupOpen = window.perchPopupOpen, fadePopup = window.perchFadePopup;
   let followsBottom = true, anchor = null, applying = false, lastUser = '', edit = '';
   let restoredLayout = '';
@@ -225,7 +225,7 @@
     const caret=icon('caret');caret.classList.add('toolbar-caret');$(id).append(caret);
   }
   $('agent-permission-mode').prepend(icon('shield'));
-  $('agent-permission-mode').append(permissionCaret);
+  $('migration-dismiss').append(icon('close'));
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
   const parseTimestamp = value => { const ms = Date.parse(value || ''); return Number.isFinite(ms) ? ms : null; };
   const formatDuration = seconds => {
@@ -2413,6 +2413,7 @@
     fadePopup(menu,false,{immediate});
     if (menu.contains(hoveredToolbarChoice)) updateToolbarHover(null);
     pendingModelChoice=null;
+    migrationTarget=null;
     if(restoreFocus)$('model-button').focus();
   }
   function showModelPane(pane) {
@@ -2436,6 +2437,7 @@
   };
   function returnToModelSettings() {
     if(!popupOpen($('models')))return;
+    if(modelPane==='migration-confirm') {showModelPane('migration');return;}
     const pane=modelPane;showModelPane('root');
     [...$('model-list').querySelectorAll('[data-model-pane]')].find(b=>b.dataset.modelPane===pane)?.focus();
   }
@@ -2448,10 +2450,67 @@
     send('model',{id:provider.id,model:provider.agent?'':model});
     showModelPane('root');
   }
-  $('model-use-chat').onclick = () => switchExecutor(state.providers.find(p=>p.id===lastDirect&&!p.agent&&p.models.length)||
-    state.providers.find(p=>!p.agent&&p.models.length));
-  $('model-use-agent').onclick = () => switchExecutor(state.providers.find(p=>p.id===lastAgent&&p.agent)||
-    state.providers.find(p=>p.agent));
+  const migrationChoices = () => state.providers.filter(p=>p.migrationTarget && !!p.agent!==!!state.agent);
+  function useExecutor(agent) {
+    if(!!state.agent===agent) {
+      if(modelPane!=='root')showModelPane('root');
+      return;
+    }
+    if(!state.newConversation) {
+      if(state.canMigrate)showModelPane('migration');
+      return;
+    }
+    switchExecutor(agent
+      ? state.providers.find(p=>p.id===lastAgent&&p.agent&&p.migrationTarget)||state.providers.find(p=>p.agent&&p.migrationTarget)
+      : state.providers.find(p=>p.id===lastDirect&&!p.agent&&p.models.length)||state.providers.find(p=>!p.agent&&p.models.length));
+  }
+  $('model-use-chat').onclick = () => useExecutor(false);
+  $('model-use-agent').onclick = () => useExecutor(true);
+  $('migration-source').onclick = () => send('migrationSource');
+  $('migration-dismiss').onclick = () => {composer.focus({preventScroll:true});send('dismissMigrationNotice');};
+  function renderMigration(list) {
+    if(modelPane==='migration-confirm') {
+      const {provider,model}=migrationTarget;
+      const name=provider.agent?provider.name:'Chat';
+      const confirm=node('div','migration-confirm');
+      const heading=node('div','row');
+      const marker=node('span','perch-agent-icon');
+      marker.dataset.brand=provider.agent?state.chatAgents.find(a=>a.id===provider.id)?.brand||'custom':'chat';
+      marker.setAttribute('aria-hidden','true');
+      heading.append(marker,node('strong','',`迁移到 ${name} 继续？`));
+      confirm.append(heading);
+      if(model)confirm.append(node('div','small muted migration-model',model));
+      confirm.append(node('p','small muted','新建对话，保留原对话。可见历史与草稿会带过去，历史按目标的上下文容量和附件能力发送。'));
+      const actions=node('div','migration-actions');
+      const accept=button('迁移并继续',()=>{
+        if(!state.canMigrate)return;
+        closeModels();
+        send('migrateConversation',{id:provider.id,model});
+      });
+      accept.className='migration-accept';accept.disabled=!state.canMigrate;
+      actions.append(button('取消',()=>closeModels(true)),accept);
+      confirm.append(actions);list.append(confirm);
+      return;
+    }
+    list.append(node('div','model-group small muted','一次性迁移：带入可见历史并新建对话，原对话保留。'));
+    if(!migrationChoices().length)list.append(node('div','model-group small muted','没有可用的迁移目标。'));
+    for(const provider of migrationChoices()) {
+      if(!provider.agent)list.append(node('div','model-group small muted',provider.name));
+      for(const model of provider.agent?['']:provider.models) {
+        const choice=button('',()=>{
+          migrationTarget={provider,model};
+          showModelPane('migration-confirm');
+        },'model-setting migration-choice');
+        choice.setAttribute('role','menuitem');
+        choice.disabled=!state.canMigrate;
+        const brand=state.chatAgents.find(a=>a.id===provider.id)?.brand;
+        const marker=provider.agent?node('span','perch-agent-icon'):window.perchModelIcon(model);
+        if(provider.agent)marker.dataset.brand=brand||'custom';
+        choice.append(marker,node('span','grow truncate',model||provider.name),icon('chevron'));
+        list.append(choice);
+      }
+    }
+  }
   function chooseAgentOption(option,value) {
     pendingModelChoice={option,value,provider:state.providerID,owner:state.owner};
     send('agentConfig',{option,value});
@@ -2465,30 +2524,39 @@
       if(choice.provider!==state.providerID||choice.owner!==state.owner||state.error)pendingModelChoice=null;
       else if(option?.currentValue===choice.value){pendingModelChoice=null;returnToModelSettings();return;}
     }
-    if(!['root','model','reasoning'].includes(modelPane)&&!(state.agentOptions||[]).some(o=>'option:'+o.id===modelPane))modelPane='root';
+    if(!['root','model','reasoning','migration','migration-confirm'].includes(modelPane)&&!(state.agentOptions||[]).some(o=>'option:'+o.id===modelPane))modelPane='root';
+    if(modelPane==='migration-confirm'&&!migrationChoices().some(p=>p.id===migrationTarget?.provider.id &&
+      (p.agent||p.models.includes(migrationTarget.model))))modelPane='migration';
     if(modelPane==='reasoning'&&(state.agent||!state.reasoningLevels?.length))modelPane='root';
     const menu=$('models'), list=$('model-list'), height=menu.offsetHeight;
     const query = $('model-search').value.trim().toLocaleLowerCase();
-    const contentSignature=signature([modelPane,query,state.providers,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.agentRebind,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
+    const contentSignature=signature([modelPane,query,state.providers,state.chatAgents,state.canMigrate,migrationTarget,state.providerID,state.model,state.agentOptions,state.agentConfiguring,state.agentConnection,state.agentConnectionError,state.agentRebind,state.busy,state.archived,state.newConversation,state.reasoningLevels,state.reasoningEffort]);
     const changed=menu.dataset.pane!==modelPane||list.signature!==contentSignature;
     if(changed){paneAnimation?.cancel();paneAnimation=null;menu.style.height='';}
     $('models').dataset.pane=modelPane;
-    $('model-back').hidden=modelPane==='root';
-    $('model-title').hidden=modelPane!=='root';
-    text($('model-title'),(state.agent?state.provider:'Chat')+'（当前）');
+    const segmented=modelPane==='root'||modelPane==='migration';
+    const migration=modelPane==='migration'||modelPane==='migration-confirm';
+    const destination=state.agent?'Chat':'Agent';
+    $('model-back').hidden=segmented;
+    $('model-title').hidden=!segmented;
+    text($('model-title'),migration?destination:state.agent?state.provider:'Chat');
     if(state.agent)lastAgent=state.providerID;else {lastDirect=state.providerID;lastDirectModel=state.model;}
-    $('model-agent-switch').hidden=!state.newConversation||!state.providers.some(p=>p.agent);
+    $('model-agent-switch').hidden=!segmented||!(state.newConversation?state.chatAgents.length:migrationChoices().length);
     for(const [id,agent] of [['model-use-chat',false],['model-use-agent',true]]) {
-      $(id).setAttribute('aria-pressed',String(!!state.agent===agent));
-      $(id).disabled=state.busy||state.agentConfiguring||!state.providers.some(p=>agent?p.agent:!p.agent&&p.models.length);
+      $(id).setAttribute('aria-pressed',String((migration?!state.agent:!!state.agent)===agent));
+      $(id).disabled=state.newConversation
+        ? state.busy||state.agentConfiguring||state.archived||!state.providers.some(p=>agent?p.agent&&p.migrationTarget:!p.agent&&p.models.length)
+        : !!state.agent!==agent&&!state.canMigrate;
     }
     $('model-search').hidden=modelPane!=='model';
-    $('model-back').replaceChildren(icon('chevron'),node('span','',modelPane==='model'?'模型':modelPane==='reasoning'?'推理等级':optionLabel((state.agentOptions||[]).find(o=>'option:'+o.id===modelPane)||{})));
+    $('model-back').replaceChildren(icon('chevron'),node('span','',migration?destination:modelPane==='model'?'模型':modelPane==='reasoning'?'推理等级':optionLabel((state.agentOptions||[]).find(o=>'option:'+o.id===modelPane)||{})));
     const focused=document.activeElement;
     const focusedChoice=$('model-list').contains(focused) ? focused.dataset.configValue : undefined;
     const focusedPane=$('model-list').contains(focused) ? focused.dataset.modelPane : undefined;
     preserve('signature',list,contentSignature,() => {
     $('model-list').replaceChildren();
+    list.setAttribute('role',modelPane==='migration-confirm'?'group':'menu');
+    if(migration) {renderMigration(list);return;}
     if(state.agent&&(modelPane==='root'||modelPane==='model')) {
       const status=state.agentConnection||'idle';
       const label=status==='connecting'?'正在连接…':status==='ready'?'已连接':status==='failed'?'连接失败 · 重试':'未连接';
@@ -2638,7 +2706,7 @@
     if(popupOpen($('models')) && (event.target===$('model-button')||$('models').contains(event.target))) {
       if(event.key==='Escape'||event.key==='ArrowLeft') {
         event.preventDefault();event.stopImmediatePropagation();
-        if(modelPane!=='root')$('model-back').click();else closeModels(true);return;
+        if(modelPane==='migration')showModelPane('root');else if(modelPane!=='root')$('model-back').click();else closeModels(true);return;
       }
       const items=[...$('model-list').querySelectorAll('button:not(:disabled)')];
       if(event.key==='ArrowDown'||event.key==='ArrowUp'||event.key==='Home'||event.key==='End') {
@@ -2938,6 +3006,10 @@
     }
     composer.contentEditable=String(!(state.archived||state.removedAgent||!!state.acpChild));
     $('composer-box').hidden=!!state.acpChild||!!state.removedAgent;
+    const migrationVisible=!!state.migrated&&!state.child;
+    $('migration-notice').dataset.visible=String(migrationVisible);
+    $('migration-notice').inert=!migrationVisible;
+    $('migration-source').hidden=!state.migrationSource;
     $('acp-child-controls').hidden=!state.acpChild;
     $('acp-child-stop').hidden=!state.childCanStop;
     text($('acp-child-mode'),['子会话 · 仅查看',state.childModelLabel].filter(Boolean).join(' · '));
