@@ -998,9 +998,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         activeNavigation = nil
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
-        if showingInitialHome { syncNavigationState(); return }
-        address = displayAddress(document); error = nil; syncNavigationState()
-        onPageChanged?(document == nil || HomeHistoryPage.matches(document))
+        if document == nil, hasInitialHome { showingInitialHome = true }
+        address = showingInitialHome ? "" : displayAddress(document)
+        error = nil; syncNavigationState()
+        onPageChanged?(isHome)
     }
 
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
