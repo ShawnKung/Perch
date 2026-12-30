@@ -56,6 +56,7 @@ check: test
 	@python3 tests/ai-self-check.py "$(BIN)" --research-only
 	@python3 tests/ai-self-check.py "$(BIN)" --background-only
 	@python3 tests/ai-self-check.py "$(BIN)"
+	@python3 tests/ai-self-check.py "$(BIN)" --navigation
 	@"$(BIN)" --web-self-test
 	@"$(BIN)" --web-tabs-self-test
 
@@ -66,7 +67,8 @@ check-desktop: verify-self-test
 	@"$(BIN)" --settings-page-self-test
 	@"$(BIN)" --ai-history-self-test
 	@"$(BIN)" --ai-typography-self-test
-	@python3 tests/ai-self-check.py "$(BIN)" --navigation
+	@python3 tests/ai-self-check.py "$(BIN)" --navigation-ui
+	@python3 tests/ai-self-check.py "$(BIN)" --files-only
 	@python3 tests/download-self-check.py "$(BIN)"
 	@"$(BIN)" --scroll-self-test
 	@"$(BIN)" --ui-self-test --compact
