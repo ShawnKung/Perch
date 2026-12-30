@@ -431,7 +431,9 @@ enum HomePageSelfCheck {
             try await AISelfCheck.wait(timeout: 10) { store.browser == nil }
             let returned = try await fixture.home()
             let text = home ? try await returned.evaluateJavaScript("document.getElementById('search').value") as? String : fixture.toolbar().stringValue
-            guard returned === original, store.selected == id, text == draft else { throw PerchError("Back rebuilt the homepage or lost its input") }
+            guard returned === original, store.selected == id, text == (home ? draft : "") else {
+                throw PerchError("Back must retain homepage input and clear the toolbar draft")
+            }
             store.cachedBrowser(for: id)!.goForward()
             try await AISelfCheck.wait(timeout: 10) { store.browser?.webView.title == "a" }
             store.browser!.goBack()

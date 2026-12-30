@@ -30,8 +30,22 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if path.path == "/nav/retry" and path.query not in retryable_navigation:
+        if self.path == "/nav/retry" and path.query not in retryable_navigation:
             self.close_connection = True
+            return
+        if path.path == "/nav/strict-login":
+            if "navigation_fixture=allowed" in self.headers.get("Cookie", ""):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<title>Strict login fixture</title>")
+            else:
+                self.send_response(303)
+                if path.query == "login=1":
+                    self.send_header("Set-Cookie", "navigation_fixture=allowed; HttpOnly; Path=/; SameSite=Strict")
+                self.send_header("Location", "/nav/strict-login" if path.query else "/nav/strict-login?login=1")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
             return
         if self.path.startswith("/agent-pages/"):
             page = self.path.removeprefix("/agent-pages/")

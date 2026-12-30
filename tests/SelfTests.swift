@@ -5116,11 +5116,25 @@ enum NavigationSelfCheck {
         print("PASS: provisional cancellation, committed and rapid history navigation, failure recovery and same-document pushState")
         let store = Store(defaults: defaults)
         store.newTab()
+        let loginID = store.selected!
+        store.navigate(baseURL + "/nav/strict-login")
+        let login = store.browser!
+        try await wait { login.webView.title == "Strict login fixture" && !login.loading }
+        precondition(login.webView.backForwardList.backList.isEmpty && login.canGoBack)
+        _ = try await login.webView.evaluateJavaScript("window.perchFixture = 42")
+        login.goBack()
+        precondition(store.browser == nil && store.selected == loginID && login.canGoForward)
+        login.goForward()
+        let retained = try await login.webView.evaluateJavaScript("window.perchFixture") as? Int
+        precondition(store.browser === login && retained == 42 && !login.loading)
+        store.close(loginID)
+        print("PASS: first web navigation completes Strict cookie login and restores the same document across app-owned home history")
+        store.newTab()
         let homeID = store.selected!
         let draft = "  " + baseURL + "/nav/a  "
         store.homeAddressDrafts[homeID] = [false: draft, true: "toolbar draft"]
         store.navigate(draft)
-        let homeBrowser = store.browser!
+        var homeBrowser = store.browser!
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.webView.title == "a" && !homeBrowser.loading && homeBrowser.canGoBack }
         print("PASS: first home URL navigation establishes a back entry")
         func checkSavedAddress(_ path: String) async throws {
@@ -5164,7 +5178,7 @@ enum NavigationSelfCheck {
         guard store.selected == homeID, store.cachedBrowser(for: homeID) === homeBrowser,
               homeBrowser.canGoForward, homeBrowser.address.isEmpty,
               store.homeAddressDrafts[homeID]?[false] == draft,
-              store.homeAddressDrafts[homeID]?[true] == "toolbar draft",
+              store.homeAddressDrafts[homeID]?[true] == nil,
               !store.loadedReferencePages.contains(where: { $0 === homeBrowser }),
               !store.history.contains(where: { $0.address.hasPrefix("perch-home:") }) else {
             throw PerchError("Returning home lost drafts, identity or home isolation")
@@ -5175,7 +5189,10 @@ enum NavigationSelfCheck {
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && !homeBrowser.loading }
         store.settings.searchEngine = "custom"
         store.settings.customSearchURL = baseURL + "/nav/b?q={query}"
+        let previousBranch = homeBrowser
         store.navigate("new search")
+        homeBrowser = store.browser!
+        precondition(homeBrowser !== previousBranch)
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.webView.title == "b" && !homeBrowser.loading }
         guard !homeBrowser.canGoForward, homeBrowser.webView.url?.query == "q=new%20search" else {
             throw PerchError("Search from restored home did not replace forward history")
@@ -5183,10 +5200,12 @@ enum NavigationSelfCheck {
         homeBrowser.goBack()
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && !homeBrowser.loading }
         store.navigate(baseURL + "/nav/failure")
+        homeBrowser = store.browser!
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.error != nil }
         homeBrowser.goBack()
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && homeBrowser.error == nil && !homeBrowser.loading }
         store.navigate(baseURL + "/nav/slow-headers")
+        homeBrowser = store.browser!
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.loading }
         homeBrowser.goBack()
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && !homeBrowser.loading }
@@ -5197,6 +5216,7 @@ enum NavigationSelfCheck {
         let group = store.createTabGroup(homeID)!
         let count = store.tabs.count
         store.open(Site(title: "首页合成书签", address: baseURL + "/nav/a"))
+        homeBrowser = store.browser!
         try await AISelfCheck.wait(timeout: 10) { homeBrowser.webView.title == "a" && !homeBrowser.loading }
         guard store.selected == homeID, store.tabs.count == count,
               store.tabs.first(where: { $0.id == homeID })?.groupID == group else { throw PerchError("Home bookmark did not reuse its grouped tab") }
@@ -5213,7 +5233,12 @@ enum NavigationSelfCheck {
         homeBrowser.goBack()
         try await AISelfCheck.wait(timeout: 10) { store.browser == nil && !homeBrowser.loading }
         store.openChat()
-        guard store.isChatPage, store.cachedBrowser(for: homeID) === homeBrowser else { throw PerchError("Home to Chat lost navigation history") }
+        guard store.isChatPage, store.selected == homeID,
+              let chatBranch = store.cachedBrowser(for: homeID), chatBranch !== homeBrowser, chatBranch.canGoBack else {
+            throw PerchError("Chat must start a new branch from the same homepage")
+        }
+        chatBranch.goBack()
+        try await wait { chatBranch.isHome && store.tabs.first(where: { $0.id == homeID })?.isHome == true }
         print("PASS: home bookmark reuse/back, source/current group inheritance, batch bookmarks and home-to-Chat navigation")
         print("PASS: native home back/forward, URL/search branching, drafts, failed/pending navigation and tab isolation")
     }

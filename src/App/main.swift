@@ -248,22 +248,11 @@ enum WebsiteCookies {
     }
 }
 
-final class HomeHistoryPage: NSObject, WKURLSchemeHandler {
+enum HomeHistoryPage {
     static let url = URL(string: "perch-home://new-tab/")!
     static let homeURL = URL(string: "perch://home")!
     static let title = "首页"
     static func matches(_ url: URL?) -> Bool { InternalPage.matches(url, host: "home") }
-    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        guard urlSchemeTask.request.url == Self.url else {
-            urlSchemeTask.didFailWithError(URLError(.unsupportedURL)); return
-        }
-        let data = Data("<!doctype html><title>新标签页</title>".utf8)
-        urlSchemeTask.didReceive(URLResponse(url: Self.url, mimeType: "text/html",
-                                            expectedContentLength: data.count, textEncodingName: "utf-8"))
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
-    }
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
 }
 
 @MainActor
@@ -434,7 +423,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var pendingHistoryItem: WKBackForwardListItem?
     private var provisionalFailure = false
     private var nextAfterInitialLoad: URL?
-    var isHome: Bool { webView.url == HomeHistoryPage.url || HomeHistoryPage.matches(webView.url) }
+    private let hasInitialHome: Bool
+    private(set) var showingInitialHome = false
+    var isHome: Bool { showingInitialHome || HomeHistoryPage.matches(webView.url) }
     private func displayAddress(_ url: URL?) -> String {
         url == HomeHistoryPage.url ? "" : url?.absoluteString ?? ""
     }
@@ -446,7 +437,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         self.downloads = downloads
         self.pageZoom = pageZoom ?? PageZoom(defaults: previewDefaults)
         self.isAgentBackground = isAgentBackground
-        self.nextAfterInitialLoad = startsAtHome ? url : nextAfterInitialLoad
+        hasInitialHome = startsAtHome
+        self.nextAfterInitialLoad = nextAfterInitialLoad
         self.previewDefaults = previewDefaults
         let tracker = trackHoverLinks ? HoverLinkTracker() : nil
         hoverLinks = tracker
@@ -457,7 +449,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         InternalPage.install("downloads", handler: downloadsPage, in: configuration)
         InternalPage.install("history", handler: historyPage, in: configuration, bridge: "perchHistory")
         InternalPage.install("settings", handler: settingsPage, in: configuration, bridge: "perchSettings")
-        if startsAtHome { configuration.setURLSchemeHandler(HomeHistoryPage(), forURLScheme: "perch-home") }
         configuration.websiteDataStore = dataStore ?? .default()
         pageFrames.install(in: configuration)
         configuration.userContentController.add(selectionTracker, contentWorld: .defaultClient, name: "perchSelection")
@@ -516,16 +507,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 DispatchQueue.main.async {
                     guard let self, !self.recoveringServiceWorker else { return }
-                    if self.retryURL == nil, let url = view.url { self.address = self.displayAddress(url) }
+                    if !self.showingInitialHome, self.retryURL == nil, let url = view.url { self.address = self.displayAddress(url) }
                     self.syncNavigationState()
                 }
             }
         ]
         zoomChanges = self.pageZoom.$levels.sink { [weak self] levels in self?.applyZoom(levels) }
         if self.nextAfterInitialLoad != nil {
-            let initial = startsAtHome ? HomeHistoryPage.url : url
-            activeNavigation = webView.load(URLRequest(url: initial))
-            address = displayAddress(initial)
+            activeNavigation = webView.load(URLRequest(url: url))
+            address = displayAddress(url)
         } else {
             load(url)
         }
@@ -749,10 +739,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             pendingHistoryItem = nil
         }
         loading = webView.isLoading && (stoppedNavigation == nil || activeNavigation != nil)
+        if showingInitialHome {
+            canGoBack = false
+            canGoForward = webView.backForwardList.currentItem != nil
+            return
+        }
         if let target = pendingHistoryItem, let index = historyItems.firstIndex(where: { $0 === target }) {
-            canGoBack = index > 0; canGoForward = index < historyItems.count - 1
+            canGoBack = index > 0 || hasInitialHome; canGoForward = index < historyItems.count - 1
         } else {
-            canGoBack = webView.canGoBack || canCancelNewNavigation
+            canGoBack = webView.canGoBack || canCancelNewNavigation || hasInitialHome
             canGoForward = webView.canGoForward
         }
         // URL can change before the current history item; publish when native navigation state agrees.
@@ -777,6 +772,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             error = nil; httpAlternative = nil
             address = displayAddress(webView.backForwardList.currentItem?.url)
             syncNavigationState()
+            return
+        }
+        if showingInitialHome {
+            guard step > 0, let current = webView.backForwardList.currentItem else { return }
+            showingInitialHome = false
+            address = displayAddress(current.url)
+            syncNavigationState()
+            onPageChanged?(isHome)
+            return
+        }
+        if step < 0, hasInitialHome, pendingHistoryItem == nil, !webView.canGoBack {
+            // 首页属于标签的历史，外部站点从独立的首个文档开始加载。
+            stopLoading()
+            retryURL = nil; provisionalFailure = false
+            error = nil; httpAlternative = nil
+            showingInitialHome = true
+            address = ""
+            syncNavigationState()
+            onPageChanged?(true)
             return
         }
         let items = historyItems
@@ -828,7 +842,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         else { historyPage.stop() }
         settingsPage.stop()
         if SettingsRoute(webView.url) != nil { settingsPage.start() }
-        address = displayAddress(webView.url)
+        if !showingInitialHome { address = displayAddress(webView.url) }
         favicon.commit(webView.url)
         syncNavigationState()
     }
@@ -915,7 +929,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 HistoryPage.matches(url) ||
                 SettingsRoute(url) != nil ||
                 ChatPage.matches(url) ||
-                ((url == HomeHistoryPage.url || HomeHistoryPage.matches(url)) &&
+                (HomeHistoryPage.matches(url) &&
                     navigationAction.targetFrame?.isMainFrame == true) else {
             error = "此链接使用其他应用的专用协议，Perch 暂不支持打开。"
             decisionHandler(.cancel)
@@ -979,8 +993,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         activeNavigation = nil
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
+        if showingInitialHome { syncNavigationState(); return }
         address = displayAddress(document); error = nil; syncNavigationState()
-        onPageChanged?(document == nil || document == HomeHistoryPage.url || HomeHistoryPage.matches(document))
+        onPageChanged?(document == nil || HomeHistoryPage.matches(document))
     }
 
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
@@ -1917,25 +1932,29 @@ final class Store: ObservableObject {
             view.historyPage.store = self
             view.settingsPage.store = self
             view.onPageChanged = { [weak self, weak view] home in
-                guard let self, let view, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
+                guard let self, let view, self.browsers[id] === view,
+                      let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 let title = home ? (view.address.isEmpty ? "新标签页" : HomeHistoryPage.title) :
                     (view.title.isEmpty ? self.pageTitle(for: view.address) : view.title)
                 guard self.tabs[index].address != view.address || self.tabs[index].title != title else { return }
+                if home && !self.tabs[index].isHome {
+                    self.homeAddressDrafts[id]?[true] = nil
+                }
                 self.tabs[index].address = view.address
                 self.tabs[index].title = title
                 self.persistTabs()
             }
             linkPreview.start()
             view.hoverLinks?.changed = { [weak self] in self?.linkPreview.hoverChanged() }
-            view.onVisit = { [weak self] address, title in
-                guard let self, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
+            view.onVisit = { [weak self, weak view] address, title in
+                guard let self, let view, self.browsers[id] === view, let index = self.tabs.firstIndex(where: { $0.id == id }) else { return }
                 self.tabs[index].address = address
                 self.tabs[index].title = title.isEmpty ? self.pageTitle(for: address) : title
                 self.persistTabs()
                 self.recordVisit(title: title, address: address)
             }
             view.onTitleChanged = { [weak self, weak view] title in
-                guard let self, let view, !title.isEmpty,
+                guard let self, let view, self.browsers[id] === view, !title.isEmpty,
                       let index = self.tabs.firstIndex(where: { $0.id == id && $0.address == view.address }) else { return }
                 self.tabs[index].title = title
                 self.persistTabs()
@@ -1988,7 +2007,7 @@ final class Store: ObservableObject {
                 }
             }
             view.favicon.changed = { [weak self, weak view] image in
-                guard let self, let view, self.tabs.contains(where: { $0.id == id }) else { return }
+                guard let self, let view, self.browsers[id] === view else { return }
                 if let image {
                     FaviconCache.save(image, for: view.address, defaults: self.defaults)
                     self.icons[id] = image
@@ -2982,6 +3001,9 @@ final class Store: ObservableObject {
             activate(target, nextAfterInitialLoad: url)
             return
         }
+        if let target, let browser = browsers[target], browser.showingInitialHome {
+            browsers.removeValue(forKey: target)
+        }
         if let target, let browser = browsers[target] {
             if !HomeHistoryPage.matches(url), let index = tabs.firstIndex(where: { $0.id == target }) {
                 tabs[index].address = url.absoluteString
@@ -2994,8 +3016,7 @@ final class Store: ObservableObject {
             let startsAtHome = tabs[index].address.isEmpty
             pendingInternalPageLoads.remove(target)
             tabs[index].address = url.absoluteString
-            if HomeHistoryPage.matches(url) { tabs[index].title = HomeHistoryPage.title }
-            else if let title = URLInput.localHTMLTitle(url.absoluteString) { tabs[index].title = title }
+            tabs[index].title = HomeHistoryPage.matches(url) ? HomeHistoryPage.title : pageTitle(for: url.absoluteString)
             activate(target, startsAtHome: startsAtHome)
         } else if tabID == nil || tabID == AIController.homeID {
             newTab()
