@@ -491,6 +491,23 @@ struct AIConversationArchive: Codable, @unchecked Sendable {
     var directoryPreferences: [AIDirectoryPreference]?
     var historySectionOrder: [String]?
     var removedAgents: [UUID: AIConfiguration]?
+    var queuedMessages: [UUID: [AIQueuedMessage]]?
+}
+
+struct AIQueuedMessage: Codable, Identifiable {
+    var id = UUID()
+    let sessionID: UUID
+    var question: String
+    let quote: AIQuote?
+    let attachments: [AIAttachment]
+    var hasPageReferences: Bool
+    let origin: AIConversationOrigin
+    let sidebarURL: URL?
+    let configuration: AIConfiguration
+    let model: String
+    let reasoningEffort: String?
+    let searchChoice: AISearchChoice
+    let searchConfiguration: AISearchConfiguration?
 }
 
 struct AIDirectoryPreference: Codable, Equatable {
@@ -512,10 +529,11 @@ extension AIConversationArchive {
     // message identities. Legitimate forks generate fresh message IDs instead.
     func repairingModelSwitchCopies() throws -> (archive: AIConversationArchive, removed: Int) {
         var result = self, canonical: [String: [(UUID, Data)]] = [:], redirects: [UUID: UUID] = [:]
+        let queuedSessions = Set(queuedMessages?.values.flatMap { $0.map(\.sessionID) } ?? [])
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         for session in conversations.values.sorted(by: {
             $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated < $1.updated
-        }) where !session.messages.isEmpty {
+        }) where !session.messages.isEmpty && !queuedSessions.contains(session.id) {
             let key = session.messages.map { $0.id.uuidString }.joined(separator: ",")
             var identity = session
             identity.id = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!; identity.updated = Date(timeIntervalSince1970: 0)

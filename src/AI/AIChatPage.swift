@@ -473,7 +473,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["edit"] = ai.pendingEdits[owner]?.messageID.uuidString ?? ""
         state["fork"] = ai.pendingEdits[owner]?.fork == true
         state["queue"] = (ai.queuedMessages[owner] ?? []).map {
-            ["id": $0.id.uuidString, "question": $0.question, "files": $0.attachments.count] as [String: Any]
+            ["id": $0.id.uuidString, "question": $0.question, "files": $0.attachments.count,
+             "needsPageRemoval": $0.needsPageRemoval] as [String: Any]
         }
         state["paused"] = ai.pausedQueues.contains(owner)
         state["reading"] = encoded(ai.readingPosition(for: value.id))
@@ -1082,6 +1083,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ai.refreshAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
+        case "removeQueuePages": if let id { ai.removeUnavailableQueuedPages(id, tab: owner) }
         case "startQueueEdit": if let id { ai.beginEditingQueuedMessage(id, tab: owner) }
         case "endQueueEdit": if let id { ai.endEditingQueuedMessage(id, tab: owner) }
         case "updateQueue":

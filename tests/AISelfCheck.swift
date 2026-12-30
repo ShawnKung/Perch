@@ -640,7 +640,7 @@ enum AISelfCheck {
             try check(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
             ai.selectReasoningEffort("low", tab: tab)
             try check(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
-            try check(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
+            try check(ai.queuedMessages[tab]?.first?.record.reasoningEffort == "low")
             ai.selectReasoningEffort("invalid", tab: tab)
             try check(ai.reasoningEffort(for: tab) == "low")
             ai.selectReasoningEffort("high", tab: tab)
@@ -1131,7 +1131,7 @@ enum AISelfCheck {
         precondition(ai.send("queue first fixture", tab: nativeQueue, browser: nil, usePage: false))
         ai.setSearchChoice(.native, tab: nativeQueue)
         precondition(ai.send("Search standard chat fixture", tab: nativeQueue, browser: nil, usePage: false))
-        precondition(ai.queuedMessages[nativeQueue]?.first?.searchChoice == .native)
+        precondition(ai.queuedMessages[nativeQueue]?.first?.record.searchChoice == .native)
         ai.setSearchChoice(.off, tab: nativeQueue)
         try await wait { ai.sessions[nativeQueue]?.requestID == nil && (ai.queuedMessages[nativeQueue] ?? []).isEmpty }
         precondition(ai.sessions[nativeQueue]?.error == nil && ai.sessions[nativeQueue]?.messages.last?.searchSources?.count == 1)
@@ -1143,12 +1143,12 @@ enum AISelfCheck {
         precondition(ai.send("queue first fixture", tab: queued, browser: nil, usePage: false))
         ai.setSearchChoice(.deepSeek, tab: queued)
         precondition(ai.send("Search external fixture", tab: queued, browser: nil, usePage: false))
-        precondition(ai.queuedMessages[queued]?.first?.searchChoice == .deepSeek)
+        precondition(ai.queuedMessages[queued]?.first?.record.searchChoice == .deepSeek)
         var alternative = AISearchConfiguration()
         alternative.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(alternative, key: "synthetic-alternative-key"))
         ai.selectSearch(alternative.id)
-        precondition(ai.queuedMessages[queued]?.first?.searchConfiguration?.id == search.id)
+        precondition(ai.queuedMessages[queued]?.first?.record.searchConfiguration?.id == search.id)
         ai.setSearchChoice(.off, tab: queued)
         try await wait { ai.sessions[queued]?.requestID == nil && (ai.queuedMessages[queued] ?? []).isEmpty }
         precondition(ai.sessions[queued]?.messages.last?.searchStatus == "搜索完成")
@@ -1861,6 +1861,49 @@ enum AISelfCheck {
         ai.clear(clearedTab)
         precondition(ai.queuedMessages[clearedTab] == nil && ai.sessions[clearedTab] == nil)
         print("PASS: queued sends preserve FIFO and completed context; stop pauses, resume retains attachments, removal and explicit session clear discard pending work")
+        let reloadURL = URL(string: baseURL + "/nav/a")!
+        browser.webView.load(URLRequest(url: reloadURL))
+        try await wait { browser.webView.url == reloadURL && browser.webView.title == "a" &&
+            !browser.webView.isLoading && browser.pageFrames.mainToken != nil }
+        let queueDirectory = directory.appendingPathComponent("restart-queue", isDirectory: true)
+        let beforeRestart = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(beforeRestart.save(config, key: "synthetic-key"))
+        let restartTab = UUID()
+        precondition(beforeRestart.send("queue restart source", tab: restartTab, browser: nil, usePage: false))
+        precondition(beforeRestart.send("queue restart attachment", tab: restartTab, browser: nil, usePage: false, attachments: [file]))
+        precondition(beforeRestart.send("queue restart webpage", tab: restartTab, browser: browser, usePage: true))
+        precondition(beforeRestart.send("queue restart removed", tab: restartTab, browser: nil, usePage: false))
+        let restartQueue = beforeRestart.queuedMessages[restartTab]!
+        precondition(!restartQueue[1].needsPageRemoval)
+        beforeRestart.removeQueuedMessage(restartQueue[2].id, tab: restartTab)
+        precondition(beforeRestart.updateQueuedMessage(restartQueue[0].id, question: "queue restart edited", tab: restartTab))
+        beforeRestart.stop(restartTab)
+        let originalDocument = browser.pageFrames.mainToken, originalURL = browser.webView.url
+        browser.webView.reload()
+        try await wait {
+            !browser.webView.isLoading && browser.pageFrames.mainToken != nil && browser.pageFrames.mainToken != originalDocument
+        }
+        precondition(browser.webView.url == originalURL && beforeRestart.queuedMessages[restartTab]?[1].needsPageRemoval == true)
+        beforeRestart.shutdown()
+        let afterRestart = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(afterRestart.save(config, key: "synthetic-key"))
+        precondition(afterRestart.pausedQueues.contains(restartTab) && afterRestart.sessions[restartTab]?.requestID == nil)
+        precondition(afterRestart.queuedMessages[restartTab]?.map(\.id) == Array(restartQueue.prefix(2).map(\.id)))
+        precondition(afterRestart.queuedMessages[restartTab]?.first?.attachments.first?.data == file.data)
+        afterRestart.resumeQueue(restartTab)
+        try await wait { afterRestart.pausedQueues.contains(restartTab) && afterRestart.sessions[restartTab]?.requestID == nil }
+        precondition(afterRestart.queuedMessages[restartTab]?.first?.needsPageRemoval == true)
+        precondition(afterRestart.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue restart source", "queue restart edited"])
+        afterRestart.removeUnavailableQueuedPages(restartQueue[1].id, tab: restartTab)
+        precondition(afterRestart.pausedQueues.contains(restartTab))
+        afterRestart.resumeQueue(restartTab)
+        try await wait { afterRestart.sessions[restartTab]?.requestID == nil && afterRestart.queuedMessages[restartTab]?.isEmpty != false }
+        let afterSending = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(afterSending.queuedMessages[restartTab] == nil)
+        precondition(afterSending.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue restart source", "queue restart edited", "queue restart webpage"])
+        print("PASS: restart restores the paused queue, edits and attachments; unavailable webpage references require explicit removal")
         let editingStream = UUID()
         ai.send("edit streaming fixture", tab: editingStream, browser: nil, usePage: false)
         try await wait { ai.sessions[editingStream]?.messages.last?.text.isEmpty == false }

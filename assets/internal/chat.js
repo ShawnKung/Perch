@@ -160,6 +160,11 @@
         row.append(node('span','queue-index',String(index+1)),label);
         if (item.files) row.append(node('span','queue-files',`附件 ${item.files}`));
         const actions=node('span','queue-actions');
+        if (item.needsPageRemoval) {
+          const removePages=node('button','small','移除失效网页引用');
+          removePages.onclick=() => send('removeQueuePages',{id:item.id});
+          actions.append(removePages);
+        }
         actions.append(iconButton('pencil','编辑排队消息',() => startQueueEdit(item)),
           iconButton('close','移除待发送消息',() => removeQueueItem(item)));
         row.append(actions);return row;
