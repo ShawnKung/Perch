@@ -16,14 +16,27 @@
     fadeBottom.style.opacity = Math.max(0, Math.min(1, remaining / 32)).toFixed(3);
   };
   const cards = new Map(), selections = new Map(), fileCards = new Set();
+  let toolbarPointer = null, hoveredToolbarChoice = null;
+  function updateToolbarHover(target) {
+    const choice = target?.closest(':is(#model-list,.agent-control-menu) button:not(:disabled)');
+    const next = choice && !choice.closest('[inert],[hidden]') ? choice : null;
+    if (next === hoveredToolbarChoice) return;
+    hoveredToolbarChoice?.classList.remove('hovered');
+    next?.classList.add('hovered');
+    hoveredToolbarChoice = next;
+  }
+  function refreshToolbarHover() {
+    updateToolbarHover(toolbarPointer ? document.elementFromPoint(...toolbarPointer) : null);
+  }
   window.nativeCitationHover = true;
   window.updateChatHover = (x,y) => {
-    const target = Number.isFinite(x) && Number.isFinite(y) ? document.elementFromPoint(x,y) : null;
+    toolbarPointer = Number.isFinite(x) && Number.isFinite(y) ? [x,y] : null;
+    const target = toolbarPointer ? document.elementFromPoint(x,y) : null;
     for (const card of cards.values()) card.root.classList.toggle('hovered',card.root === target?.closest('.message'));
     for (const element of messages.querySelectorAll('.icon-button,.followup-send,.markdown pre'))
       element.classList.toggle('hovered',!!target && element.contains(target));
-    const refresh = $('model-list').querySelector('.model-refresh');
-    if (refresh) refresh.classList.toggle('hovered', target === refresh);
+    target?.closest('#models,.agent-control-menu')?.toggleAttribute('data-pointer-menu',true);
+    updateToolbarHover(target);
     trackTimestamp(target?.closest('.message time[data-full]') || null);
     return !!target?.closest('#toolbar') || (!!target?.closest('#models') && !target.closest('#model-search'));
   };
@@ -2298,18 +2311,22 @@
     menu.style.top=openAbove?'auto':`${anchor.bottom+gap}px`;
     menu.style.bottom=openAbove?`${innerHeight-anchor.top+gap}px`:'auto';
     menu.style.setProperty('--model-space',`${Math.max(0,openAbove?above:below)}px`);
+    refreshToolbarHover();
   }
   const toolbarMenus=[
     {trigger:$('agent-permission-mode'),menu:$('agent-permissions')}
   ];
   const fullAccess=choice=>['agent-full-access','bypassPermissions','bypass_permissions','danger-full-access'].includes(choice?.value);
   const permissionName=choice=>fullAccess(choice)?'完全访问':choice?.name||'';
+  for (const menu of [$('model-list'), ...toolbarMenus.map(({menu})=>menu)])
+    menu.addEventListener('scroll',refreshToolbarHover,{passive:true});
   function closeToolbarMenus(restoreFocus=false,immediate=false) {
     for(const {trigger,menu} of toolbarMenus) {
       if(restoreFocus&&popupOpen(menu)&&!trigger.hidden)trigger.focus({preventScroll:true});
       trigger.setAttribute('aria-expanded','false');
       fadePopup(menu,false,{immediate});
     }
+    if (toolbarMenus.some(({menu})=>menu.contains(hoveredToolbarChoice))) updateToolbarHover(null);
   }
   function renderToolbarMenus() {
     const option=state.agentPermission, permissionTrigger=$('agent-permission-mode');
@@ -2347,11 +2364,12 @@
   function focusToolbarMenu(menu) {
     (menu.querySelector('[aria-checked=true]')||menu.querySelector('button'))?.focus({preventScroll:true});
   }
-  for(const {trigger,menu} of toolbarMenus) trigger.onclick=()=>{
+  for(const {trigger,menu} of toolbarMenus) trigger.onclick=event=>{
     if(trigger.disabled)return;
     const wasOpen=popupOpen(menu);
     closeToolbarMenus();closeModels();
     if(wasOpen)return;
+    menu.toggleAttribute('data-pointer-menu',event.detail>0);
     trigger.setAttribute('aria-expanded','true');
     fadePopup(menu,true);renderToolbarMenus();focusToolbarMenu(menu);
   };
@@ -2369,6 +2387,7 @@
     const menu=$('models');
     $('model-button').setAttribute('aria-expanded','false');
     fadePopup(menu,false,{immediate});
+    if (menu.contains(hoveredToolbarChoice)) updateToolbarHover(null);
     pendingModelChoice=null;
     if(restoreFocus)$('model-button').focus();
   }
@@ -2377,16 +2396,17 @@
     modelPane=pane;$('model-search').value='';renderModels();
     if(!reducedMotion.matches&&previous!==pane) {
       $('model-list').animate([{opacity:.25,transform:`translateX(${pane==='root'?-8:8}px)`},{opacity:1,transform:'none'}],
-        {duration:180,easing:'ease-out'});
+        {duration:180,easing:'ease-out'}).finished.then(refreshToolbarHover,()=>{});
     }
     const selected=$('model-list').querySelector('[aria-checked=true]:not(:disabled)');
     const target=pane==='model'&&!$('model-search').hidden ? $('model-search') :
       selected||$('model-list').querySelector('button:not(:disabled)')||$('model-back');
     selected?.scrollIntoView({block:'nearest'});target.focus();
   }
-  $('model-button').onclick = () => {
+  $('model-button').onclick = event => {
     if(popupOpen($('models'))){closeModels();return;}
     closeToolbarMenus();
+    $('models').toggleAttribute('data-pointer-menu',event.detail>0);
     $('model-button').setAttribute('aria-expanded','true');
     fadePopup($('models'),true);showModelPane('root');send('modelCapabilities');
   };
@@ -2563,6 +2583,7 @@
         animation.finished.then(()=>{
           if(paneAnimation!==animation)return;
           animation.cancel();paneAnimation=null;
+          refreshToolbarHover();
         }).catch(()=>{});
       }
     }
@@ -2574,6 +2595,12 @@
     if (!$('references').contains(event.target) && !event.target.closest('#more-references')) hideReferences();
   });
   document.addEventListener('keydown',event => {
+    const popup = event.target.closest?.('#models,.agent-control-menu');
+    if (popup) {
+      popup.removeAttribute('data-pointer-menu');
+      toolbarPointer = null;
+      updateToolbarHover(null);
+    }
     const toolbar=toolbarMenus.find(({trigger,menu})=>popupOpen(menu)&&(trigger.contains(event.target)||menu.contains(event.target)));
     if(toolbar&&['Escape','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
       event.preventDefault();

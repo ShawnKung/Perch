@@ -1,4 +1,4 @@
 button{appearance:none;border:0}
 :is(button,summary,[role=button],a,input,select,textarea):focus{outline:none}
-:is(button,summary,[role=button],a,input,select,textarea):focus-visible{background-color:var(--perch-hover,#eff3fb)}
+:is(button,summary,[role=button],a,input,select,textarea):focus-visible:not(:where([data-pointer-menu] *)){background-color:var(--perch-hover,#eff3fb)}
 .swatch:focus-visible{filter:brightness(.85)}

@@ -944,6 +944,13 @@ enum AIChatPageSelfCheck {
                 document.querySelectorAll('#model-list .model-setting').length===1 &&
                 document.getElementById('model-search').hidden
             """, "模型选择一级菜单不符合能力声明")
+        let modelRow = try await fixture.point("[data-model-pane='model']", web: web)
+        fixture.mouse(.mouseMoved, at: modelRow)
+        try await waitFor(web, "document.querySelector('#model-list button.hovered')?.dataset.modelPane==='model'")
+        fixture.mouse(.mouseMoved, at: NSPoint(x: -12, y: -12))
+        try await waitFor(web, "!document.querySelector('#model-list button.hovered')")
+        fixture.mouse(.mouseMoved, at: modelRow)
+        try await waitFor(web, "document.querySelector('#model-list button.hovered')?.dataset.modelPane==='model'")
         try await clickDOM("[data-model-pane='model']", web: web)
         try await waitFor(web, """
             document.getElementById('models').dataset.pane==='model' &&

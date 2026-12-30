@@ -280,7 +280,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-list .model-status{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #model-list button.model-refresh{display:flex;align-items:center;justify-content:center;width:24px;height:24px;min-height:0;margin-left:auto;padding:0;border-radius:6px;color:var(--muted);font-size:inherit;line-height:1.4}
 #model-list button.model-refresh .icon{width:14px;height:14px}
-#model-list button.model-refresh:not(:disabled):is(:hover,.hovered){background:var(--perch-hover);color:var(--ink)}
+#model-list button.model-refresh.hovered:not(:disabled){background:var(--perch-hover);color:var(--ink)}
 #model-list button{display:flex;align-items:center;width:100%;min-height:38px;padding:9px 9px 9px 24px;text-align:left;line-height:1.4;border-radius:8px}#model-list button[aria-selected=true]{background:var(--perch-mint)}
 #model-list button.model-provider{padding-left:9px}
 #model-list button.model-setting{padding-left:9px;gap:8px}
@@ -295,7 +295,7 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 .agent-control-menu .menu-heading{padding:4px 8px;color:var(--muted)}
 .agent-control-menu button{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 7px;min-height:34px;width:100%;padding:6px 8px;text-align:left;border-radius:7px}
 .agent-control-menu button[aria-checked=true]{background:var(--perch-mint)}
-.agent-control-menu button:not(:disabled):not([aria-checked=true]):hover{background:var(--perch-hover)}
+.agent-control-menu button.hovered:not(:disabled):not([aria-checked=true]){background:var(--perch-hover)}
 .agent-control-menu button small{grid-column:1/-1}
 .permission-full-access{color:#b64024}
 @media(max-width:330px){
@@ -406,8 +406,8 @@ body.sidebar #composer-area{padding:10px 12px 12px}
 #models button{cursor:default;-webkit-user-select:none;user-select:none}
 #models button *{cursor:inherit;-webkit-user-select:none;user-select:none}
 #model-list button:not(:disabled){transition:background .12s ease}
-#model-list button:not(:disabled):not([aria-selected=true]):hover{background:var(--perch-hover)}
-#model-list button[aria-selected=true]:not(:disabled):hover{background:color-mix(in srgb,var(--perch-mint) 88%,var(--perch-accent))}
+#model-list button.hovered:not(:disabled):not([aria-selected=true]){background:var(--perch-hover)}
+#model-list button.hovered[aria-selected=true]:not(:disabled){background:color-mix(in srgb,var(--perch-mint) 88%,var(--perch-accent))}
 .sources .source-icon{width:16px;height:16px;border-radius:4px;flex:none;display:block;box-sizing:border-box}
 .sources img.source-icon{object-fit:contain;background:#fff;padding:2px;box-shadow:inset 0 0 0 1px #dbe6f4}
 .sources svg.source-icon{padding:3px;color:#6f87ab;background:#edf4fd}
