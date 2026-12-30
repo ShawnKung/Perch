@@ -136,6 +136,20 @@ struct AIAgentBlock: Codable, Identifiable {
 }
 
 extension AIMessage {
+    mutating func limitACPChildLinks(to available: Set<UUID>) {
+        acpDirected = acpDirected?.linkingChildren(in: available)
+        agentBlocks = agentBlocks?.map { block in
+            var block = block
+            block.sessionMessage = block.sessionMessage?.linkingChildren(in: available)
+            return block
+        }
+        agentTools = agentTools?.map { tool in
+            var tool = tool
+            tool.childLinks = tool.childLinks?.filter { available.contains($0) }
+            return tool
+        }
+    }
+
     mutating func recordBrowserActivity(_ tool: AIAgentTool) {
         if let index = agentTools?.firstIndex(where: { $0.id == tool.id }) {
             agentTools?[index] = tool
@@ -161,6 +175,13 @@ struct ACPSessionMessage: Codable {
     var recipient: String?
     var label: String?
     var childID: UUID?
+
+    fileprivate func linkingChildren(in available: Set<UUID>) -> Self {
+        guard let childID, !available.contains(childID) else { return self }
+        var entry = self
+        entry.childID = nil
+        return entry
+    }
 }
 
 struct ACPAvailableCommand: Encodable, Equatable {

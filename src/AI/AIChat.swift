@@ -1840,6 +1840,7 @@ final class AIController: ObservableObject {
         else { copy.goal = nil }
         for index in copy.messages.indices {
             copy.messages[index].id = messageIDs[copy.messages[index].id]!
+            if replacement != nil { copy.messages[index].limitACPChildLinks(to: []) }
             if migrationModel != nil {
                 copy.messages[index].researchTasks = copy.messages[index].displayedResearchTasks
                 copy.messages[index].toolRounds = nil

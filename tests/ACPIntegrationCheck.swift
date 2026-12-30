@@ -1546,6 +1546,14 @@ enum ACPIntegrationCheck {
         }
         precondition(saved.messages.last?.text == "子会话回答 · 授权成功")
         precondition(saved.status == "idle" && !saved.canCancel)
+        let direct = AIConfiguration(provider: .custom, baseURL: "https://fixture.invalid/v1", model: "fixture")
+        precondition(restored.save(direct, key: "synthetic-key"))
+        guard let migratedID = restored.migrateConversation(for: owner, to: direct.id, model: direct.model),
+              let migrated = restored.conversations[migratedID] else { throw PerchError("Child conversation migration failed") }
+        let blocks = migrated.messages.flatMap { $0.agentBlocks ?? [] }.compactMap(\.sessionMessage)
+        precondition(migrated.acpChildren == nil && blocks.contains { $0.text == "开始调查" && $0.childID == nil })
+        precondition(migrated.messages.flatMap { $0.agentTools ?? [] }.allSatisfy { $0.childLinks?.isEmpty != false })
+        precondition(restored.sessions[owner]?.acpChildren?.contains { $0.id == worker.id } == true)
         print("PASS: ACP v1 child routing, nested navigation, permission and cancellation, and safe replay")
     }
 }

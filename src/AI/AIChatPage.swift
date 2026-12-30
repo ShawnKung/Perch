@@ -222,6 +222,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         PerchTheme.shared.update(web)
         let parent = session
         let acpChildren = parent.acpChildren ?? []
+        let acpChildIDs = Set(acpChildren.map(\.id))
         if childParent != parent.id || childID.map({ id in
             acpChildren.contains { $0.id == id } || ai.subagent(id, owner: owner) != nil
         }) != true {
@@ -277,6 +278,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             return ["id": file.id.uuidString, "name": file.name, "bytes": record.bytes, "revision": record.revision]
         }
         let messages: [[String: Any]] = value.messages.map { message in
+            var message = message
+            message.limitACPChildLinks(to: acpChildIDs)
             let generatedFiles = message.generatedFiles ?? []
             let files = generatedFiles.map { file -> [String: Any] in
                 let metadata = fileMetadata(file)
