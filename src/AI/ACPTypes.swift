@@ -94,6 +94,8 @@ struct ACPSessionBinding: Codable, Equatable {
     let configuration: ACPConfiguration
     let sessionID: String
     var copiedHistoryPending: Bool? = nil
+    // Present on sessions created before permissions moved to ACP configuration.
+    var launchPermission: String? = nil
 }
 
 struct AIAgentTool: Codable, Identifiable {
@@ -185,6 +187,7 @@ struct ACPConfigOption: Codable, Equatable, Identifiable {
         let value: String
         let name: String
         var group: String?
+        var description: String?
     }
     let id: String
     let name: String
@@ -219,7 +222,8 @@ struct ACPConfigOption: Codable, Equatable, Identifiable {
                           choices.count < 4000 else { throw PerchError("Agent 模型列表无效或过长。") }
                     let group = grouped == nil ? nil : entry["name"] as? String
                     guard (group?.utf8.count ?? 0) <= 4096 else { throw PerchError("Agent 分组名称过长。") }
-                    choices.append(Choice(value: value, name: name, group: group))
+                    let description = (choice["description"] as? String).map { String($0.prefix(512)) }
+                    choices.append(Choice(value: value, name: name, group: group, description: description))
                 }
             }
             guard Set(choices.map(\.value)).count == choices.count else { throw PerchError("Agent 配置值重复。") }

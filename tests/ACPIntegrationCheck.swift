@@ -5,6 +5,75 @@ import WebKit
 /// Exercises actual subprocess/JSON-RPC, loopback MCP and isolated WebKit events.
 @MainActor
 enum ACPIntegrationCheck {
+    private static func permissionPreferences(python: String, script: String, directory: URL) async throws {
+        let suite = "dev.perch.permission-selftest.\(UUID())", defaults = UserDefaults(suiteName: suite)!
+        let ai = AIController(defaults: defaults)
+        defer { ai.shutdown(); defaults.removePersistentDomain(forName: suite) }
+        ai.addAgent()
+        var agent = ai.configuration
+        agent.agent = ACPConfiguration(executable: python, arguments: [script, "--agent", "permission-mode"],
+                                       directory: directory.path, enabled: true)
+        precondition(ai.saveAgent(agent))
+        let first = UUID()
+        ai.selectModel("", provider: agent.id, tab: first)
+        try await AISelfCheck.wait { ai.agentPermission(for: first)?.currentValue == "default" }
+        ai.selectAgentPermission("mode", value: "agent", owner: first)
+        try await AISelfCheck.wait { !ai.isConfiguringAgent(for: first) && ai.agentPermission(for: first)?.currentValue == "agent" }
+        let next = UUID()
+        ai.selectModel("", provider: agent.id, tab: next)
+        try await AISelfCheck.wait { ai.agentPermission(for: next)?.currentValue == "agent" }
+        ai.addAgent()
+        var other = ai.configuration
+        other.agent = agent.agent
+        precondition(other.id != agent.id && ai.saveAgent(other))
+        let independent = UUID()
+        ai.selectModel("", provider: other.id, tab: independent)
+        try await AISelfCheck.wait { ai.agentPermission(for: independent)?.currentValue == "default" }
+        let restored = AIController(defaults: defaults)
+        defer { restored.shutdown() }
+        let restarted = UUID()
+        restored.selectModel("", provider: agent.id, tab: restarted)
+        try await AISelfCheck.wait { restored.agentPermission(for: restarted)?.currentValue == "agent" }
+        print("PASS: Agent permission persists after confirmation, applies to new sessions, survives restart and stays isolated by provider ID")
+
+        var traex = agent.agent!
+        traex.preset = .traex
+        let runtime = ACPRuntime(traex, initialPermission: { "agent" }) { _, _ in nil }
+        defer { runtime.close() }
+        let binding = try await runtime.connect(providerID: agent.id, binding: nil)
+        precondition(binding.launchPermission == nil)
+        precondition(runtime.options.first { $0.id == "mode" }?.currentValue == "agent")
+        try await runtime.setOption("mode", value: "plan")
+        try await runtime.setOption("mode", value: "bypass_permissions")
+        precondition(runtime.options.first { $0.id == "mode" }?.currentValue == "bypass_permissions")
+        try await runtime.setOption("mode", value: "plan")
+        try await runtime.setOption("mode", value: "default")
+        precondition(runtime.options.first { $0.id == "mode" }?.currentValue == "default")
+        print("PASS: Traex changes modes after inheriting a preference and confirms Workspace Edit when leaving Plan")
+
+        agent.agent = traex
+        precondition(ai.saveAgent(agent))
+        let owner = UUID()
+        let legacy = ACPSessionBinding(providerID: agent.id, configuration: traex, sessionID: "missing-blank-session",
+                                       launchPermission: "auto")
+        let blank = AISession(providerID: agent.id, model: "", agentBinding: legacy)
+        let archive = AIConversationArchive(conversations: [:], tabs: [owner: blank.id], drafts: [
+            owner: AIChatDraft(session: blank, text: "Unsent draft", files: [], references: [], closedReferences: [], quote: nil)
+        ])
+        try JSONEncoder().encode(archive).write(to: directory.appendingPathComponent("conversations.json"))
+        let migrated = AIController(defaults: defaults, conversationDirectory: directory)
+        defer { migrated.shutdown() }
+        migrated.restoreAgentSession(owner)
+        try await AISelfCheck.wait { migrated.agentState(for: owner).status == "failed" && migrated.agentPermission(for: owner) != nil }
+        migrated.selectAgentPermission("mode", value: "bypass_permissions", owner: owner)
+        try await AISelfCheck.wait { !migrated.isConfiguringAgent(for: owner) &&
+            migrated.agentPermission(for: owner)?.currentValue == "bypass_permissions" }
+        precondition(migrated.sessions[owner]?.id == blank.id && migrated.drafts[owner] == "Unsent draft")
+        precondition(migrated.sessions[owner]?.agentBinding?.sessionID != legacy.sessionID &&
+                     migrated.sessions[owner]?.agentBinding?.launchPermission == nil)
+        print("PASS: an unavailable legacy Traex session can change permission without losing the local draft")
+    }
+
     static func errorGuidance() {
         let missing = "Internal error: turn failed: llm-deepseek: no API key for provider route synthetic-secret"
         let variable = "Internal error: turn failed: unknown prompt variable synthetic-secret in section deployment:persona-suffix"
@@ -217,6 +286,7 @@ enum ACPIntegrationCheck {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         try discovery(directory: directory)
+        try await permissionPreferences(python: python, script: script, directory: directory)
         let secret = UUID()
         let environmentProbe = ACPConfiguration(executable: python, arguments: ["-c", """
             import json, os, sys

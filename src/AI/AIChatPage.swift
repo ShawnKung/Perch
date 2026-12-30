@@ -392,6 +392,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["agentDirectory"] = provider.agent?.directory ?? ""
         state["agentDirectoryDefault"] = provider.agent?.directory == ai.providers.first(where: { $0.id == provider.id })?.agent?.directory
         state["canChangeAgentDirectory"] = ai.canChangeAgentDirectory(for: owner)
+        state["agentPermission"] = encoded(ai.agentPermission(for: owner))
+        state["agentPermissionNeedsRebind"] = ai.agentPermissionNeedsRebind(owner)
         state["agentOptions"] = encoded(ai.agentOptions(for: owner))
         state["agentRebind"] = ai.agentNeedsRebind(owner)
         state["agentCommands"] = encoded(ai.agentCommands(for: owner))
@@ -910,6 +912,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             else { store.openSidebarConversation(destination, tabID: sourceTabID) }
         case "agentConfig":
             ai.configureAgent(tab: owner, option: body["option"] as? String, value: body["value"] as? String)
+        case "agentPermission":
+            if let option = body["option"] as? String, let value = body["value"] as? String {
+                ai.selectAgentPermission(option, value: value, owner: owner)
+            }
         case "refreshAgent":
             ai.refreshAgent(tab: owner)
         case "chatDisplay":

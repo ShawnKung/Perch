@@ -22,11 +22,14 @@ def agent():
     server = None
     turns = 0
     permission_prompt = None
-    saved = pathlib.Path("agent-sessions")
-    saved.mkdir(exist_ok=True)
-    config_file = pathlib.Path("agent-config")
-    config_file.mkdir(exist_ok=True)
+    fixture_root = pathlib.Path("permission-mode-fixtures") if mode == "permission-mode" else pathlib.Path(".")
+    saved = fixture_root / "agent-sessions"
+    saved.mkdir(parents=True, exist_ok=True)
+    config_file = fixture_root / "agent-config"
+    config_file.mkdir(parents=True, exist_ok=True)
     efforts = {}
+    modes = {}
+    previous_modes = {}
     cursors = {}
 
     def models():
@@ -46,13 +49,19 @@ def agent():
     def options():
         if mode == "no-options":
             return []
-        return [
+        result = [
             {"id": "model", "name": "Model", "category": "model", "type": "select",
              "currentValue": (config_file / current).read_text() if (config_file / current).exists() else "fast",
              "options": [{"group": "fixture", "name": "Fixture provider", "options": models()}]},
             {"id": "effort", "name": "Reasoning", "category": "thought_level", "type": "select",
              "currentValue": efforts.get(current, ""), "options": [{"value": "", "name": "Default"}, {"value": "high", "name": "High"}]},
             {"id": "future", "type": "unsupported"}]
+        if mode == "permission-mode":
+            result.append({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                           "currentValue": modes.get(current, "default"),
+                           "options": [{"value": "default", "name": "Default"}, {"value": "agent", "name": "Auto review"},
+                                       {"value": "plan", "name": "Plan"}, {"value": "bypass_permissions", "name": "Full access"}]})
+        return result
 
     def send(value):
         data = (json.dumps(dict(jsonrpc="2.0", **value), ensure_ascii=False) + "\n").encode()
@@ -156,6 +165,14 @@ def agent():
             if params["configId"] == "effort":
                 assert params["value"] in ("", "high")
                 efforts[current] = params["value"]
+            elif mode == "permission-mode" and params["configId"] == "mode":
+                selected = params["value"]
+                assert selected in ("default", "agent", "plan", "bypass_permissions")
+                if selected == "plan":
+                    previous_modes[current] = modes.get(current, "default")
+                elif modes.get(current) == "plan" and selected == "default":
+                    selected = previous_modes.pop(current)
+                modes[current] = selected
             else:
                 assert params["configId"] == "model" and params["value"] in [m["value"] for m in models()]
                 (config_file / current).write_text(params["value"])

@@ -58,6 +58,8 @@
   };
   const paths = {
     folder:'M3 6h7l2 2h9v12H3Z',
+    shield:'M12 3 5 6v5c0 4 3 7 7 10 4-3 7-6 7-10V6z',
+    caret:'m7 10 5 5 5-5',
     plus:'M12 4v16M4 12h16', send:'M12 20V4m-6 6 6-6 6 6', stop:'M7 7h10v10H7z',
     globe:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
     close:'m6 6 12 12M6 18 18 6', copy:'M8 8h12v13H8zM16 8V3H3v13h5',
@@ -206,6 +208,9 @@
   }
   for (const [id,name] of [['attach','plus'],['send','send'],['stop','stop'],['search-enabled','globe']]) $(id).append(icon(name));
   $('agent-directory').prepend(icon('folder'));
+  const permissionCaret=icon('caret');permissionCaret.classList.add('toolbar-caret');
+  $('agent-permission-mode').prepend(icon('shield'));
+  $('agent-permission-mode').append(permissionCaret);
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
   const parseTimestamp = value => { const ms = Date.parse(value || ''); return Number.isFinite(ms) ? ms : null; };
   const formatDuration = seconds => {
@@ -2282,14 +2287,77 @@
     const option=agentModel();
     return option?.options.find(choice=>choice.value===option.currentValue);
   };
+  function positionToolbarPopup(menu,trigger,alignRight=false) {
+    if(!popupOpen(menu)||trigger.hidden)return;
+    const anchor=trigger.getBoundingClientRect(), gap=6, edge=12;
+    const aligned=alignRight?anchor.right-menu.offsetWidth:anchor.left;
+    const left=Math.max(edge,Math.min(aligned,innerWidth-menu.offsetWidth-edge));
+    const above=anchor.top-gap-edge, below=innerHeight-anchor.bottom-gap-edge;
+    const openAbove=menu.scrollHeight+2<=above||above>=below;
+    menu.style.left=`${left}px`;
+    menu.style.top=openAbove?'auto':`${anchor.bottom+gap}px`;
+    menu.style.bottom=openAbove?`${innerHeight-anchor.top+gap}px`:'auto';
+    menu.style.setProperty('--model-space',`${Math.max(0,openAbove?above:below)}px`);
+  }
+  const toolbarMenus=[
+    {trigger:$('agent-permission-mode'),menu:$('agent-permissions')}
+  ];
+  const fullAccess=choice=>['agent-full-access','bypassPermissions','bypass_permissions','danger-full-access'].includes(choice?.value);
+  const permissionName=choice=>fullAccess(choice)?'完全访问':choice?.name||'';
+  function closeToolbarMenus(restoreFocus=false,immediate=false) {
+    for(const {trigger,menu} of toolbarMenus) {
+      if(restoreFocus&&popupOpen(menu)&&!trigger.hidden)trigger.focus({preventScroll:true});
+      trigger.setAttribute('aria-expanded','false');
+      fadePopup(menu,false,{immediate});
+    }
+  }
+  function renderToolbarMenus() {
+    const option=state.agentPermission, permissionTrigger=$('agent-permission-mode');
+    permissionTrigger.hidden=!state.agent||!!state.child||!option;
+    permissionTrigger.disabled=state.archived||state.busy||state.agentConfiguring||state.agentPermissionNeedsRebind;
+    const current=option?.options.find(choice=>choice.value===option.currentValue);
+    text($('agent-permission-name'),current?permissionName(current):'权限');
+    permissionTrigger.classList.toggle('permission-full-access',fullAccess(current));
+    permissionTrigger.setAttribute('aria-label','权限'+(current?'：'+permissionName(current):''));
+    for(const {trigger,menu} of toolbarMenus) {
+      if(!popupOpen(menu))continue;
+      if(trigger.hidden||trigger.disabled) {closeToolbarMenus();break;}
+      const entries=option.options, selected=option.currentValue;
+      preserve('signature',menu,signature([entries,selected]),()=>{
+        const hadFocus=menu.contains(document.activeElement);
+        menu.replaceChildren(node('div','menu-heading small','权限'));
+        for(const entry of entries) {
+          const item=button('',()=>{
+            closeToolbarMenus(true);
+            send('agentPermission',{option:option.id,value:entry.value});
+          });
+          item.setAttribute('role','menuitemradio');
+          item.setAttribute('aria-checked',String(entry.value===selected));
+          item.title=entry.description||entry.name;
+          item.append(node('span',fullAccess(entry)?'permission-full-access':'',permissionName(entry)));
+          if(entry.value===selected)item.append(icon('check'));
+          if(entry.description)item.append(node('small','muted truncate',entry.description));
+          menu.append(item);
+        }
+        if(hadFocus)focusToolbarMenu(menu);
+      });
+      positionToolbarPopup(menu,trigger);
+    }
+  }
+  function focusToolbarMenu(menu) {
+    (menu.querySelector('[aria-checked=true]')||menu.querySelector('button'))?.focus({preventScroll:true});
+  }
+  for(const {trigger,menu} of toolbarMenus) trigger.onclick=()=>{
+    if(trigger.disabled)return;
+    const wasOpen=popupOpen(menu);
+    closeToolbarMenus();closeModels();
+    if(wasOpen)return;
+    trigger.setAttribute('aria-expanded','true');
+    fadePopup(menu,true);renderToolbarMenus();focusToolbarMenu(menu);
+  };
   function positionModels() {
-    const menu=$('models'), button=$('model-button');
-    if(!popupOpen(menu)||button.hidden)return;
-    const anchor=button.getBoundingClientRect();
-    const right=Math.max(12,Math.min(innerWidth-anchor.right,innerWidth-menu.offsetWidth-12));
-    menu.style.right=`${right}px`;
-    menu.style.bottom=`${innerHeight-anchor.top+6}px`;
-    menu.style.setProperty('--model-space',`${Math.max(0,anchor.top-18)}px`);
+    positionToolbarPopup($('models'),$('model-button'),true);
+    for(const {trigger,menu} of toolbarMenus)positionToolbarPopup(menu,trigger);
   }
   const modelAnchorObserver=new ResizeObserver(positionModels);
   for(const id of ['composer-area','toolbar','model-button'])modelAnchorObserver.observe($(id));
@@ -2318,6 +2386,7 @@
   }
   $('model-button').onclick = () => {
     if(popupOpen($('models'))){closeModels();return;}
+    closeToolbarMenus();
     $('model-button').setAttribute('aria-expanded','true');
     fadePopup($('models'),true);showModelPane('root');send('modelCapabilities');
   };
@@ -2418,7 +2487,7 @@
         const selected=state.reasoningLevels.find(o=>o.value===state.reasoningEffort);
         row('推理等级',selected?.name||'','reasoning');
       }
-      for(const option of (state.agentOptions||[]).filter(o=>o.category!=='model'&&o.options.length))
+      for(const option of (state.agentOptions||[]).filter(o=>o.category!=='model'&&o.id!==state.agentPermission?.id&&o.options.length))
         row(optionLabel(option),selectedOption(option),'option:'+option.id);
       return;
     }
@@ -2497,12 +2566,24 @@
         }).catch(()=>{});
       }
     }
+    positionModels();
   }
   document.addEventListener('mousedown',event => {
+    if(toolbarMenus.every(({trigger,menu})=>!trigger.contains(event.target)&&!menu.contains(event.target)))closeToolbarMenus();
     if (!$('models').contains(event.target) && !$('model-button').contains(event.target)) closeModels();
     if (!$('references').contains(event.target) && !event.target.closest('#more-references')) hideReferences();
   });
   document.addEventListener('keydown',event => {
+    const toolbar=toolbarMenus.find(({trigger,menu})=>popupOpen(menu)&&(trigger.contains(event.target)||menu.contains(event.target)));
+    if(toolbar&&['Escape','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+      event.preventDefault();
+      if(event.key==='Escape'){closeToolbarMenus(true);return;}
+      const choices=[...toolbar.menu.querySelectorAll('button')];
+      const index=choices.indexOf(document.activeElement), step=event.key==='ArrowUp'?-1:1;
+      const choice=event.key==='Home'?choices[0]:event.key==='End'?choices.at(-1):
+        choices[index<0?(step===1?0:choices.length-1):(index+step+choices.length)%choices.length];
+      choice?.focus();choice?.scrollIntoView({block:'nearest'});return;
+    }
     if(popupOpen($('models')) && (event.target===$('model-button')||$('models').contains(event.target))) {
       if(event.key==='Escape'||event.key==='ArrowLeft') {
         event.preventDefault();event.stopImmediatePropagation();
@@ -2678,7 +2759,7 @@
     if (event.key === 'Escape' && popupOpen(chatDisplayPopover)) closeChatDisplay();
   });
   paintChatDisplay(14, 720);
-  window.perchSuspend = () => {closeChatDisplay(true);executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
+  window.perchSuspend = () => {closeChatDisplay(true);closeToolbarMenus(false,true);executorPicker.close();finishReveals();saveSelection();capture();window.closeQuotePopover?.();window.clearQuotedTextHighlight?.();window.updateChatHover(null,null);window.updateCitationHover?.(null,null);window.perchMarkdown({citation:{action:'clear'}});};
   window.perchUpdate = next => {
     const changed = !state || state.owner !== next.owner || state.conversation !== next.conversation;
     const pathChanged = !!state && changed && state.parentConversation === next.parentConversation && !!(state.child || next.child);
@@ -2688,7 +2769,7 @@
       hideReferences(true);
       closeFileMenu(); closeChatDisplay(true); saveSelection(); capture(); cards.clear(); fileCards.clear();fileContents.clear();messages.replaceChildren();
       anchor=next.reading;followsBottom=!anchor&&(!next.child||next.busy);lastUser='';edit='';revision=next.draftRevision;mention=null;focus='';
-      closeModels(false,true);executorPicker.close();composing=false;
+      closeModels(false,true);closeToolbarMenus(false,true);executorPicker.close();composing=false;
       fadePopup($('mentions'),false,{immediate:true});
     }
     for(const [id,source] of Object.entries(next.fileContents||{})) {
@@ -2821,6 +2902,7 @@
     text($('agent-directory-name'),(state.agentDirectory||'').split('/').filter(Boolean).pop()||'/');
     $('agent-directory').title=`${state.agentDirectoryDefault?'默认工作目录':'当前对话工作目录'}：${state.agentDirectory||''}`;
     $('agent-directory').setAttribute('aria-label',$('agent-directory').title+'，点击选择目录');
+    renderToolbarMenus();
     $('search-enabled').setAttribute('aria-pressed',String(state.searchEnabled));$('search-enabled').title=state.searchEnabled ? '联网已开启 · 点击关闭' : '联网已关闭 · 点击开启';
     $('search-enabled').hidden=state.agent||!!state.child;$('search-source-control').hidden=state.agent||!!state.child;
     const searchSource=$('search-source');

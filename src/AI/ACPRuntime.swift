@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 final class ACPRuntime {
     let configuration: ACPConfiguration
+    private let initialPermission: () -> String?
     private let readSecret: (UUID, UUID) throws -> String?
     private var connection: ACPConnection?
     private let browser = ACPBrowserServer()
@@ -40,8 +41,10 @@ final class ACPRuntime {
     }
     var stateChanged: (() -> Void)?
 
-    init(_ configuration: ACPConfiguration, readSecret: @escaping (UUID, UUID) throws -> String?) {
+    init(_ configuration: ACPConfiguration,
+         initialPermission: @escaping () -> String? = { nil }, readSecret: @escaping (UUID, UUID) throws -> String?) {
         self.configuration = configuration
+        self.initialPermission = initialPermission
         self.readSecret = readSecret
     }
 
@@ -135,11 +138,17 @@ final class ACPRuntime {
                 }
                 self.childPermissionsChanged?()
             }
+            if method == "session/new", let mode = initialPermission(),
+               let option = options.first(where: { $0.category == "mode" && $0.currentValue != mode &&
+                   $0.options.contains { $0.value == mode } }) {
+                try await applyOption(option.id, value: mode)
+            }
         }
         try Task.checkCancellation()
         guard let sessionID else { throw PerchError("Agent 会话未准备就绪。") }
         return ACPSessionBinding(providerID: providerID, configuration: configuration, sessionID: sessionID,
-                                 copiedHistoryPending: binding?.copiedHistoryPending ?? (binding == nil))
+                                 copiedHistoryPending: binding?.copiedHistoryPending ?? (binding == nil),
+                                 launchPermission: binding?.launchPermission)
     }
 
     func setOption(_ id: String, value: String) async throws {
@@ -147,11 +156,32 @@ final class ACPRuntime {
               options.contains(where: { $0.id == id && $0.options.contains(where: { $0.value == value }) }) else {
             throw PerchError("Agent 配置不可用，请重新连接后选择。")
         }
-        let result = try await connection.call("session/set_config_option", [
+        try await applyOption(id, value: value, connection: connection, sessionID: sessionID)
+    }
+
+    private func applyOption(_ id: String, value: String, connection: ACPConnection? = nil, sessionID: String? = nil) async throws {
+        guard let connection = connection ?? self.connection, let sessionID = sessionID ?? self.sessionID else {
+            throw PerchError("Agent 会话未准备就绪。")
+        }
+        let leavingTraexPlan = id == "mode" && value == "default" && configuration.iconPreset == "traex" &&
+            options.contains { $0.id == id && $0.category == "mode" && $0.currentValue == "plan" }
+        let params: [String: Any] = [
             "sessionId": sessionID, "configId": id, "value": value
-        ])
-        guard result["configOptions"] != nil else { throw PerchError("Agent 未返回更新后的配置。") }
-        try updateOptions(result["configOptions"])
+        ]
+        func update() async throws {
+            let result = try await connection.call("session/set_config_option", params)
+            guard result["configOptions"] != nil else { throw PerchError("Agent 未返回更新后的配置。") }
+            try updateOptions(result["configOptions"])
+        }
+        try await update()
+        // Traex can return the pre-Plan mode on the first request that leaves Plan.
+        if leavingTraexPlan, let mode = options.first(where: { $0.id == id && $0.category == "mode" }),
+           mode.currentValue != "plan", mode.currentValue != value,
+           mode.options.contains(where: { $0.value == mode.currentValue }),
+           mode.options.contains(where: { $0.value == value }) {
+            try Task.checkCancellation()
+            try await update()
+        }
     }
 
     func restoreOptions(_ saved: [ACPConfigOption]) async throws {

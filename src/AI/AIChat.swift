@@ -1050,14 +1050,38 @@ final class AIController: ObservableObject {
         if agents[sessionID]?.configuration != agent {
             agents.removeValue(forKey: sessionID)?.close()
         }
-        let runtime = agents[sessionID] ?? makeAgentRuntime(agent)
+        let runtime = agents[sessionID] ?? makeAgentRuntime(configuration)
         agents[sessionID] = runtime
         observeAgent(runtime, sessionID: sessionID)
         return runtime
     }
 
-    private func makeAgentRuntime(_ agent: ACPConfiguration) -> ACPRuntime {
-        ACPRuntime(agent) { [keys] providerID, secret in
+    private var permissionPreferences: [String: String] {
+        get { defaults.dictionary(forKey: "agentPermissionPreferences") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "agentPermissionPreferences") }
+    }
+    func agentPermission(for owner: UUID) -> ACPConfigOption? {
+        agentOptions(for: owner).first { $0.category == "mode" && !$0.options.isEmpty }
+    }
+    private func canRecreateLegacyAgentSession(_ owner: UUID) -> Bool {
+        guard let session = sessions[owner], let binding = session.agentBinding,
+              binding.launchPermission != nil, binding.configuration.iconPreset == "traex" else { return false }
+        return !session.hasHistory && session.acpChildren?.isEmpty != false
+    }
+    func agentPermissionNeedsRebind(_ owner: UUID) -> Bool {
+        needsAgentRebind(owner) && !canRecreateLegacyAgentSession(owner)
+    }
+    func selectAgentPermission(_ option: String, value: String, owner: UUID) {
+        guard sessions[owner]?.isArchived != true, let control = agentPermission(for: owner),
+              control.id == option, control.options.contains(where: { $0.value == value }),
+              !agentPermissionNeedsRebind(owner) else { return }
+        configureAgent(tab: owner, option: option, value: value)
+    }
+    private func makeAgentRuntime(_ provider: AIConfiguration) -> ACPRuntime {
+        let agent = provider.agent!
+        return ACPRuntime(agent, initialPermission: { [weak self] in
+            self?.permissionPreferences[provider.id.uuidString]
+        }) { [keys] providerID, secret in
             try keys.read(Self.agentSecretAccount(providerID, secret))
         }
     }
@@ -1124,8 +1148,8 @@ final class AIController: ObservableObject {
         configureAgent(tab: owner)
     }
     private func prepareAgent(_ provider: AIConfiguration) {
-        guard let config = provider.agent, config.enabled else { return }
-        let prepared = PreparedAgent(makeAgentRuntime(config))
+        guard provider.agent?.enabled == true else { return }
+        let prepared = PreparedAgent(makeAgentRuntime(provider))
         preparedAgents[provider.id] = prepared
         observeAgent(prepared.runtime)
         prepared.task = Task {
@@ -1191,7 +1215,8 @@ final class AIController: ObservableObject {
     }
     private func connectedAgent(_ provider: AIConfiguration, sessionID: UUID,
                                 binding: ACPSessionBinding?, restoreSavedOptions: Bool = true) async throws -> ACPRuntime {
-        let savedOptions = sessions.values.first(where: { $0.id == sessionID })?.agentOptions ?? []
+        let savedOptions = (sessions.values.first(where: { $0.id == sessionID })?.agentOptions ?? [])
+            .filter { $0.category != "mode" }
         let restoreOptions = restoreSavedOptions && (binding == nil || binding?.copiedHistoryPending == true)
         if agents[sessionID] == nil, binding == nil,
            let prepared = preparedAgents[provider.id], prepared.runtime.configuration == provider.agent {
@@ -1235,15 +1260,17 @@ final class AIController: ObservableObject {
         guard let agent = provider.agent, agent.enabled, sessions[tab]?.requestID == nil,
               sessions[tab]?.isArchived != true, !isConfiguringAgent(for: tab) else { return }
         sessions[tab]?.error = nil
+        let recreateLegacySession = option != nil && option == agentPermission(for: tab)?.id &&
+            canRecreateLegacyAgentSession(tab)
         if let option, let value, let session = sessions[tab], session.agentBinding != nil,
-           needsAgentRebind(tab),
-           preparedAgentOptions(for: provider).contains(where: { $0.id == option && $0.options.contains(where: { $0.value == value }) }) {
-            // The bound Agent session cannot be resumed. Rebuild it with the chosen
-            // option; the next prompt carries the visible local history as reference.
+           recreateLegacySession || (needsAgentRebind(tab) &&
+           preparedAgentOptions(for: provider).contains(where: { $0.id == option && $0.options.contains(where: { $0.value == value }) })) {
+            // Reconnect without the old startup mode, or rebuild an unavailable
+            // session with the chosen option and carry its local history forward.
             agents.removeValue(forKey: session.id)?.close()
             for owner in Array(sessions.keys) where sessions[owner]?.id == session.id {
                 sessions[owner]?.agentBinding = nil
-                sessions[owner]?.agentOptions = []
+                if !recreateLegacySession { sessions[owner]?.agentOptions = [] }
             }
         }
         if option == nil, value == nil, sessions[tab]?.agentBinding == nil {
@@ -1272,13 +1299,23 @@ final class AIController: ObservableObject {
             }
             do {
                 let runtime = try await self.connectedAgent(provider, sessionID: sessionID, binding: binding,
-                    restoreSavedOptions: option == nil)
+                    restoreSavedOptions: option == nil || recreateLegacySession)
                 let connected = try await runtime.connect(providerID: provider.id, binding: self.sessions[tab]?.agentBinding)
                 try Task.checkCancellation()
                 guard self.sessions[tab]?.id == sessionID else { return }
                 self.sessions[tab]?.agentBinding = connected
                 self.sessions[tab]?.agentOptions = runtime.options
-                if let option, let value { try await runtime.setOption(option, value: value) }
+                if let option, let value {
+                    try await runtime.setOption(option, value: value)
+                    try Task.checkCancellation()
+                    if let mode = runtime.options.first(where: { $0.id == option && $0.category == "mode" }) {
+                        guard mode.currentValue == value else { throw PerchError("Agent 未确认所选权限。") }
+                        self.permissionPreferences[provider.id.uuidString] = value
+                        let previous = self.preparedAgents.removeValue(forKey: provider.id)
+                        previous?.task?.cancel(); previous?.runtime.close()
+                        self.prepareAgent(provider)
+                    }
+                }
                 try Task.checkCancellation()
                 self.saveConversations()
             } catch {
