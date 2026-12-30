@@ -587,6 +587,12 @@ enum ACPIntegrationCheck {
             _ = try await blockedInput.call("initialize", ["payload": String(repeating: "x", count: 600000)], timeout: 1)
             preconditionFailure("Blocked stdin completed")
         } catch { precondition(blockedInput.closed && Date().timeIntervalSince(blockedStart) < 3) }
+        let closingInput = try ACPConnection(ACPConfiguration(executable: python,
+            arguments: [script, "--agent", "stdin-hang"], directory: directory.path, enabled: true))
+        closingInput.notify("fixture/large", ["payload": String(repeating: "x", count: 600000)])
+        closingInput.notify("fixture/queued", [:])
+        closingInput.close()
+        precondition(closingInput.closed)
         _ = configure(restored, mode: "version")
         let mismatch = try await send(restored, "version fixture", owner: UUID())
         precondition(mismatch.error?.contains("ACP v1") == true)
@@ -611,7 +617,7 @@ enum ACPIntegrationCheck {
             providers: [config], selectedProvider: config.id, sites: [], folders: [], imported: [:])
         try backup.validate()
         precondition(backup.withFreshCredentialIDs().providers.first?.agent?.enabled == false)
-        print("PASS: EOF/error/malformed frames, cancellation grace, timeout, unsupported version/resume/image, disabled backup import")
+        print("PASS: EOF/error/malformed frames, cancellation grace, timeout, close with pending writes, unsupported capabilities, disabled backup import")
 
         _ = configure(unsupported, mode: "resume")
         let resumeOwner = UUID()

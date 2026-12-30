@@ -198,22 +198,26 @@ final class ACPConnection {
         for timer in timers.values { timer.cancel() }; timers.removeAll()
         let waiting = pending; pending.removeAll()
         for reply in waiting.values { reply.continuation.resume(throwing: error) }
-        try? input.fileHandleForWriting.close()
-        if process.isRunning {
-            process.terminate()
-            let child = process
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                if child.isRunning { kill(child.processIdentifier, SIGKILL) }
-            }
-        }
+        Self.stopProcess(process, input: input.fileHandleForWriting, writer: writer)
         for reader in readers.values { reader.cancel() }; readers.removeAll()
         let callback = didClose; didClose = nil
         callback?(error)
     }
 
+    private nonisolated static func stopProcess(_ process: Process, input: FileHandle, writer: DispatchQueue) {
+        // FileHandle can raise an Objective-C exception when close races a write.
+        writer.async { try? input.close() }
+        // Terminate independently so a child that stopped reading unblocks the writer.
+        if process.isRunning {
+            process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+        }
+    }
+
     deinit {
-        if process.isRunning { process.terminate() }
-        try? input.fileHandleForWriting.close()
+        if !closed { Self.stopProcess(process, input: input.fileHandleForWriting, writer: writer) }
         for reader in readers.values { reader.cancel() }
     }
 }
