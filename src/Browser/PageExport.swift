@@ -88,6 +88,18 @@ enum PageMarkdown {
                 }
                 dataFile = stage.appendingPathComponent("data-\(index)")
                 try data.write(to: dataFile)
+            } else if url.isFileURL, let pageURL, pageURL.isFileURL {
+                let root = pageURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                let image = url.resolvingSymlinksInPath().standardizedFileURL
+                guard (url.host ?? "").isEmpty, image.pathComponents.starts(with: root),
+                      try image.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                      let type = UTType(filenameExtension: image.pathExtension), type.conforms(to: .image),
+                      let imageMIME = type.preferredMIMEType else {
+                    throw PerchError("无法读取本地网页目录中的图片，未保存 Markdown。")
+                }
+                mime = imageMIME
+                dataFile = stage.appendingPathComponent("local-\(index)")
+                try manager.copyItem(at: image, to: dataFile)
             } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 var request = URLRequest(url: url)
                 request.setValue(web.customUserAgent, forHTTPHeaderField: "User-Agent")

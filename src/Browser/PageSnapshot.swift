@@ -95,10 +95,16 @@ enum PageSnapshot {
       if (html.length + value.length > htmlLimit) htmlTruncated = true;
       html += value.slice(0, Math.max(0, htmlLimit - html.length));
     }
+    const localPath = exporting && localRoot && location.protocol === 'file:' &&
+      location.pathname.startsWith(new URL(localRoot).pathname) ? new URL(localRoot).pathname : '';
     function absoluteURL(value) {
       try {
         if (!value || !value.trim()) return null;
         const url = new URL(value, document.baseURI);
+        if (url.protocol === 'file:') {
+          return localPath && !url.host && url.pathname.startsWith(localPath) &&
+            !/%(?:2f|5c|00)/i.test(url.pathname) && url.href.length <= 16384 ? url.href : null;
+        }
         if (!['http:', 'https:'].includes(url.protocol)) return null;
         url.username = ''; url.password = '';
         return url.href.length <= 16384 ? url.href : null;
@@ -263,6 +269,8 @@ enum PageSnapshot {
         let bridge = browser.pageFrames, web = browser.webView
         guard web.url == expectedURL, let main = bridge.mainToken else { throw PerchError("网页尚未就绪或已切换，请重试。") }
         let registered = bridge.frames
+        let localRoot = exporting && expectedURL.isFileURL ?
+            expectedURL.deletingLastPathComponent().absoluteString : ""
         for (token, frame) in registered where !frame.isMainFrame {
             try Task.checkCancellation()
             _ = try? await web.callAsyncJavaScript(PageFrames.identifyScript,
@@ -278,7 +286,8 @@ enum PageSnapshot {
             try Task.checkCancellation()
             let nodeBudget = remainingNodes
             guard var page = try await web.callAsyncJavaScript(htmlScript,
-                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": remainingHTML, "validation": false, "exporting": exporting, "viewportOnly": viewportOnly],
+                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": remainingHTML, "validation": false,
+                            "exporting": exporting, "viewportOnly": viewportOnly, "localRoot": localRoot],
                 in: frame, contentWorld: .defaultClient) as? [String: Any] else { throw PerchError("无法读取网页。") }
             remainingNodes -= page["nodes"] as? Int ?? remainingNodes
             var html = page["html"] as? String ?? "", text = page["text"] as? String ?? ""
@@ -314,7 +323,8 @@ enum PageSnapshot {
         // Reject snapshots whose document or visible frame tree changed during asynchronous reads.
         for (token, frame, children, nodeBudget) in validations {
             let current = try await web.callAsyncJavaScript(htmlScript,
-                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": 0, "validation": true, "exporting": exporting, "viewportOnly": viewportOnly],
+                arguments: ["expected": token, "nodeBudget": nodeBudget, "htmlBudget": 0, "validation": true,
+                            "exporting": exporting, "viewportOnly": viewportOnly, "localRoot": localRoot],
                 in: frame, contentWorld: .defaultClient) as? [String: Any]
             let currentChildren = (current?["frames"] as? [[String: String]] ?? []).map { $0["token"] ?? "" }
             guard currentChildren == children else { throw PerchError("网页框架已变化，请重试。") }

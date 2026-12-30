@@ -400,6 +400,38 @@ enum AISelfCheck {
         try await wait { !browser.webView.isLoading && browser.webView.url == url }
         let (restored, _) = try await AIBrowserContext.context(browser)
         try check(restored.contains("Shadow frame current") && restored.contains("Main start"))
+
+        let localDirectory = directory.appendingPathComponent("local pages", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDirectory, withIntermediateDirectories: false)
+        let localPage = localDirectory.appendingPathComponent("index.html")
+        try png.write(to: localDirectory.appendingPathComponent("fixture image.png"))
+        try png.write(to: directory.appendingPathComponent("outside.png"))
+        try FileManager.default.createSymbolicLink(at: localDirectory.appendingPathComponent("linked.png"),
+                                                  withDestinationURL: directory.appendingPathComponent("outside.png"))
+        try """
+        <!doctype html><title>Local export</title>
+        <a href="next.html">Next</a><a href="../outside.html">Outside</a>
+        <img src="fixture%20image.png" alt="Local image">
+        """.write(to: localPage, atomically: true, encoding: .utf8)
+        let localBrowser = Browser(url: localPage, dataStore: .nonPersistent())
+        try await wait { !localBrowser.webView.isLoading && localBrowser.pageFrames.mainToken != nil }
+        let localExport = try await localBrowser.htmlSnapshot()
+        try check(localExport.html.contains("/local%20pages/fixture%20image.png") &&
+                  localExport.html.contains("/local%20pages/next.html") && !localExport.html.contains("outside.html"))
+        let localAI = try await PageSnapshot.capture(localBrowser, expectedURL: localBrowser.webView.url!)
+        try check(!(localAI["html"] as? String ?? "").contains("file:"))
+        let localOutput = directory.appendingPathComponent("Local.md")
+        try await PageMarkdown.save(localExport.html, to: localOutput, in: localBrowser.webView, pageURL: localPage)
+        let exportedImages = try FileManager.default.contentsOfDirectory(at: localOutput.deletingPathExtension(), includingPropertiesForKeys: nil)
+        try check(exportedImages.count == 1)
+        try check(try Data(contentsOf: exportedImages[0]) == png)
+        var rejected = false
+        do {
+            try await PageMarkdown.save("<img src=\"\(localDirectory.appendingPathComponent("linked.png").absoluteString)\">",
+                                        to: localOutput, in: localBrowser.webView, pageURL: localPage)
+        } catch { rejected = true }
+        try check(rejected, "Markdown must reject a symlink that escapes the local HTML directory")
+        print("PASS: local HTML keeps same-directory links and images, Markdown copies a local image and rejects a symlink outside the page directory")
         print("PASS: loaded cross-origin/nested/Shadow DOM frames, sandboxed HTML, GFM Markdown with authenticated/data/blob images in relative same-name folders, duplicate reuse/failure rollback, live selection, frame navigation and no extra frame requests")
     }
 
