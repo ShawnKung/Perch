@@ -134,7 +134,7 @@ final class ACPConnection {
     private func send(_ value: [String: Any]) {
         guard !closed else { return }
         do {
-            var data = try JSONSerialization.data(withJSONObject: value)
+            var data = try JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes)
             guard data.count <= 20 * 1024 * 1024 else { throw PerchError("Agent 请求超过大小限制。") }
             data.append(10)
             let handle = input.fileHandleForWriting
