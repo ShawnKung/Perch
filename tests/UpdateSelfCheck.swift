@@ -815,7 +815,8 @@ enum UpdateSelfCheck {
         return plist["CFBundleShortVersionString"] as? String
     }
 
-    private static func makeApp(at app: URL, version: String, main: Data, vault: Data, aiKeys: Data) throws {
+    private static func makeApp(at app: URL, version: String, main: Data, vault: Data, aiKeys: Data,
+                                signer: String = "trusted") throws {
         let fm = FileManager.default
         let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
         try fm.createDirectory(at: macos, withIntermediateDirectories: true)
@@ -826,7 +827,8 @@ enum UpdateSelfCheck {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
             "CFBundleVersion": "1",
-            "LSMinimumSystemVersion": "13.0"
+            "LSMinimumSystemVersion": "13.0",
+            "FixtureSigner": signer
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: app.appendingPathComponent("Contents/Info.plist"))
@@ -834,15 +836,16 @@ enum UpdateSelfCheck {
             let url = macos.appendingPathComponent(name)
             try data.write(to: url)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            if name != "Perch" {
+                try UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", url.path],
+                                        errorPrefix: "Unable to sign fixture helper")
+            }
         }
-        let sign = Process()
-        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        sign.arguments = ["--force", "--sign", "-", "--deep", app.path]
-        sign.standardOutput = FileHandle.nullDevice
-        sign.standardError = FileHandle.nullDevice
-        try sign.run()
-        sign.waitUntilExit()
-        precondition(sign.terminationStatus == 0, "Unable to sign fixture app")
+        try UpdateInstaller.run("/usr/bin/codesign",
+                                ["--force", "--sign", "-",
+                                 "-r", "=designated => identifier \"dev.perch.menubar\" and info[FixtureSigner] = \"\(signer)\"",
+                                 app.path],
+                                errorPrefix: "Unable to sign fixture app")
     }
 
     private static func zipApp(_ app: URL, to archive: URL) throws {
@@ -910,6 +913,18 @@ enum UpdateSelfCheck {
                                             release: release, targetApp: target)
             preconditionFailure("A missing archive must fail")
         } catch is PerchError {}
+
+        let otherSource = root.appendingPathComponent("other/Perch.app", isDirectory: true)
+        try makeApp(at: otherSource, version: "0.4.2", main: trueBytes, vault: trueBytes, aiKeys: trueBytes, signer: "other")
+        let otherArchive = root.appendingPathComponent("other.zip")
+        try zipApp(otherSource, to: otherArchive)
+        do {
+            _ = try UpdateInstaller.prepare(archive: otherArchive, release: release, targetApp: target)
+            preconditionFailure("A valid app with the wrong signing identity must be rejected")
+        } catch let error as PerchError {
+            precondition(error.message.contains("签名身份"))
+        }
+        precondition(plistVersion(target) == "0.4.1")
 
         let mismatchSource = root.appendingPathComponent("mismatch/Perch.app", isDirectory: true)
         try makeApp(at: mismatchSource, version: "0.4.2", main: trueBytes, vault: falseBytes, aiKeys: trueBytes)

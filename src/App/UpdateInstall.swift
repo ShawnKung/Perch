@@ -274,6 +274,10 @@ enum UpdateInstaller {
             }
             try verify(app: extractedApp, expectedVersion: release.version)
             if fm.fileExists(atPath: target.path) {
+                let requirement = try designatedRequirement(target)
+                try run("/usr/bin/codesign",
+                        ["--verify", "--all-architectures", "--strict", "-R", "=" + requirement, extractedApp.path],
+                        errorPrefix: "更新包签名身份与已安装版本不匹配")
                 try checkKeychainCompatibility(newApp: extractedApp, target: target)
             }
             try Task.checkCancellation()
@@ -366,16 +370,23 @@ enum UpdateInstaller {
         let cdhash = details.split(whereSeparator: \.isNewline)
             .first { $0.hasPrefix("CDHash=") }
             .map { String($0.dropFirst("CDHash=".count)) } ?? ""
-        let requirements = try signingOutput(["-d", "-r-", executable.path])
-        var requirement = ""
-        for line in requirements.split(whereSeparator: \.isNewline) where line.contains("designated =>") {
-            if let range = line.range(of: "designated => ") { requirement = String(line[range.upperBound...]) }
-            break
-        }
-        guard !cdhash.isEmpty, !requirement.isEmpty else {
+        guard !cdhash.isEmpty else {
             throw PerchError("无法读取 \(executable.lastPathComponent) 的签名信息。")
         }
-        return cdhash + "|" + requirement
+        return cdhash + "|" + (try designatedRequirement(executable))
+    }
+
+    private static func designatedRequirement(_ url: URL) throws -> String {
+        let prefix = "designated => "
+        let requirements = try signingOutput(["-d", "-r-", url.path])
+        for line in requirements.split(whereSeparator: \.isNewline) {
+            // codesign comments out implicit requirements, such as ad-hoc CDHashes.
+            let entry = line.hasPrefix("# ") ? line.dropFirst(2) : line
+            if entry.hasPrefix(prefix), entry.count > prefix.count {
+                return String(entry.dropFirst(prefix.count))
+            }
+        }
+        throw PerchError("无法读取 \(url.lastPathComponent) 的签名要求。")
     }
 
     private static func signingOutput(_ arguments: [String]) throws -> String {
