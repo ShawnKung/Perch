@@ -47,28 +47,34 @@ enum URLInput {
 
     private static let localHTMLExtensions: Set<String> = ["html", "htm", "xhtml"]
 
-    /// Resolves an explicit local HTML path or file URL. Remote pages never use this parser.
-    static func localHTMLFile(_ raw: String) -> URL? {
+    /// Parses a local HTML address without requiring the file to be present.
+    static func localHTMLAddress(_ raw: String) -> URL? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let url: URL
         if text.lowercased().hasPrefix("file://") {
             guard let parsed = URL(string: text), parsed.isFileURL,
                   (parsed.host == nil || parsed.host?.isEmpty == true || parsed.host?.lowercased() == "localhost"),
-                  parsed.user == nil, parsed.password == nil, parsed.query == nil else { return nil }
+                  parsed.user == nil, parsed.password == nil, parsed.port == nil, parsed.query == nil,
+                  parsed.path.hasPrefix("/") else { return nil }
             url = URL(fileURLWithPath: parsed.path)
         } else if text.hasPrefix("/") || text.hasPrefix("~/") {
             url = URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
         } else { return nil }
         let file = url.standardizedFileURL
-        guard localHTMLExtensions.contains(file.pathExtension.lowercased()) else { return nil }
+        return localHTMLExtensions.contains(file.pathExtension.lowercased()) ? file : nil
+    }
+
+    /// Resolves an explicit local HTML path or file URL. Remote pages never use this parser.
+    static func localHTMLFile(_ raw: String) -> URL? {
+        guard let file = localHTMLAddress(raw) else { return nil }
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: file.path, isDirectory: &directory), !directory.boolValue else { return nil }
         return file
     }
 
     static func localHTMLTitle(_ raw: String) -> String? {
-        localHTMLFile(raw)?.deletingPathExtension().lastPathComponent
+        localHTMLAddress(raw)?.deletingPathExtension().lastPathComponent
     }
 
     static func validSearchTemplate(_ template: String) -> Bool {

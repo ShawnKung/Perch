@@ -583,7 +583,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "back": syncNavigationState(); return canGoBack
         case "forward": syncNavigationState(); return canGoForward
         case "stop": return webView.isLoading
-        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil || URLInput.localHTMLFile(values[1]) != nil
+        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil || URLInput.localHTMLAddress(values[1]) != nil
         case "bookmark": return URLInput.parse(values[1], search: false) != nil
         case "save", "saveMarkdown": return webView.url != nil && !isHome
         case "find": return true
@@ -625,7 +625,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         address = displayAddress(url)
         provisionalFailure = false; pendingHistoryItem = nil
         if url.isFileURL {
+            provisionalGET = nil
+            pendingLocalHTML = nil
             guard let file = URLInput.localHTMLFile(url.absoluteString) else {
+                webView.stopLoading()
+                activeNavigation = nil
+                retryURL = url
                 error = "无法打开本地 HTML：文件不存在、已移动或格式不受支持。"
                 syncNavigationState()
                 return
@@ -1925,7 +1930,7 @@ final class Store: ObservableObject {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         if icons[id] == nil { icons[id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         if browsers[id] == nil, !pendingInternalPageLoads.contains(id),
-           let url = URLInput.localHTMLFile(tab.address) ?? URLInput.parseNavigation(tab.address, search: false) {
+           let url = URLInput.localHTMLAddress(tab.address) ?? URLInput.parseNavigation(tab.address, search: false) {
             let agent = tab.groupID == TabGroup.agentID
             let currentViewport = browser?.webView.bounds.size ?? .zero
             let viewport = currentViewport.width > 0 && currentViewport.height > 0 ?
