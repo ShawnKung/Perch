@@ -1772,9 +1772,37 @@ enum AISelfCheck {
         ai.stop(pausedTab)
         precondition(ai.pausedQueues.contains(pausedTab) && ai.queuedMessages[pausedTab]?.count == 1)
         precondition(ai.queuedMessages[pausedTab]?.first?.attachments.first?.id == file.id)
+        let queuedID = ai.queuedMessages[pausedTab]!.first!.id
+        precondition(ai.updateQueuedMessage(queuedID, question: "  edited queue fixture  ", tab: pausedTab))
+        precondition(ai.queuedMessages[pausedTab]?.first?.question == "edited queue fixture")
+        precondition(!ai.updateQueuedMessage(queuedID, question: "   ", tab: pausedTab))
+        precondition(!ai.updateQueuedMessage(UUID(), question: "missing", tab: pausedTab))
+        let beforeEditedSend = ai.sessions[pausedTab]!.messages.count
+        ai.beginEditingQueuedMessage(queuedID, tab: pausedTab)
         ai.resumeQueue(pausedTab)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        precondition(ai.sessions[pausedTab]?.requestID == nil && ai.queuedMessages[pausedTab]?.count == 1)
+        precondition(ai.sessions[pausedTab]?.messages.count == beforeEditedSend)
+        precondition(ai.updateQueuedMessage(queuedID, question: "edited queue fixture", tab: pausedTab))
         try await wait { ai.sessions[pausedTab]?.requestID == nil && (ai.queuedMessages[pausedTab] ?? []).isEmpty }
         precondition(ai.sessions[pausedTab]?.messages.count == 4 && ai.sessions[pausedTab]?.error == nil)
+        precondition(ai.sessions[pausedTab]?.messages.filter { $0.role == "user" }.last?.text == "edited queue fixture")
+        let deleteEditTab = UUID()
+        ai.send("queue start fixture", tab: deleteEditTab, browser: nil, usePage: false)
+        try await wait { ai.sessions[deleteEditTab]?.messages.last?.text.isEmpty == false }
+        precondition(ai.send("queued before delete", tab: deleteEditTab, browser: nil, usePage: false))
+        let deleteID = ai.queuedMessages[deleteEditTab]!.first!.id
+        let deleteCount = ai.sessions[deleteEditTab]!.messages.count
+        ai.stop(deleteEditTab)
+        ai.beginEditingQueuedMessage(deleteID, tab: deleteEditTab)
+        ai.resumeQueue(deleteEditTab)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        precondition(ai.queuedMessages[deleteEditTab]?.count == 1 && ai.sessions[deleteEditTab]?.requestID == nil)
+        precondition(ai.sessions[deleteEditTab]?.messages.count == deleteCount)
+        ai.removeQueuedMessage(deleteID, tab: deleteEditTab)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        precondition(ai.queuedMessages[deleteEditTab] == nil && ai.sessions[deleteEditTab]?.error == nil)
+        precondition(ai.sessions[deleteEditTab]?.messages.filter { $0.role == "user" }.map(\.text) == ["queue start fixture"])
         let clearedTab = UUID()
         ai.send("clear queue fixture", tab: clearedTab, browser: nil, usePage: false)
         ai.send("never sent fixture", tab: clearedTab, browser: nil, usePage: false)

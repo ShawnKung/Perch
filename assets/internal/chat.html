@@ -227,12 +227,32 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #search-source-control:has(:focus-visible)::before{background:var(--perch-sidebar)}
 #search-source{appearance:none;position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0}
 #toolbar,#toolbar *{cursor:default}
-#archive{margin-bottom:8px}#queue{max-width:632px;padding:0 6px;margin-bottom:8px}.queue-list{max-height:84px;overflow:auto}.queue-item{display:flex;gap:6px;padding:3px 8px;border-radius:7px;background:var(--perch-mint);margin:4px 0;font-size:calc(1em * 10 / 13)}
-#editing{min-height:30px;padding:2px 4px 2px 8px;border-radius:8px;background:var(--perch-sidebar);font-size:.85em}
-#editing>.icon{width:13px;height:13px;color:var(--perch-accent)}
-#cancel-edit{display:flex;align-items:center;gap:6px;flex:none;padding:4px 8px;border-radius:6px;background:var(--perch-hover);color:var(--ink);transition:background .14s ease}
-#cancel-edit:hover,#cancel-edit:focus-visible{background:var(--perch-mint)}
-#cancel-edit kbd{font:inherit;font-size:.88em;color:var(--muted)}
+#archive{margin-bottom:8px}
+#queue{max-width:100%;margin-bottom:9px;padding:9px 10px 8px;border:1px solid #dbe7f5;border-radius:13px;background:linear-gradient(180deg,#fbfdff,#f6faff);box-shadow:0 2px 8px rgba(36,51,78,.04)}
+#queue>.row{min-height:22px;gap:6px;padding:0 2px 4px}
+#queue-label{display:flex;align-items:center;gap:6px;color:#5b708f;font-size:calc(1em * 11 / 13);font-weight:560;line-height:1.4}
+#queue-label::before{content:'';width:7px;height:7px;border-radius:50%;border:1.5px solid #86a2cc;box-sizing:border-box;flex:none}
+#queue.paused #queue-label{color:#9a7240}
+#queue.paused #queue-label::before{border-color:#c79a5b}
+#resume-queue{flex:none;padding:4px 10px;border:1px solid #cdddf2;border-radius:7px;background:#fff;color:var(--perch-accent);font-size:calc(1em * 10.5 / 13);font-weight:560;line-height:1.35;box-shadow:0 1px 2px rgba(40,63,101,.04);transition:background .14s ease,border-color .14s ease}
+#resume-queue:hover,#resume-queue:focus-visible{background:#eaf2ff;border-color:#b6cfee}
+.queue-list{display:flex;flex-direction:column;gap:4px;max-height:92px;overflow:auto;padding:1px 0}
+.queue-item{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 6px 6px 8px;border:1px solid #e4edf8;border-radius:9px;background:#fff;color:#3f5270;font-size:calc(1em * 11 / 13);line-height:1.4}
+.queue-index{display:grid;place-items:center;flex:none;width:18px;height:18px;border-radius:6px;background:#edf4fd;color:#6b86ad;font-size:calc(1em * 9.5 / 13);font-weight:620;font-variant-numeric:tabular-nums}
+.queue-item>.grow{min-width:0;font-weight:500;color:#33455f}
+.queue-files{flex:none;padding:1px 6px;border-radius:999px;background:#f0f5fc;color:#6f84a3;font-size:calc(1em * 9.5 / 13);white-space:nowrap}
+.queue-actions{display:flex;align-items:center;gap:2px;flex:none}
+.queue-item .icon-button{flex:none;width:20px;height:20px;min-width:20px;min-height:20px;padding:0;border-radius:50%;color:#93a0b2}
+.queue-item .icon-button:hover{background:#eaf1fb;color:#4c6690}
+.queue-item .icon-button svg.icon{width:9px;height:9px}
+.queue-item.editing{border-color:#c5d8f0;background:#fbfdff}
+.queue-item.editing .queue-text{color:#8a9ab0;font-weight:500}
+#editing{display:flex;align-items:center;gap:8px;min-height:34px;padding:4px 5px 4px 10px;border:1px solid #d6e3f5;border-radius:10px;background:linear-gradient(180deg,#f4f9ff,#edf4fe);font-size:.85em;color:#4b6082}
+#editing>.icon{width:13px;height:13px;flex:none;color:var(--perch-accent)}
+#edit-label{flex:1;min-width:0;color:#506788;font-weight:520;line-height:1.4}
+#cancel-edit{display:flex;align-items:center;gap:5px;flex:none;padding:4px 9px;border:1px solid #cfdef2;border-radius:7px;background:#fff;color:#4a6082;box-shadow:0 1px 2px rgba(40,63,101,.04);transition:background .14s ease,border-color .14s ease,color .14s ease}
+#cancel-edit:hover,#cancel-edit:focus-visible{background:#eaf2ff;border-color:#b6cfee;color:var(--perch-accent)}
+#cancel-edit kbd{font:inherit;font-size:.88em;color:#8a9bb2}
 #mentions{border:1px solid var(--perch-line);border-radius:12px;background:white;padding:6px;margin-bottom:8px}#mention-list{max-height:184px;overflow:auto}
 #mentions button{display:flex;flex-direction:column;text-align:left;width:100%;padding:8px;border-radius:8px}
 #mentions button[aria-selected=true]{background:var(--perch-mint)}#mentions small{color:var(--muted)}

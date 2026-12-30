@@ -1052,6 +1052,10 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ai.refreshAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
+        case "startQueueEdit": if let id { ai.beginEditingQueuedMessage(id, tab: owner) }
+        case "endQueueEdit": if let id { ai.endEditingQueuedMessage(id, tab: owner) }
+        case "updateQueue":
+            if let id, let question = body["question"] as? String { ai.updateQueuedMessage(id, question: question, tab: owner) }
         case "model":
             if let id, let model = body["model"] as? String { ai.selectModel(model, provider: id, tab: owner) }
         case "chatExecutor":

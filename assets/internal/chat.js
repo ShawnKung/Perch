@@ -120,6 +120,90 @@
   function iconButton(name, label, run) {
     const b = button('',run,'icon-button'); b.append(icon(name)); b.title = label; b.setAttribute('aria-label',label); return b;
   }
+  let queueEditing = null;
+  function syncEditingBanner() {
+    if (!state) return;
+    const editingQueue = !!queueEditing;
+    $('editing').hidden = !state.edit && !editingQueue;
+    text($('edit-label'), editingQueue ? '编辑排队消息 · 回车更新并发送'
+      : (state.fork ? 'Fork · 发送后创建新对话' : '重新编辑 · 发送后替换后续对话'));
+    preserve('editGlyph',$('editing'),editingQueue ? 'queue-edit' : String(state.fork),() => {
+      $('editing').querySelector('svg')?.remove();
+      $('editing').prepend(icon(editingQueue ? 'pencil' : (state.fork ? 'fork' : 'pencil')));
+    });
+  }
+  function renderQueueList(force = false) {
+    if (!state) return;
+    const list=$('queue-list');
+    if (force) list.signature=undefined;
+    preserve('signature',list,signature(state.queue),() => {
+      if (queueEditing && !state.queue.some(item => item.id === queueEditing.id)) queueEditing = null;
+      list.replaceChildren(...state.queue.map((item,index) => {
+        const editing=!!queueEditing && queueEditing.id === item.id;
+        const row=node('div','queue-item'+(editing?' editing':''));
+        const label=node('span','grow truncate queue-text',editing ? '在输入框中继续编辑…' : (item.question || '附件消息'));
+        row.append(node('span','queue-index',String(index+1)),label);
+        if (item.files) row.append(node('span','queue-files',`附件 ${item.files}`));
+        const actions=node('span','queue-actions');
+        actions.append(iconButton('pencil','编辑排队消息',() => startQueueEdit(item)),
+          iconButton('close','移除待发送消息',() => removeQueueItem(item)));
+        row.append(actions);return row;
+      }));
+    });
+  }
+  function restoreComposerDraft(draft) {
+    setComposerText(draft || '', {resetUndo:true});
+    setComposerSelection(composerPlain().length, composerPlain().length);
+    autosizeComposer();
+    if (state) publish('draft');
+    updateSend();
+  }
+  function finishQueueEdit({ commit = false, notify = true, restoreDraft = true } = {}) {
+    if (!queueEditing) return;
+    const editing = queueEditing;
+    const value = composerPlain().trim();
+    queueEditing = null;
+    if (commit && value) {
+      const item = state?.queue?.find(entry => entry.id === editing.id);
+      if (item) item.question = value;
+      restoreComposerDraft(editing.previousDraft);
+      send('updateQueue', { id: editing.id, question: value });
+    } else {
+      restoreComposerDraft(editing.previousDraft);
+      if (notify) send('endQueueEdit', { id: editing.id });
+    }
+    renderQueueList(true);
+    syncEditingBanner();
+  }
+  function cancelQueueEdit({ restoreDraft = true, notify = true } = {}) {
+    finishQueueEdit({ commit: false, notify, restoreDraft });
+  }
+  function submitQueueEdit() {
+    const value = composerPlain().trim();
+    if (!value) { text($('length-error'),'请输入内容。'); return; }
+    if (value.length > 8000) { text($('length-error'),'问题最多 8,000 字。'); return; }
+    mention=null; renderMention();
+    text($('length-error'),'');
+    finishQueueEdit({ commit: true });
+    composer.focus();
+  }
+  function startQueueEdit(item) {
+    if (queueEditing) finishQueueEdit({ notify: true });
+    queueEditing = { id: item.id, previousDraft: composerPlain() };
+    setComposerText(item.question || '', {resetUndo:true});
+    setComposerSelection(composerPlain().length, composerPlain().length);
+    composer.focus();
+    autosizeComposer();
+    publish('draft');
+    updateSend();
+    send('startQueueEdit', { id: item.id });
+    renderQueueList(true);
+    syncEditingBanner();
+  }
+  function removeQueueItem(item) {
+    if (queueEditing && queueEditing.id === item.id) cancelQueueEdit({ notify: false });
+    send('removeQueue', { id: item.id });
+  }
   for (const [id,name] of [['attach','plus'],['send','send'],['stop','stop'],['search-enabled','globe']]) $(id).append(icon(name));
   $('agent-directory').prepend(icon('folder'));
   function text(element, value) { if (element.textContent !== value) element.textContent = value; }
@@ -300,7 +384,7 @@
     const running = disclosureStates.get(details);
     if (running) running.finish();
     const opening = !details.open;
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches || typeof details.animate !== 'function';
+    const reduce = document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches || typeof details.animate !== 'function';
     if (reduce) {
       details.open = opening;
       pin(); restoredLayout = layoutSize(); capture(false);
@@ -1583,6 +1667,7 @@
     return '';
   }
   function submitComposer() {
+    if (queueEditing) { submitQueueEdit(); return; }
     const reason = sendBlockReason(composerPlain());
     if (reason) { text($('length-error'),reason); return; }
     mention = null; renderMention();
@@ -1597,8 +1682,8 @@
     $('send').disabled = !!sendBlockReason(draft,count);
     $('attach').disabled = state.archived || state.loadingFiles || droppingFiles;
     $('agent-directory').disabled = !state.canChangeAgentDirectory || state.loadingFiles || droppingFiles || composing;
-    const label = state.busy && !state.edit && !state.child ? '加入发送队列' : '发送';
-    $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label;
+    const label = queueEditing ? '更新排队消息' : state.busy && !state.edit && !state.child ? '加入发送队列' : '发送';
+    $('send').setAttribute('aria-label',label); $('send').title = label === '发送' ? state.sendWithCommand ? '⌘⏎ 发送' : '⏎ 发送 · ⇧⏎ 换行' : label === '更新排队消息' ? '回车更新并发送排队消息' : label;
     text($('length-error'),count > 8000 ? '问题最多 8,000 字。' : '');
   }
   function localCommandRows() {
@@ -2156,13 +2241,19 @@
   $('agent-directory').onclick = () => { if (!$('agent-directory').disabled) { publish('draft'); send('agentDirectory'); } };
   for (const [id,action] of [['attach','attach'],['stop','stop'],['settings','settings'],['restore','restore'],['resume-queue','resumeQueue'],['search-enabled','searchEnabled']]) $(id).onclick = () => send(action);
   $('cancel-edit').onclick = () => {
+    if (queueEditing) {
+      mention=null; renderMention();
+      closeModels(); hideReferences();
+      cancelQueueEdit();
+      return;
+    }
     if (!state?.edit) return;
     mention=null; renderMention();
     closeModels(); hideReferences();
     send('cancelEdit');
   };
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !state?.edit || composing || event.isComposing || event.keyCode === 229 ||
+    if (event.key !== 'Escape' || (!state?.edit && !queueEditing) || composing || event.isComposing || event.keyCode === 229 ||
         !event.target.closest?.('#composer-area,#models,#references')) return;
     event.preventDefault(); event.stopPropagation();
     if (!event.repeat) $('cancel-edit').click();
@@ -2704,12 +2795,8 @@
     $('acp-child-stop').hidden=!state.childCanStop;
     text($('acp-child-mode'),['子会话 · 仅查看',state.childModelLabel].filter(Boolean).join(' · '));
     renderPermission($('acp-child-permission'),state.acpChild?state.permission:null);
-    $('archive').hidden=!state.archived||!!state.acpChild;$('editing').hidden=!state.edit;
-    text($('edit-label'),state.fork ? 'Fork · 发送后创建新对话' : '重新编辑 · 发送后替换后续对话');
-    preserve('editGlyph',$('editing'),String(state.fork),() => {
-      $('editing').querySelector('svg')?.remove();
-      $('editing').prepend(icon(state.fork ? 'fork' : 'pencil'));
-    });
+    $('archive').hidden=!state.archived||!!state.acpChild;
+    syncEditingBanner();
     $('stop').hidden=!state.busy || !!(state.child && !state.childCanStop);
     $('attach').hidden=!!state.child;
     $('model-button').hidden=!!state.child;
@@ -2746,15 +2833,9 @@
     $('model-button').title=state.agent?
       `${state.provider}${current?.group?' · '+current.group:''} · 模型与会话配置`:state.provider+' · 选择模型';
     draftItems();
-    $('queue').hidden=!state.queue.length;$('resume-queue').hidden=state.busy || !!state.edit;
+    $('queue').hidden=!state.queue.length;$('queue').classList.toggle('paused',!!state.paused);$('resume-queue').hidden=state.busy || !!state.edit;
     text($('queue-label'),(state.paused ? '发送队列已暂停' : '等待发送')+` · ${state.queue.length} 条`);
-    preserve('signature',$('queue-list'),signature(state.queue),() => {
-      $('queue-list').replaceChildren(...state.queue.map((item,index) => {
-        const row=node('div','queue-item');row.append(node('span','muted',String(index+1)),node('span','grow truncate',item.question || '附件消息'));
-        if (item.files) row.append(node('span','',`附件 ${item.files}`));
-        row.append(iconButton('close','移除待发送消息',() => send('removeQueue',{id:item.id})));return row;
-      }));
-    });
+    renderQueueList();
     text($('file-error'),state.fileError);text($('storage-error'),state.storageError);updateSend();renderMention();renderGoal();
     if (popupOpen($('models'))) renderModels();
     if (state.focus && state.focus !== focus) {

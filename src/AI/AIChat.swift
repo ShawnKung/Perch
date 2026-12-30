@@ -51,7 +51,7 @@ final class AIController: ObservableObject {
     struct QueuedMessage: Identifiable {
         let id = UUID()
         let sessionID: UUID
-        let question: String
+        var question: String
         let quote: AIQuote?
         let attachments: [AIAttachment]
         let pages: [(Browser, URL?)]
@@ -66,6 +66,7 @@ final class AIController: ObservableObject {
     }
     @Published private(set) var queuedMessages: [UUID: [QueuedMessage]] = [:]
     @Published private(set) var pausedQueues: Set<UUID> = []
+    private var editingQueuedID: [UUID: UUID] = [:]
     struct PendingEdit {
         let messageID: UUID
         let fork: Bool
@@ -1437,12 +1438,38 @@ final class AIController: ObservableObject {
         cancelEditing(tab); stop(tab)
         if let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         draftQuotes.removeValue(forKey: tab)
-        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab)
+        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
         sessions.removeValue(forKey: tab); saveConversations()
     }
     func removeQueuedMessage(_ id: UUID, tab: UUID) {
         queuedMessages[tab]?.removeAll { $0.id == id }
         if queuedMessages[tab]?.isEmpty == true { queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab) }
+        if editingQueuedID[tab] == id {
+            editingQueuedID.removeValue(forKey: tab)
+            sendNextQueuedMessage(tab)
+        }
+    }
+    func beginEditingQueuedMessage(_ id: UUID, tab: UUID) {
+        guard queuedMessages[tab]?.contains(where: { $0.id == id }) == true else { return }
+        editingQueuedID[tab] = id
+    }
+    func endEditingQueuedMessage(_ id: UUID, tab: UUID) {
+        guard editingQueuedID[tab] == id else { return }
+        editingQueuedID.removeValue(forKey: tab)
+        sendNextQueuedMessage(tab)
+    }
+    @discardableResult
+    func updateQueuedMessage(_ id: UUID, question: String, tab: UUID) -> Bool {
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, var queue = queuedMessages[tab],
+              let index = queue.firstIndex(where: { $0.id == id }) else { return false }
+        queue[index].question = text
+        queuedMessages[tab] = queue
+        if editingQueuedID[tab] == id {
+            editingQueuedID.removeValue(forKey: tab)
+            sendNextQueuedMessage(tab)
+        }
+        return true
     }
     func resumeQueue(_ tab: UUID) {
         guard tasks[tab] == nil, pendingEdits[tab] == nil else { return }
@@ -1451,7 +1478,7 @@ final class AIController: ObservableObject {
     }
     private func sendNextQueuedMessage(_ tab: UUID) {
         guard tasks[tab] == nil, pendingEdits[tab] == nil, !pausedQueues.contains(tab),
-              let queued = queuedMessages[tab]?.first else { return }
+              let queued = queuedMessages[tab]?.first, editingQueuedID[tab] != queued.id else { return }
         guard sessions[tab]?.id == queued.sessionID else {
             pausedQueues.insert(tab); return
         }
@@ -1571,7 +1598,7 @@ final class AIController: ObservableObject {
         cancelRequest(tab)
         if !preserveAgent, let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         permissions.removeValue(forKey: tab)
-        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab)
+        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
         var original = sessions[tab]!
         original.requestID = nil
         original.finishActivity(searchStatus: "搜索已停止")
@@ -1604,7 +1631,7 @@ final class AIController: ObservableObject {
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
-            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
+            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner); editingQueuedID.removeValue(forKey: owner)
             cancelRequest(owner)
             sessions.removeValue(forKey: owner); pendingEdits.removeValue(forKey: owner)
             drafts.removeValue(forKey: owner); draftFiles.removeValue(forKey: owner)
@@ -1681,7 +1708,7 @@ final class AIController: ObservableObject {
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
-            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner)
+            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner); editingQueuedID.removeValue(forKey: owner)
             cancelRequest(owner)
             sessions[owner]?.finishActivity(searchStatus: "搜索已停止")
             sessions[owner]?.requestID = nil; sessions[owner]?.isArchived = true; sessions[owner]?.isPinned = false

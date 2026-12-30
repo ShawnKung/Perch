@@ -396,6 +396,12 @@ enum AIChatPageSelfCheck {
             try await tablePersistence(store.ai.sessions[owner]!)
             return
         }
+        _ = try await web.callAsyncJavaScript("""
+            const style=document.createElement('style');
+            style.textContent='.chev path{transition:none!important}';
+            document.head.append(style);
+            return true;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
         _ = try await web.evaluateJavaScript("document.querySelector('.assistant .task-process-header').click()")
         try await waitFor(web, "document.querySelector('.assistant .task-process').classList.contains('open')")
         try await waitFor(web, """
@@ -812,7 +818,7 @@ enum AIChatPageSelfCheck {
         try await check(web, """
             (()=>{const details=document.querySelector('.assistant .sources').parentElement;
                 details.querySelector('summary').click();
-                if(matchMedia('(prefers-reduced-motion: reduce)').matches)
+                if(document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches)
                     return !details.open && !details.classList.contains('disclosure-closing');
                 return details.open && details.classList.contains('disclosure-closing');})()
             """, "折叠动画期间箭头应先切回向右状态")
