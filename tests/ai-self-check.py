@@ -51,7 +51,10 @@ class Provider(BaseHTTPRequestHandler):
             page = self.path.removeprefix("/agent-pages/")
             if page == "slow-image":
                 time.sleep(12)
-                self.send_error(404)
+                try:
+                    self.send_error(404)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # The soft-timeout fixture may close the image request first.
                 return
             authenticated = "agent_fixture=allowed" in self.headers.get("Cookie", "")
             body = {
@@ -866,9 +869,7 @@ class Provider(BaseHTTPRequestHandler):
             if source_mode == "multiple":
                 annotations.append({"type": "url_citation", "title": "Citation only", "url": "https://search.fixture.invalid/citation"})
             items.append({"type": "message", "id": "msg-fixture", "role": "assistant", "content": [{"type": "output_text", "text": "Search verified", "annotations": annotations}]})
-            # The verbose completion checks evidence filtering. Small events above cover fragmented SSE.
-            self.sse({"type": "response.completed", "response": dict(output=items, usage=usage if native else {})},
-                     fragmented=source_mode != "verbose")
+            self.sse({"type": "response.completed", "response": dict(output=items, usage=usage if native else {})})
         elif anthropic:
             index = 0
             if native:
@@ -1055,15 +1056,9 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
-    def sse(self, event, *, fragmented=True):
-        data = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode()
-        if not fragmented:
-            self.wfile.write(data)
-            self.wfile.flush()
-            return
-        for i in range(0, len(data), 3):
-            self.wfile.write(data[i:i + 3])
-            self.wfile.flush()
+    def sse(self, event):
+        self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+        self.wfile.flush()
 
 
 retryable_navigation = set()

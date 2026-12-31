@@ -6292,6 +6292,9 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     }
     NSApplication.shared.run()
 } else if CommandLine.arguments.contains("--ai-chat-html-self-test") || CommandLine.arguments.contains("--ai-chat-style-self-test") || CommandLine.arguments.contains("--ai-quote-self-test") {
+    #if PERCH_RELEASE_CHECK
+    throw PerchError("This desktop check requires make build-self-test.")
+    #else
     NSApplication.shared.setActivationPolicy(.regular)
     Task { @MainActor in
         setbuf(stdout, nil)
@@ -6305,6 +6308,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         } catch { print("FAIL: \(error)"); exit(1) }
     }
     NSApplication.shared.run()
+    #endif
 } else if CommandLine.arguments.contains("--ai-typography-self-test") {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -6427,6 +6431,9 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
     }
     app.run()
 } else if CommandLine.arguments.contains("--ai-reading-self-test") {
+    #if PERCH_RELEASE_CHECK
+    throw PerchError("This desktop check requires make build-self-test.")
+    #else
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     Task { @MainActor in
@@ -6436,6 +6443,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
     app.run()
+    #endif
 } else if CommandLine.arguments.contains("--ai-connectivity-check") {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -6479,6 +6487,9 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
 } else if CommandLine.arguments.contains("--keychain-self-test") {
     try SelfTests.keychain()
 } else if CommandLine.arguments.contains("--ui-self-test") || CommandLine.arguments.contains("--ui-preview") {
+    #if PERCH_RELEASE_CHECK
+    throw PerchError("This desktop check requires make build-self-test.")
+    #else
     let app = NSApplication.shared
     // A CLI-launched test needs its own foreground identity while the installed menu-bar app is running.
     app.setActivationPolicy(CommandLine.arguments.contains("--ui-self-test") || CommandLine.arguments.contains("--verify-preview") ? .regular : .accessory)
@@ -6488,7 +6499,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         _ = LayoutSelfCheck(preview: CommandLine.arguments.contains("--ui-preview"))
     }
     app.run()
+    #endif
 } else if CommandLine.arguments.contains("--workspace-status-self-test") {
+    #if PERCH_RELEASE_CHECK
+    throw PerchError("This desktop check requires make build-self-test.")
+    #else
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
@@ -6502,7 +6517,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         }
     }
     app.run()
+    #endif
 } else if CommandLine.arguments.contains("--window-self-test") {
+    #if PERCH_RELEASE_CHECK
+    throw PerchError("This desktop check requires make build-self-test.")
+    #else
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
@@ -6510,6 +6529,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--acp-self-test"), CommandL
         _ = WindowSelfCheck()
     }
     app.run()
+    #endif
 } else if CommandLine.arguments.contains("--web-self-test") {
     let app = NSApplication.shared
     let check = WebSelfCheck()

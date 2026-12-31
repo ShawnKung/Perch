@@ -296,6 +296,7 @@ enum AIChatPageSelfCheck {
         guard valid == true else { throw PerchError("Quote control lost selection, decorative icon or button hit area") }
         print("PASS: quote control retains selection, decorative icon and button hit area")
     }
+    #if !PERCH_RELEASE_CHECK
     static func run(baseURL: String? = nil, styleOnly: Bool = false, quoteOnly: Bool = false) async throws {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {
             throw PerchError("HTML Chat self-check requires a loopback fixture")
@@ -774,13 +775,18 @@ enum AIChatPageSelfCheck {
             """, "用户气泡仅包住消息内容，时间应位于气泡外")
         try await check(web, """
             (()=>{const control=document.getElementById('search-source-control'),button=document.getElementById('search-source'),
-                r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect();
+                r=control.getBoundingClientRect(),icon=control.querySelector('svg').getBoundingClientRect(),
+                toggle=document.getElementById('search-enabled').getBoundingClientRect(),
+                model=document.getElementById('model-button');
                 return button.tagName==='SELECT' && getComputedStyle(button).outlineStyle==='none' &&
+                    Math.abs(r.left-toggle.right-(matchMedia('(max-width:330px)').matches?2:4))<.5 &&
+                    model.querySelector('.model-name') &&
+                    Array.from(model.children).every(child=>child.matches('.perch-model-icon,.model-name,.model-effort')) &&
                     Math.abs(r.x+r.width/2-icon.x-icon.width/2)<.5 &&
                     Math.abs(r.y+r.height/2-icon.y-icon.height/2)<.5 &&
                     document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button;
             })()
-            """, "联网方式图标未居中或选项按钮不可命中")
+            """, "联网方式间距、居中、点击区域或模型按钮内容不符合预期")
         try await check(web, """
             (()=>{ const select=document.getElementById('search-source');
                 select.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
@@ -839,7 +845,7 @@ enum AIChatPageSelfCheck {
             })()
             """, "代码操作显隐改变了命中范围或布局")
         try await check(web, """
-            [...document.querySelectorAll('#toolbar button,.code-tools button')].every(button=>{
+            [...document.querySelectorAll('#toolbar button:not([hidden]),.code-tools button')].every(button=>{
                 const style=getComputedStyle(button);
                 return style.outlineStyle==='none' &&
                     ['Top','Right','Bottom','Left'].every(side=>style['border'+side+'Width']==='0px');
@@ -1398,4 +1404,5 @@ enum AIChatPageSelfCheck {
         try await AISelfCheck.wait { ai.sessions[clarificationOwner]?.requestID == nil }
         print("PASS: native clarification choices/custom text/submit preserve answers across refresh and retain an unrelated draft")
     }
+    #endif
 }

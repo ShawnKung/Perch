@@ -1588,6 +1588,7 @@ final class BookmarkTestDrag: NSObject, NSDraggingInfo {
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 
+#if !PERCH_RELEASE_CHECK
 @MainActor
 final class LayoutSelfCheck {
     private var trackedWebMenu: NSMenu?
@@ -5241,6 +5242,8 @@ enum WorkspaceStatusSelfCheck {
         print("PASS: detached group windows, main-window exclusion, window-scoped selection, persisted icon modes/symbols and MRU, curated menus with red destructive text")
     }
 }
+
+#endif
 
 @MainActor
 enum NavigationSelfCheck {
