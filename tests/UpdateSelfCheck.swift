@@ -148,6 +148,15 @@ enum UpdateSelfCheck {
     }
 
     @MainActor static func run() async throws {
+        let diagnostics = try UpdateInstaller.run("/usr/bin/head", ["-c", "131072", "/dev/zero"],
+                                                   errorPrefix: "fixture", timeout: 2)
+        precondition(diagnostics.utf8.count == 65_536, "A chatty updater subprocess must finish with bounded diagnostics")
+        do {
+            _ = try UpdateInstaller.run("/bin/sleep", ["5"], errorPrefix: "fixture", timeout: 0.1)
+            preconditionFailure("A stuck updater subprocess must time out")
+        } catch {
+            precondition(error.localizedDescription == "fixture：操作超时。")
+        }
         for (current, remote, expected) in [
             ("0.2.9", "v0.2.10", "0.2.10"),
             ("0.2.5", "v0.3.0", "0.3.0"),
@@ -471,7 +480,7 @@ enum UpdateSelfCheck {
         UpdateFixtureProtocol.pageBodies = [:]
         print("PASS: release history shares the update request, caches across launches and paginates once per page")
 
-        func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate {
+        func stagedPreparer(root: URL) -> (URL, UpdateCheck.Release, URL) async throws -> PreparedUpdate {
             { _, release, target in
                 let staging = root.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -687,6 +696,7 @@ enum UpdateSelfCheck {
         var launched = false
         var quit = false
         let flowGate = UpdateTestGate()
+        let stageGate = UpdateTestGate()
         flowStore.availableUpdate = .init(tag: "v0.2.10", version: "0.2.10")
         flowStore.updateTargetURL = stagingRoot.appendingPathComponent("Perch.app")
         flowStore.updateDownloader = { release, _, progress in
@@ -700,6 +710,7 @@ enum UpdateSelfCheck {
         }
         flowStore.updatePreparer = { _, release, target in
             preparedTarget = target
+            await stageGate.wait()
             let staging = stagingRoot.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             return PreparedUpdate(release: release, stagingDirectory: staging,
@@ -713,12 +724,38 @@ enum UpdateSelfCheck {
         try await AISelfCheck.wait { flowStore.updatePhase == .downloading && flowStore.updateDownloadProgress == 0.42 }
         precondition(flowStore.updateDownloadProgress == 0.42, "Downloads must publish progress")
         flowGate.open()
+        try await AISelfCheck.wait { flowStore.updatePhase == .staging && preparedTarget != nil }
+        precondition(flowStore.updateDownloadProgress == nil)
+        stageGate.open()
         try await AISelfCheck.wait { flowStore.updatePhase == .ready }
         precondition(downloadTag == "v0.2.10" && preparedTarget == flowStore.updateTargetURL &&
                      flowStore.updateDownloadProgress == nil,
                      "Progress must clear after download completes")
         flowStore.performUpdateAction()
         precondition(launched && quit && flowStore.updatePhase == .installing)
+
+        let cancelledStage = Store(defaults: defaults)
+        let cancelGate = UpdateTestGate()
+        let staleStage = stagingRoot.appendingPathComponent("cancelled-stage", isDirectory: true)
+        let staleDownload = stagingRoot.appendingPathComponent("cancelled-download", isDirectory: true)
+        cancelledStage.availableUpdate = flowStore.availableUpdate
+        cancelledStage.updateDownloader = { _, _, _ in
+            try FileManager.default.createDirectory(at: staleDownload, withIntermediateDirectories: false)
+            return staleDownload.appendingPathComponent("Perch.zip")
+        }
+        cancelledStage.updatePreparer = { _, release, target in
+            try FileManager.default.createDirectory(at: staleStage, withIntermediateDirectories: false)
+            await cancelGate.wait()
+            return PreparedUpdate(release: release, stagingDirectory: staleStage,
+                                  appURL: staleStage.appendingPathComponent("Perch.app"), targetApp: target,
+                                  backupApp: staleStage.appendingPathComponent("previous.app"))
+        }
+        cancelledStage.performUpdateAction()
+        try await AISelfCheck.wait { cancelledStage.updatePhase == .staging && FileManager.default.fileExists(atPath: staleStage.path) }
+        cancelledStage.cancelPendingUpdate()
+        cancelGate.open()
+        try await AISelfCheck.wait { !FileManager.default.fileExists(atPath: staleStage.path) && !FileManager.default.fileExists(atPath: staleDownload.path) }
+        precondition(cancelledStage.updatePhase == .idle)
 
         let failureStore = Store(defaults: defaults)
         var attempts = 0
@@ -778,7 +815,8 @@ enum UpdateSelfCheck {
         return plist["CFBundleShortVersionString"] as? String
     }
 
-    private static func makeApp(at app: URL, version: String, main: Data, vault: Data, aiKeys: Data) throws {
+    private static func makeApp(at app: URL, version: String, main: Data, vault: Data, aiKeys: Data,
+                                signer: String = "trusted") throws {
         let fm = FileManager.default
         let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
         try fm.createDirectory(at: macos, withIntermediateDirectories: true)
@@ -789,7 +827,8 @@ enum UpdateSelfCheck {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
             "CFBundleVersion": "1",
-            "LSMinimumSystemVersion": "13.0"
+            "LSMinimumSystemVersion": "13.0",
+            "FixtureSigner": signer
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: app.appendingPathComponent("Contents/Info.plist"))
@@ -797,15 +836,16 @@ enum UpdateSelfCheck {
             let url = macos.appendingPathComponent(name)
             try data.write(to: url)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            if name != "Perch" {
+                try UpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", url.path],
+                                        errorPrefix: "Unable to sign fixture helper")
+            }
         }
-        let sign = Process()
-        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        sign.arguments = ["--force", "--sign", "-", "--deep", app.path]
-        sign.standardOutput = FileHandle.nullDevice
-        sign.standardError = FileHandle.nullDevice
-        try sign.run()
-        sign.waitUntilExit()
-        precondition(sign.terminationStatus == 0, "Unable to sign fixture app")
+        try UpdateInstaller.run("/usr/bin/codesign",
+                                ["--force", "--sign", "-",
+                                 "-r", "=designated => identifier \"dev.perch.menubar\" and info[FixtureSigner] = \"\(signer)\"",
+                                 app.path],
+                                errorPrefix: "Unable to sign fixture app")
     }
 
     private static func zipApp(_ app: URL, to archive: URL) throws {
@@ -820,7 +860,7 @@ enum UpdateSelfCheck {
     }
 
     private static func runHelper(_ bytes: Data, root: URL, pid: Int, staged: URL, target: URL,
-                                  backup: URL, staging: URL) throws {
+                                  backup: URL, staging: URL, noOpen: Bool = true) throws {
         let script = root.appendingPathComponent("helper-\(UUID().uuidString).sh")
         try bytes.write(to: script, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -828,7 +868,7 @@ enum UpdateSelfCheck {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [script.path, String(pid), staged.path, target.path, backup.path, staging.path]
         var env = ProcessInfo.processInfo.environment
-        env["PERCH_UPDATE_NO_OPEN"] = "1"
+        env["PERCH_UPDATE_NO_OPEN"] = noOpen ? "1" : "0"
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -874,6 +914,18 @@ enum UpdateSelfCheck {
             preconditionFailure("A missing archive must fail")
         } catch is PerchError {}
 
+        let otherSource = root.appendingPathComponent("other/Perch.app", isDirectory: true)
+        try makeApp(at: otherSource, version: "0.4.2", main: trueBytes, vault: trueBytes, aiKeys: trueBytes, signer: "other")
+        let otherArchive = root.appendingPathComponent("other.zip")
+        try zipApp(otherSource, to: otherArchive)
+        do {
+            _ = try UpdateInstaller.prepare(archive: otherArchive, release: release, targetApp: target)
+            preconditionFailure("A valid app with the wrong signing identity must be rejected")
+        } catch let error as PerchError {
+            precondition(error.message.contains("签名身份"))
+        }
+        precondition(plistVersion(target) == "0.4.1")
+
         let mismatchSource = root.appendingPathComponent("mismatch/Perch.app", isDirectory: true)
         try makeApp(at: mismatchSource, version: "0.4.2", main: trueBytes, vault: falseBytes, aiKeys: trueBytes)
         let mismatchArchive = root.appendingPathComponent("mismatch.zip")
@@ -912,6 +964,16 @@ enum UpdateSelfCheck {
         } catch HelperFailure.exitCode {}
         precondition(plistVersion(rollbackTarget) == "0.4.1")
         precondition(!fm.fileExists(atPath: rollbackStage.stagingDirectory.path))
+        let launchStage = try UpdateInstaller.prepare(archive: archive, release: release, targetApp: rollbackTarget)
+        let failingOpener = Data(String(decoding: helperBytes, as: UTF8.self)
+            .replacingOccurrences(of: "/usr/bin/open", with: "/usr/bin/false").utf8)
+        do {
+            try runHelper(failingOpener, root: root, pid: 999_999, staged: launchStage.appURL,
+                          target: rollbackTarget, backup: launchStage.backupApp, staging: launchStage.stagingDirectory, noOpen: false)
+            preconditionFailure("A launch failure must trigger rollback")
+        } catch HelperFailure.exitCode {}
+        precondition(plistVersion(rollbackTarget) == "0.4.1")
+        precondition(!fm.fileExists(atPath: launchStage.stagingDirectory.path))
         print("PASS: release asset download, archive/version/signature/keychain checks and atomic replacement with rollback")
     }
 

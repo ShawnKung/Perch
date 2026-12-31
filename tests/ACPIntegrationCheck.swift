@@ -240,6 +240,24 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: owner) }
         try check(restored.agentState(for: owner) == .ready && restored.provider(for: owner).agent?.directory == workspace.path, restored.sessions[owner]?.error ?? "restart binding")
         try check(restored.sessions[owner]?.agentDirectory == workspace.path, "persisted override")
+        try check(restored.send("permission fixture", tab: owner, browser: nil, usePage: false), "start permission request")
+        try await AISelfCheck.wait { restored.permissions[owner] != nil }
+        try check(restored.send("disabled queue fixture", tab: owner, browser: nil, usePage: false), "enqueue before disabling")
+        restored.stop(owner)
+        let queuedID = restored.queuedMessages[owner]?.first?.id
+        let messageCount = restored.sessions[owner]?.messages.count
+        provider.agent?.enabled = false
+        try check(restored.saveAgent(provider), "disable provider")
+        restored.resumeQueue(owner)
+        try check(queuedID != nil && restored.queuedMessages[owner]?.first?.id == queuedID &&
+            restored.pausedQueues.contains(owner) && restored.sessions[owner]?.requestID == nil &&
+            restored.sessions[owner]?.messages.count == messageCount, "disabled Agent must keep its queue paused")
+        provider.agent?.enabled = true
+        try check(restored.saveAgent(provider), "re-enable provider")
+        restored.resumeQueue(owner)
+        try await AISelfCheck.wait { restored.sessions[owner]?.requestID == nil }
+        try check(restored.queuedMessages[owner]?.isEmpty != false &&
+            restored.sessions[owner]?.messages.last?.text.contains("verified") == true, "re-enabled Agent must deliver queued message")
         let legacyData = try JSONEncoder().encode(AISession())
         let legacy = try JSONDecoder().decode(AISession.self, from: legacyData)
         try check(legacy.agentDirectory == nil, "legacy decode")
@@ -587,6 +605,12 @@ enum ACPIntegrationCheck {
             _ = try await blockedInput.call("initialize", ["payload": String(repeating: "x", count: 600000)], timeout: 1)
             preconditionFailure("Blocked stdin completed")
         } catch { precondition(blockedInput.closed && Date().timeIntervalSince(blockedStart) < 3) }
+        let closingInput = try ACPConnection(ACPConfiguration(executable: python,
+            arguments: [script, "--agent", "stdin-hang"], directory: directory.path, enabled: true))
+        closingInput.notify("fixture/large", ["payload": String(repeating: "x", count: 600000)])
+        closingInput.notify("fixture/queued", [:])
+        closingInput.close()
+        precondition(closingInput.closed)
         _ = configure(restored, mode: "version")
         let mismatch = try await send(restored, "version fixture", owner: UUID())
         precondition(mismatch.error?.contains("ACP v1") == true)
@@ -611,7 +635,7 @@ enum ACPIntegrationCheck {
             providers: [config], selectedProvider: config.id, sites: [], folders: [], imported: [:])
         try backup.validate()
         precondition(backup.withFreshCredentialIDs().providers.first?.agent?.enabled == false)
-        print("PASS: EOF/error/malformed frames, cancellation grace, timeout, unsupported version/resume/image, disabled backup import")
+        print("PASS: EOF/error/malformed frames, cancellation grace, timeout, close with pending writes, unsupported capabilities, disabled backup import")
 
         _ = configure(unsupported, mode: "resume")
         let resumeOwner = UUID()
@@ -1546,6 +1570,14 @@ enum ACPIntegrationCheck {
         }
         precondition(saved.messages.last?.text == "子会话回答 · 授权成功")
         precondition(saved.status == "idle" && !saved.canCancel)
+        let direct = AIConfiguration(provider: .custom, baseURL: "https://fixture.invalid/v1", model: "fixture")
+        precondition(restored.save(direct, key: "synthetic-key"))
+        guard let migratedID = restored.migrateConversation(for: owner, to: direct.id, model: direct.model),
+              let migrated = restored.conversations[migratedID] else { throw PerchError("Child conversation migration failed") }
+        let blocks = migrated.messages.flatMap { $0.agentBlocks ?? [] }.compactMap(\.sessionMessage)
+        precondition(migrated.acpChildren == nil && blocks.contains { $0.text == "开始调查" && $0.childID == nil })
+        precondition(migrated.messages.flatMap { $0.agentTools ?? [] }.allSatisfy { $0.childLinks?.isEmpty != false })
+        precondition(restored.sessions[owner]?.acpChildren?.contains { $0.id == worker.id } == true)
         print("PASS: ACP v1 child routing, nested navigation, permission and cancellation, and safe replay")
     }
 }

@@ -106,6 +106,7 @@ struct TabSidebar: View, Animatable {
     var expansion: CGFloat = 1
     var contentHeight: CGFloat
     var targetContentHeight: CGFloat
+    var usesTargetHeight = false
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(expansion, contentHeight) }
         set { expansion = newValue.first; contentHeight = newValue.second }
@@ -116,7 +117,7 @@ struct TabSidebar: View, Animatable {
             VStack(alignment: .leading, spacing: 4) {
                 NativeTabList(store: store, scope: scope, compact: compact, expansion: expansion,
                               targetViewportHeight: min(targetContentHeight, availableHeight))
-                    .frame(height: min(contentHeight, availableHeight))
+                    .frame(height: min(usesTargetHeight ? targetContentHeight : contentHeight, availableHeight))
                     .padding(.leading, -2 - TabListContainer.railGutter)
                     .padding(.trailing, -2)
                     .padding(.top, 38)

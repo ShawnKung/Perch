@@ -30,7 +30,7 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path == "/nav/retry" and path.query not in retryable_navigation:
+        if path.path == "/nav/retry" and path.query not in retryable_navigation:
             self.close_connection = True
             return
         if path.path == "/nav/strict-login":
@@ -866,7 +866,9 @@ class Provider(BaseHTTPRequestHandler):
             if source_mode == "multiple":
                 annotations.append({"type": "url_citation", "title": "Citation only", "url": "https://search.fixture.invalid/citation"})
             items.append({"type": "message", "id": "msg-fixture", "role": "assistant", "content": [{"type": "output_text", "text": "Search verified", "annotations": annotations}]})
-            self.sse({"type": "response.completed", "response": dict(output=items, usage=usage if native else {})})
+            # The verbose completion checks evidence filtering. Small events above cover fragmented SSE.
+            self.sse({"type": "response.completed", "response": dict(output=items, usage=usage if native else {})},
+                     fragmented=source_mode != "verbose")
         elif anthropic:
             index = 0
             if native:
@@ -1053,8 +1055,12 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
-    def sse(self, event):
+    def sse(self, event, *, fragmented=True):
         data = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode()
+        if not fragmented:
+            self.wfile.write(data)
+            self.wfile.flush()
+            return
         for i in range(0, len(data), 3):
             self.wfile.write(data[i:i + 3])
             self.wfile.flush()
@@ -1091,7 +1097,9 @@ if result.returncode == 0 and navigation_ui:
     result = subprocess.run([sys.argv[1], "--ui-preview", "--verify-preview", "--verify-home-navigation",
                              f"http://127.0.0.1:{server.server_port}"], timeout=60)
 server.shutdown()
-if not navigation and not search_only and not composer_only and not chat_html_only and not files_only and not experience_only and not streaming_only and not background_only and not research_only and not browser_only and (title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles):
+if result.returncode == 0 and arguments[0] == "--ai-self-test" and (
+    title_counts.get("hello fixture") != 1 or "Remember attachment fixture" in titles or "Replacement attachment fixture" in titles
+):
     failures.append("Conversation title was not generated exactly once")
 if failures:
     print("FAIL: synthetic provider:", failures, file=sys.stderr)

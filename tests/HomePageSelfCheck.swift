@@ -128,9 +128,6 @@ struct HomePageFixture {
 
 @MainActor
 enum HomePageSelfCheck {
-    @MainActor private final class MenuCapture {
-        var menu: NSMenu?
-    }
     static func state() async throws {
         let suite = "dev.perch.home-state-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -455,38 +452,45 @@ enum HomePageSelfCheck {
         let webTabCount = store.tabs.count
         try await AISelfCheck.wait(timeout: 10) { browser.webView.title == "a" && !browser.loading }
         try await fixture.focus()
-        let capture = MenuCapture()
-        let tracking = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
-                                                               object: nil, queue: .main) { note in
-            MainActor.assumeIsolated {
-                guard let menu = note.object as? NSMenu, menu.items.contains(where: { $0.title == "回到首页" }) else { return }
-                capture.menu = menu
-                RunLoop.main.add(Timer(timeInterval: 0.05, repeats: false) { _ in
-                    menu.cancelTrackingWithoutAnimation()
-                }, forMode: .common)
+        SelfTests.prepareAccessibility()
+        func buttonFrame(_ label: String, in window: NSWindow) -> NSRect? {
+            var visited = Set<ObjectIdentifier>()
+            func find(_ view: NSObject) -> NSRect? {
+                guard visited.insert(ObjectIdentifier(view)).inserted else { return nil }
+                if view.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+                   view.responds(to: NSSelectorFromString("accessibilityLabel")),
+                   let value = view.value(forKey: "accessibilityLabel") as? String,
+                   value == label || value.hasPrefix(label + ","),
+                   let frame = (view.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue { return frame }
+                var children: [NSObject] = (view as? NSView)?.subviews ?? []
+                if view.responds(to: NSSelectorFromString("accessibilityChildren")),
+                   let accessible = view.value(forKey: "accessibilityChildren") as? [NSObject] { children += accessible }
+                for child in children { if let frame = find(child) { return frame } }
+                return nil
             }
+            return window.contentView.flatMap(find)
         }
-        defer { NotificationCenter.default.removeObserver(tracking) }
-        let content = panel.contentView!, edge = content.convert(content.bounds, to: nil).maxX
-        func openMore() async throws -> NSMenu {
-            capture.menu = nil
-            let toolbar = fixture.toolbar(), field = toolbar.convert(toolbar.bounds, to: nil)
-            let point = NSPoint(x: edge - 22, y: field.midY)
-            fixture.mouse(.leftMouseDown, at: point)
-            fixture.mouse(.leftMouseUp, at: point)
-            try await AISelfCheck.wait { capture.menu != nil }
-            return capture.menu!
+        func press(_ label: String, in window: NSWindow) throws {
+            guard let rect = buttonFrame(label, in: window) else { throw PerchError("Missing More button: \(label)") }
+            SelfTests.click(window.convertPoint(fromScreen: NSPoint(x: rect.midX, y: rect.midY)), in: window)
+        }
+        func openMore() async throws -> NSWindow {
+            try press("更多", in: panel)
+            func currentMenu() -> NSWindow? {
+                panel.childWindows?.first { $0 is PerchDropdownWindow.Panel && $0.isVisible &&
+                    buttonFrame("回到首页", in: $0) != nil }
+            }
+            try await AISelfCheck.wait { currentMenu() != nil }
+            return currentMenu()!
         }
         let more = try await openMore()
-        guard !more.items.contains(where: { ["添加网站", "在新标签页打开", "从浏览器导入…"].contains($0.title) }),
-              let passwords = more.items.firstIndex(where: { $0.title == "密码管理" }),
-              more.items.indices.contains(passwords + 2), more.items[passwords + 1].isSeparatorItem,
-              more.items[passwords + 2].title == "清除当前网站的 Cookie…",
-              let homeIndex = more.items.firstIndex(where: { !$0.isSeparatorItem }),
-              more.items[homeIndex].title == "回到首页" else {
-            throw PerchError("More must start with Home and put one divider between Passwords and Clear Cookies")
+        guard ["添加网站", "在新标签页打开", "从浏览器导入…"].allSatisfy({ buttonFrame($0, in: more) == nil }),
+              let home = buttonFrame("回到首页", in: more), let passwords = buttonFrame("密码管理", in: more),
+              let cookies = buttonFrame("清除当前网站的 Cookie…", in: more),
+              home.midY > passwords.midY, passwords.midY > cookies.midY else {
+            throw PerchError("More must show Home above Passwords and Clear Cookies")
         }
-        more.performActionForItem(at: homeIndex)
+        try press("回到首页", in: more)
         try await AISelfCheck.wait(timeout: 10) { browser.isHome && browser.canGoBack && store.browser == nil }
         _ = try await fixture.home()
         guard store.selected == webTab, store.tabs.count == webTabCount,
@@ -502,14 +506,13 @@ enum HomePageSelfCheck {
         try await AISelfCheck.wait(timeout: 10) { browser.webView.url == HomeHistoryPage.homeURL && store.browser == nil }
         _ = try await fixture.home()
         let aboutMenu = try await openMore()
-        guard let version = aboutMenu.items.firstIndex(where: { $0.title == "Perch \(UpdateCheck.currentVersion)" }),
-              version >= 2, aboutMenu.items[version].isEnabled, aboutMenu.items[version - 1].title == "设置",
-              aboutMenu.items[version - 2].isSeparatorItem else {
-            throw PerchError("More must show a divider above Settings, followed by the clickable version")
+        guard let settings = buttonFrame("设置", in: aboutMenu), let about = buttonFrame("关于 Perch", in: aboutMenu),
+              settings.midY > about.midY else {
+            throw PerchError("More must show Settings above About")
         }
-        aboutMenu.performActionForItem(at: version)
+        try press("关于 Perch", in: aboutMenu)
         try await AISelfCheck.wait(timeout: 10) { store.browser?.webView.url == SettingsRoute.about.url }
         print("PASS: HTML/native Return navigation, retained home drafts, actual shortcut click, and Go Home in the same tab with back/forward")
-        print("PASS: actual More menu puts Settings above the version and opens About from the version")
+        print("PASS: the More popup puts Settings above About and opens About through a real click")
     }
 }

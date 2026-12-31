@@ -160,6 +160,11 @@
         row.append(node('span','queue-index',String(index+1)),label);
         if (item.files) row.append(node('span','queue-files',`附件 ${item.files}`));
         const actions=node('span','queue-actions');
+        if (item.needsPageRemoval) {
+          const removePages=node('button','small','移除失效网页引用');
+          removePages.onclick=() => send('removeQueuePages',{id:item.id});
+          actions.append(removePages);
+        }
         actions.append(iconButton('pencil','编辑排队消息',() => startQueueEdit(item)),
           iconButton('close','移除待发送消息',() => removeQueueItem(item)));
         row.append(actions);return row;
@@ -1103,6 +1108,10 @@
         a.append(marker,node('span','truncate',ref.title));card.refs.append(a);
       }
       for (const file of value.attachments || []) {
+        if (file.unavailable) {
+          card.refs.append(node('span','chip','附件不可用：'+file.name));
+          continue;
+        }
         const label=file.image ?
           button('',()=>send('previewAttachment',{id:file.id,messageID:value.id}),'message-attachment image') :
           button('',()=>send('openAttachment',{id:file.id,messageID:value.id}),'message-attachment');
@@ -2782,6 +2791,12 @@
           continue;
         }
         const row=node('div','chip attachment');
+        if (file.unavailable) {
+          row.append(icon('document'),node('span','grow truncate','附件不可用：'+file.name),
+            iconButton('close','移除附件',() => send('removeFile',{id:file.id})));
+          tokens.append(row);
+          continue;
+        }
         row.title='打开附件';
         row.setAttribute('role','button'); row.tabIndex=0;
         row.onclick=event=>{if(!event.target.closest('button'))send('openAttachment',{id:file.id});};
@@ -3053,7 +3068,7 @@
     $('model-button').title=state.agent?
       `${state.provider}${current?.group?' · '+current.group:''} · 模型与会话配置`:state.provider+' · 选择模型';
     draftItems();
-    $('queue').hidden=!state.queue.length;$('queue').classList.toggle('paused',!!state.paused);$('resume-queue').hidden=state.busy || !!state.edit;
+    $('queue').hidden=state.archived || !state.queue.length;$('queue').classList.toggle('paused',!!state.paused);$('resume-queue').hidden=state.busy || !!state.edit;
     text($('queue-label'),(state.paused ? '发送队列已暂停' : '等待发送')+` · ${state.queue.length} 条`);
     renderQueueList();
     text($('file-error'),state.fileError);text($('storage-error'),state.storageError);updateSend();renderMention();renderGoal();

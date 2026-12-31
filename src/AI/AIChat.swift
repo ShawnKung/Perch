@@ -49,20 +49,24 @@ final class AIController: ObservableObject {
     private var newChatModel: AIModelSelection?
     private var modelReasoningEfforts: [UUID: [String: String]] = [:]
     struct QueuedMessage: Identifiable {
-        let id = UUID()
-        let sessionID: UUID
-        var question: String
-        let quote: AIQuote?
-        let attachments: [AIAttachment]
-        let pages: [(Browser, URL?)]
-        let availablePages: () -> [Browser]
-        let origin: AIConversationOrigin
-        let sidebarURL: URL?
-        let configuration: AIConfiguration
-        let model: String
-        let reasoningEffort: String?
-        let searchChoice: AISearchChoice
-        let searchConfiguration: AISearchConfiguration?
+        struct Page {
+            let browser: Browser
+            let url: URL?
+            let document: String?
+
+            @MainActor var isCurrent: Bool {
+                document != nil && browser.pageFrames.mainToken == document && browser.webView.url == url
+            }
+        }
+        var record: AIQueuedMessage
+        var pages: [Page] = []
+        var availablePages: () -> [Browser] = { [] }
+        var id: UUID { record.id }
+        var question: String { record.question }
+        var attachments: [AIAttachment] { record.attachments }
+        @MainActor var needsPageRemoval: Bool {
+            record.hasPageReferences && (pages.isEmpty || pages.contains { !$0.isCurrent })
+        }
     }
     @Published private(set) var queuedMessages: [UUID: [QueuedMessage]] = [:]
     @Published private(set) var pausedQueues: Set<UUID> = []
@@ -170,10 +174,8 @@ final class AIController: ObservableObject {
                                 try FileManager.default.copyItem(at: file, to: backup)
                             }
                             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-                            let data = try JSONEncoder().encode(repair.archive)
-                            try data.write(to: file, options: .atomic)
+                            try Self.writeArchive(repair.archive, attachments: AIAttachmentArchive(directory), directory: directory)
                             archive = repair.archive
-                            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
                         } catch {
                             storageError = "历史副本修复未能完成，原始记录备份或存档已保留。"
                         }
@@ -189,6 +191,12 @@ final class AIController: ObservableObject {
                         drafts[owner] = draft.text; draftFiles[owner] = draft.files
                         draftReferences[owner] = draft.references; draftClosedReferences[owner] = draft.closedReferences
                         draftQuotes[owner] = draft.quote
+                    }
+                    for (owner, records) in archive.queuedMessages ?? [:] {
+                        let queue = records.filter { sessions[owner]?.id == $0.sessionID }
+                        guard !queue.isEmpty else { continue }
+                        queuedMessages[owner] = queue.map { QueuedMessage(record: $0) }
+                        pausedQueues.insert(owner)
                     }
                     newChatOwners = archive.newChatOwners ?? [:]
                     newChatModel = archive.newChatModel
@@ -289,7 +297,10 @@ final class AIController: ObservableObject {
                                             drafts: savedDrafts, newChatOwners: newChatOwners, newChatModel: newChatModel,
                                             modelReasoningEfforts: modelReasoningEfforts,
                                             directoryPreferences: directoryPreferences, historySectionOrder: historySectionOrder,
-                                            removedAgents: removedAgents.isEmpty ? nil : removedAgents)
+                                            removedAgents: removedAgents.isEmpty ? nil : removedAgents,
+                                            queuedMessages: queuedMessages.compactMapValues { queue in
+                                                queue.isEmpty ? nil : queue.map(\.record)
+                                            })
         let attachments = AIAttachmentArchive(directory)
         saveGeneration += 1
         let generation = saveGeneration
@@ -1514,12 +1525,14 @@ final class AIController: ObservableObject {
         sessions.removeValue(forKey: tab); saveConversations()
     }
     func removeQueuedMessage(_ id: UUID, tab: UUID) {
-        queuedMessages[tab]?.removeAll { $0.id == id }
+        guard let index = queuedMessages[tab]?.firstIndex(where: { $0.id == id }) else { return }
+        queuedMessages[tab]?.remove(at: index)
         if queuedMessages[tab]?.isEmpty == true { queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab) }
         if editingQueuedID[tab] == id {
             editingQueuedID.removeValue(forKey: tab)
             sendNextQueuedMessage(tab)
         }
+        saveConversations()
     }
     func beginEditingQueuedMessage(_ id: UUID, tab: UUID) {
         guard queuedMessages[tab]?.contains(where: { $0.id == id }) == true else { return }
@@ -1535,45 +1548,71 @@ final class AIController: ObservableObject {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, var queue = queuedMessages[tab],
               let index = queue.firstIndex(where: { $0.id == id }) else { return false }
-        queue[index].question = text
+        queue[index].record.question = text
         queuedMessages[tab] = queue
         if editingQueuedID[tab] == id {
             editingQueuedID.removeValue(forKey: tab)
             sendNextQueuedMessage(tab)
         }
+        saveConversations()
         return true
     }
+    func removeUnavailableQueuedPages(_ id: UUID, tab: UUID) {
+        guard var queue = queuedMessages[tab],
+              let index = queue.firstIndex(where: { $0.id == id && $0.needsPageRemoval }) else { return }
+        queue[index].pages.removeAll { !$0.isCurrent }
+        queue[index].record.hasPageReferences = !queue[index].pages.isEmpty
+        queuedMessages[tab] = queue
+        saveConversations()
+    }
     func resumeQueue(_ tab: UUID) {
-        guard tasks[tab] == nil, pendingEdits[tab] == nil else { return }
+        guard tasks[tab] == nil, pendingEdits[tab] == nil, sessions[tab]?.isArchived != true else { return }
         pausedQueues.remove(tab)
         sendNextQueuedMessage(tab)
     }
     private func sendNextQueuedMessage(_ tab: UUID) {
-        guard tasks[tab] == nil, pendingEdits[tab] == nil, !pausedQueues.contains(tab),
+        guard tasks[tab] == nil, pendingEdits[tab] == nil, sessions[tab]?.isArchived != true, !pausedQueues.contains(tab),
               let queued = queuedMessages[tab]?.first, editingQueuedID[tab] != queued.id else { return }
-        guard sessions[tab]?.id == queued.sessionID else {
+        let record = queued.record
+        guard sessions[tab]?.id == record.sessionID else {
             pausedQueues.insert(tab); return
         }
-        guard queued.pages.allSatisfy({ $0.0.webView.url == $0.1 }) else {
-            sessions[tab]?.error = "待发送消息引用的网页已切换，请移除该消息并重新引用。"
+        guard !queued.needsPageRemoval else {
+            sessions[tab]?.error = "待发送消息的网页引用已失效，请移除失效引用后继续发送。"
             pausedQueues.insert(tab); return
         }
-        var queuedConfiguration = providers.first(where: { $0.id == queued.configuration.id }) ?? queued.configuration
-        queuedConfiguration.agent = queued.configuration.agent
-        queuedConfiguration.nativeSearch = queued.configuration.nativeSearch
-        queuedConfiguration.automaticSearch = queued.configuration.automaticSearch
-        queuedConfiguration.automaticProtocol = queued.configuration.automaticProtocol
-        queuedConfiguration.apiProtocol = queued.configuration.apiProtocol
-        queuedConfiguration.capabilities = queued.configuration.capabilities
+        guard !queued.attachments.contains(where: \.contentUnavailable) else {
+            sessions[tab]?.error = "待发送消息有附件无法读取，请移除该消息并重新添加附件。"
+            pausedQueues.insert(tab); return
+        }
+        let currentProvider = providers.first(where: { $0.id == record.configuration.id })
+        if record.configuration.agent != nil && currentProvider?.agent?.enabled != true {
+            sessions[tab]?.error = "待发送消息的 Agent 已停用或移除，请检查 Agent 设置后继续发送。"
+            pausedQueues.insert(tab); return
+        }
+        if record.searchChoice == .deepSeek {
+            guard let savedSearch = record.searchConfiguration, let endpoint = savedSearch.endpoint,
+                  searchProviders.first(where: { $0.id == savedSearch.id })?.endpoint == endpoint else {
+                sessions[tab]?.error = "待发送消息的搜索供应商已移除或地址已变更，请恢复原配置或移除该消息后重新发送。"
+                pausedQueues.insert(tab); return
+            }
+        }
+        var queuedConfiguration = currentProvider ?? record.configuration
+        queuedConfiguration.agent = record.configuration.agent
+        queuedConfiguration.nativeSearch = record.configuration.nativeSearch
+        queuedConfiguration.automaticSearch = record.configuration.automaticSearch
+        queuedConfiguration.automaticProtocol = record.configuration.automaticProtocol
+        queuedConfiguration.apiProtocol = record.configuration.apiProtocol
+        queuedConfiguration.capabilities = record.configuration.capabilities
         queuedMessages[tab]?.removeFirst()
         if !send(queued.question, tab: tab, browser: nil, usePage: false, attachments: queued.attachments,
-                 pages: queued.pages.map(\.0), availablePageProvider: queued.availablePages, origin: queued.origin,
-                 sidebarURL: queued.sidebarURL,
+                 pages: queued.pages.map(\.browser), availablePageProvider: queued.availablePages, origin: record.origin,
+                 sidebarURL: record.sidebarURL,
                  configurationOverride: queuedConfiguration,
-                 modelOverride: queued.model,
-                 reasoningOverride: queued.reasoningEffort ?? "",
-                 searchOverride: queued.searchChoice, searchConfigurationOverride: queued.searchConfiguration,
-                 fromQueue: true, quote: queued.quote) {
+                 modelOverride: record.model,
+                 reasoningOverride: record.reasoningEffort ?? "",
+                 searchOverride: record.searchChoice, searchConfigurationOverride: record.searchConfiguration,
+                 fromQueue: true, quote: record.quote) {
             queuedMessages[tab, default: []].insert(queued, at: 0)
             pausedQueues.insert(tab)
             sessions[tab]?.error = "待发送消息未能开始，请检查模型配置后继续发送。"
@@ -1670,7 +1709,8 @@ final class AIController: ObservableObject {
         cancelRequest(tab)
         if !preserveAgent, let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         permissions.removeValue(forKey: tab)
-        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
+        let queue = queuedMessages.removeValue(forKey: tab)
+        pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
         var original = sessions[tab]!
         original.requestID = nil
         original.finishActivity(searchStatus: "搜索已停止")
@@ -1679,6 +1719,12 @@ final class AIController: ObservableObject {
         else { revised.acpChildren = nil }
         if edit.fork {
             conversations[original.id] = original
+            if let queue, !queue.isEmpty {
+                let originalOwner = UUID()
+                sessions[originalOwner] = original
+                queuedMessages[originalOwner] = queue
+                pausedQueues.insert(originalOwner)
+            }
             revised.id = UUID(); revised.updated = Date(); revised.error = nil
             revised.migrationSourceID = nil
             revised.migrationNoticeDismissed = nil
@@ -1785,7 +1831,8 @@ final class AIController: ObservableObject {
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
-            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner); editingQueuedID.removeValue(forKey: owner)
+            if queuedMessages[owner]?.isEmpty == false { pausedQueues.insert(owner) }
+            editingQueuedID.removeValue(forKey: owner)
             cancelRequest(owner)
             sessions[owner]?.finishActivity(searchStatus: "搜索已停止")
             sessions[owner]?.requestID = nil; sessions[owner]?.isArchived = true; sessions[owner]?.isPinned = false
@@ -1842,6 +1889,7 @@ final class AIController: ObservableObject {
         else { copy.goal = nil }
         for index in copy.messages.indices {
             copy.messages[index].id = messageIDs[copy.messages[index].id]!
+            if replacement != nil { copy.messages[index].limitACPChildLinks(to: []) }
             if migrationModel != nil {
                 copy.messages[index].researchTasks = copy.messages[index].displayedResearchTasks
                 copy.messages[index].toolRounds = nil
@@ -2062,6 +2110,7 @@ final class AIController: ObservableObject {
             question.dropFirst().first.map { !$0.isWhitespace && $0 != "/" } == true ? question : nil
         guard !question.isEmpty || !attachments.isEmpty, question.count <= 8000,
               quote?.valid != false,
+              !attachments.contains(where: \.contentUnavailable),
               attachments.count <= 5, attachments.reduce(0, { $0 + $1.data.count }) <= 12 * 1024 * 1024 else { return false }
         let key: String
         do {
@@ -2097,6 +2146,10 @@ final class AIController: ObservableObject {
             sessions[tab]?.error = (error as? PerchError)?.message ?? "无法访问搜索密钥，请重新配置。"
             return false
         }
+        let referenced = usePage ? browser.map { [$0] } ?? [] : pages
+        let pageReferences = referenced.map {
+            QueuedMessage.Page(browser: $0, url: $0.webView.url, document: $0.pageFrames.mainToken)
+        }
         if !fromQueue && pendingEdits[tab] == nil && (tasks[tab] != nil || !(queuedMessages[tab] ?? []).isEmpty) {
             let queue = queuedMessages[tab] ?? []
             guard queue.count < 10,
@@ -2105,13 +2158,14 @@ final class AIController: ObservableObject {
                 return false
             }
             guard let sessionID = sessions[tab]?.id else { return false }
-            let referenced = usePage ? browser.map { [$0] } ?? [] : pages
             if usePage && browser == nil { return false }
-            queuedMessages[tab, default: []].append(QueuedMessage(sessionID: sessionID, question: question, quote: quote, attachments: attachments,
-                pages: referenced.map { ($0, $0.webView.url) }, availablePages: resolveAvailablePages,
-                origin: origin, sidebarURL: sidebarURL, configuration: originalConfiguration, model: model,
-                reasoningEffort: effort,
-                searchChoice: route, searchConfiguration: search))
+            let record = AIQueuedMessage(sessionID: sessionID, question: question, quote: quote, attachments: attachments,
+                hasPageReferences: !pageReferences.isEmpty,
+                origin: origin, sidebarURL: sidebarURL.flatMap(Self.pageURL), configuration: originalConfiguration, model: model,
+                reasoningEffort: effort, searchChoice: route, searchConfiguration: search)
+            queuedMessages[tab, default: []].append(QueuedMessage(record: record,
+                pages: pageReferences, availablePages: resolveAvailablePages))
+            saveConversations()
             if tasks[tab] == nil && !pausedQueues.contains(tab) { sendNextQueuedMessage(tab) }
             return true
         }
@@ -2163,15 +2217,16 @@ final class AIController: ObservableObject {
             do {
                 let body = slashCommand == nil ? question : nil
                 var content = quote?.content(question: body) ?? body ?? ""
-                let references = usePage ? browser.map { [$0] } ?? [] : pages
                 var toolReferences: [(Browser, URL)] = []
                 var referenceIDs: [Int] = []
                 var snapshots: [Int: [String: Any]] = [:]
                 if usePage && browser == nil { throw PerchError("引用的标签页已关闭，请重新选择。") }
-                for browser in references {
+                for page in pageReferences {
                     try Task.checkCancellation()
+                    guard page.isCurrent else { throw PerchError("引用网页已切换，请重新引用。") }
+                    let browser = page.browser
                     let (context, source, reference, snapshot) = try await AIBrowserContext.referenceContext(browser)
-                    guard reference.matches(browser), let capturedURL = browser.webView.url else {
+                    guard page.isCurrent, reference.matches(browser), let capturedURL = page.url else {
                         throw PerchError("引用网页已切换，请重新引用。")
                     }
                     guard self.sessions[tab]?.requestID == requestID else { return }

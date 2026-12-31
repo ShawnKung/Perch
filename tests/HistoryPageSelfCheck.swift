@@ -28,6 +28,22 @@ enum HistoryPageSelfCheck {
         var tab = Tab(title: "历史记录", address: HistoryPage.url.absoluteString)
         tab.groupID = group.id; group.hiddenTabs = [tab]
         try TabGroup.validateStoredTabs([group])
+        try store.saveSettings(BrowserSettings())
+        let start = Date(timeIntervalSince1970: 100_000)
+        store.mergeHistory((0..<10_000).map {
+            Visit(title: "Fixture \($0)", address: "https://fixture.invalid/\($0)", date: start.addingTimeInterval(Double($0)))
+        })
+        let second = start.addingTimeInterval(9_995)
+        let began = ProcessInfo.processInfo.systemUptime
+        store.recordVisit(title: "newer within second", address: "https://fixture.invalid/9995", at: second.addingTimeInterval(0.5))
+        let visitMilliseconds = (ProcessInfo.processInfo.systemUptime - began) * 1000
+        store.recordVisit(title: "older duplicate", address: "https://fixture.invalid/9995", at: second.addingTimeInterval(0.25))
+        precondition(store.history.count == 10_000 && store.history[4].title == "newer within second")
+        store.recordVisit(title: "newest", address: "https://fixture.invalid/new", at: start.addingTimeInterval(10_000))
+        precondition(store.history.count == 10_000 && store.history.first?.title == "newest" && store.history.last?.title == "Fixture 1")
+        let reloaded = Store(defaults: defaults)
+        precondition(reloaded.history.map(\.id) == store.history.map(\.id))
+        print(String(format: "PASS: incremental history ordering, same-second deduplication, eviction and persistence at 10,000 visits (%.1f ms)", visitMilliseconds))
         print("PASS: history route boundaries, persistence, pause without clearing and internal-tab compatibility")
     }
 

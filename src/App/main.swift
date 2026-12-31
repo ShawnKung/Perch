@@ -583,7 +583,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "back": syncNavigationState(); return canGoBack
         case "forward": syncNavigationState(); return canGoForward
         case "stop": return webView.isLoading
-        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil || URLInput.localHTMLFile(values[1]) != nil
+        case "copy", "reload": return URLInput.parseNavigation(values[1], search: false) != nil || URLInput.localHTMLAddress(values[1]) != nil
         case "bookmark": return URLInput.parse(values[1], search: false) != nil
         case "save", "saveMarkdown": return webView.url != nil && !isHome
         case "find": return true
@@ -625,7 +625,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         address = displayAddress(url)
         provisionalFailure = false; pendingHistoryItem = nil
         if url.isFileURL {
+            provisionalGET = nil
+            pendingLocalHTML = nil
             guard let file = URLInput.localHTMLFile(url.absoluteString) else {
+                webView.stopLoading()
+                activeNavigation = nil
+                retryURL = url
                 error = "无法打开本地 HTML：文件不存在、已移动或格式不受支持。"
                 syncNavigationState()
                 return
@@ -993,9 +998,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         activeNavigation = nil
         pendingHistoryItem = nil; provisionalFailure = false
         let document = webView.backForwardList.currentItem?.url
-        if showingInitialHome { syncNavigationState(); return }
-        address = displayAddress(document); error = nil; syncNavigationState()
-        onPageChanged?(document == nil || HomeHistoryPage.matches(document))
+        if document == nil, hasInitialHome { showingInitialHome = true }
+        address = showingInitialHome ? "" : displayAddress(document)
+        error = nil; syncNavigationState()
+        onPageChanged?(isHome)
     }
 
     // shortcut: links open in tabs; OAuth flows requiring window.opener need a dedicated popup implementation.
@@ -1101,7 +1107,7 @@ final class Store: ObservableObject {
         let retained = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.retainTabs(Set(retained.map(\.id) + retained.compactMap(\.aiOwner) + [AIController.homeID, fullChatOwner]))
     } }
-    @Published var history: [Visit] = [] { didSet { suggestionRevision &+= 1 } }
+    @Published private(set) var history: [Visit] = [] { didSet { suggestionRevision &+= 1 } }
     @Published var tabGroups: [TabGroup] = []
     @Published var workspaces: [Workspace] = []
     @Published var activeWorkspaceID: UUID?
@@ -1406,7 +1412,7 @@ final class Store: ObservableObject {
     var updateDownloader: (UpdateCheck.Release, URLSession, @escaping @Sendable (Double?) -> Void) async throws -> URL = {
         try await UpdateInstaller.download($0, session: $1, progress: $2)
     }
-    var updatePreparer: (URL, UpdateCheck.Release, URL) throws -> PreparedUpdate = UpdateInstaller.prepare
+    var updatePreparer: (URL, UpdateCheck.Release, URL) async throws -> PreparedUpdate = UpdateInstaller.prepareInBackground
     var updateLauncher: (PreparedUpdate) throws -> Void = UpdateInstaller.launchInstall
     var quitForUpdate: () -> Void = { NSApplication.shared.terminate(nil) }
     @Published var importing = false
@@ -1425,6 +1431,35 @@ final class Store: ObservableObject {
     private lazy var websiteDataStore: WKWebsiteDataStore = defaults === UserDefaults.standard ? .default() : .nonPersistent()
     private(set) var pendingInternalPageLoads: Set<UUID> = []
     var windowedTabLists: [UUID?: () -> Bool] = [:]
+    private var immediateTabLayouts: [UUID?: (rows: [TabListRow], pending: Bool)] = [:]
+
+    func performTabShortcut(in groupID: UUID?, _ action: () -> Void) {
+        guard let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat else {
+            immediateTabLayouts.removeValue(forKey: groupID)
+            action()
+            return
+        }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            action()
+            immediateTabLayouts[groupID] = (WindowScope(store: self, groupID: groupID).rows, true)
+        }
+    }
+
+    func tabLayoutIsImmediate(in groupID: UUID?, rows: [TabListRow]) -> Bool {
+        immediateTabLayouts[groupID]?.rows == rows
+    }
+
+    func consumeImmediateTabLayout(in groupID: UUID?, rows: [TabListRow]) -> Bool {
+        guard let layout = immediateTabLayouts[groupID] else { return false }
+        guard layout.rows == rows else {
+            immediateTabLayouts.removeValue(forKey: groupID)
+            return false
+        }
+        if layout.pending { immediateTabLayouts[groupID]?.pending = false }
+        return layout.pending
+    }
     private var activationHistory: [UUID] = []
     private var tabOpeners: [UUID: (id: UUID, temporary: Bool)] = [:]
     let defaults: UserDefaults
@@ -1586,7 +1621,7 @@ final class Store: ObservableObject {
         switch updatePhase {
         case .idle, .failed: downloadUpdate()
         case .ready:
-            if ai.hasRunningConversation {
+            if ai.hasRunningConversation || downloads.hasUnfinishedTransfers {
                 confirmingUpdate = true
             } else {
                 installUpdate()
@@ -1640,7 +1675,7 @@ final class Store: ObservableObject {
                 guard isCurrent() else { return }
                 self.updateDownloadProgress = nil
                 self.updatePhase = .staging
-                let prepared = try prepare(downloaded, release, target)
+                let prepared = try await prepare(downloaded, release, target)
                 guard isCurrent() else {
                     try? FileManager.default.removeItem(at: prepared.stagingDirectory)
                     return
@@ -1809,7 +1844,7 @@ final class Store: ObservableObject {
         let savedPages = tabs + tabGroups.flatMap { $0.hiddenTabs ?? [] }
         ai.classifyWebConversations(owners: Set(savedPages.filter { !$0.isHome && !$0.isChat }.map { $0.aiOwner ?? $0.id }))
         for tab in tabs { icons[tab.id] = FaviconCache.image(for: tab.address, defaults: defaults) }
-        history = restore([Visit].self, key: "history") ?? []
+        history = Self.normalizedHistory(restore([Visit].self, key: "history") ?? [])
         if let data = defaults.data(forKey: UpdateCheck.historyCacheKey),
            let cached = try? JSONDecoder().decode(UpdateCheck.ReleaseHistory.self, from: data),
            !cached.releases.isEmpty {
@@ -1925,7 +1960,7 @@ final class Store: ObservableObject {
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
         if icons[id] == nil { icons[id] = FaviconCache.image(for: tab.address, defaults: defaults) }
         if browsers[id] == nil, !pendingInternalPageLoads.contains(id),
-           let url = URLInput.localHTMLFile(tab.address) ?? URLInput.parseNavigation(tab.address, search: false) {
+           let url = URLInput.localHTMLAddress(tab.address) ?? URLInput.parseNavigation(tab.address, search: false) {
             let agent = tab.groupID == TabGroup.agentID
             let currentViewport = browser?.webView.bounds.size ?? .zero
             let viewport = currentViewport.width > 0 && currentViewport.height > 0 ?
@@ -2912,18 +2947,44 @@ final class Store: ObservableObject {
         defaults.set(fullChatOwner.uuidString, forKey: "fullChatOwner")
     }
 
-    func mergeHistory(_ visits: [Visit]) {
-        var keys = Set<String>()
-        history = Array((history + visits).filter { URLInput.parse($0.address, search: false) != nil }
+    private static let historyLimit = 10_000
+    private static func normalizedHistory(_ visits: [Visit]) -> [Visit] {
+        var keys = Set<Visit.Key>()
+        return Array(visits.filter { URLInput.parse($0.address, search: false) != nil }
             .sorted { $0.date > $1.date }.filter {
-                keys.insert($0.address + "|" + String(Int($0.date.timeIntervalSince1970))).inserted
-            }.prefix(10000))
+                keys.insert($0.key).inserted
+            }.prefix(historyLimit))
+    }
+
+    func mergeHistory(_ visits: [Visit]) {
+        history = Self.normalizedHistory(history + visits)
         persist(history, key: "history")
     }
 
-    func recordVisit(title: String, address: String) {
-        guard settings.historyRecordingEnabled else { return }
-        mergeHistory([Visit(title: title, address: address, date: Date())])
+    private func firstVisitIndex(where predicate: (Visit) -> Bool) -> Int {
+        var low = 0, high = history.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            if predicate(history[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    func recordVisit(title: String, address: String, at date: Date = Date()) {
+        guard settings.historyRecordingEnabled, URLInput.parse(address, search: false) != nil else { return }
+        let visit = Visit(title: title, address: address, date: date)
+        let start = firstVisitIndex { $0.second <= visit.second }
+        let duplicate = history[start...].prefix(while: { $0.second == visit.second })
+            .firstIndex(where: { $0.address == address })
+        if let duplicate, history[duplicate].date >= date { return }
+        let index = firstVisitIndex { $0.date < date }
+        guard index < Self.historyLimit else { return }
+        var updated = history
+        if let duplicate { updated.remove(at: duplicate) }
+        updated.insert(visit, at: index)
+        if updated.count > Self.historyLimit { updated.removeLast() }
+        history = updated
+        persist(history, key: "history")
     }
 
     func deleteHistory(_ id: UUID? = nil) {
@@ -4301,6 +4362,8 @@ struct WindowTools: View {
                 }
             }
         }
+        .accessibilityLabel(title)
+        .accessibilityValue(detail ?? "")
     }
     private func menuGroup<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -4510,12 +4573,19 @@ struct RootView: View {
                 let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
                 let topBarHeight = Self.topBarHeight(chat: scope.isChatPage)
                 let tabRows = scope.rows
+                let immediateTabLayout = store.tabLayoutIsImmediate(in: scope.groupID, rows: tabRows)
                 let tabHeight = CGFloat(tabRows.count) * TabSelectionRow.rowHeight
                 HStack(spacing: 0) {
                     TabSidebar(store: store, scope: scope, compact: compactTabs, expansion: compactTabs ? 0 : 1,
-                               contentHeight: tabHeight, targetContentHeight: tabHeight)
-                        .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
-                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: tabRows)
+                               contentHeight: tabHeight, targetContentHeight: tabHeight, usesTargetHeight: immediateTabLayout)
+                        .animation(immediateTabLayout || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
+                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: tabHeight)
+                        .transaction { transaction in
+                            if immediateTabLayout {
+                                transaction.animation = nil
+                                transaction.disablesAnimations = true
+                            }
+                        }
                         .frame(width: tabSidebarWidth)
                         .clipped()
                     SidebarResizeHandle(changed: { translation in
@@ -4609,7 +4679,8 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
             if ownsWindowPresentation, store.confirmingUpdate, let release = store.availableUpdate {
-                UpdateConfirmationDialog(release: release,
+                UpdateConfirmationDialog(release: release, interruptsAI: store.ai.hasRunningConversation,
+                    interruptsDownloads: store.downloads.hasUnfinishedTransfers,
                     cancel: { store.cancelUpdateConfirmation() },
                     confirm: { store.confirmUpdateInstall() })
                     .transition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .identity : .opacity)
@@ -5511,15 +5582,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func newTab() {
         guard !store.adding else { return }
-        if let detached = keyDetached { detached.newTab(); return }
-        store.newTab()
+        let detached = keyDetached
+        store.performTabShortcut(in: detached?.groupID) {
+            if let detached { detached.newTab() }
+            else { store.newTab() }
+        }
     }
     @objc func closeTab() {
-        if let detached = keyDetached { detached.closeTab(); return }
+        if let detached = keyDetached {
+            guard detached.selectedTabID != nil else { return }
+            store.performTabShortcut(in: detached.groupID) { detached.closeTab() }
+            return
+        }
         guard let window = NSApp.keyWindow else { return }
         if window !== panel { window.performClose(nil); return }
         guard !store.adding else { return }
-        if let id = store.selected { store.close(id) }
+        if let id = store.selected { store.performTabShortcut(in: nil) { store.close(id) } }
     }
     @objc func reopenTab() { guard !store.adding else { return }; store.reopen(groupID: keyDetached?.groupID) }
     @objc func settings() { if !store.adding { store.openSettings(groupID: keyDetached?.groupID) } }
@@ -6067,6 +6145,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowDidChangeScreen(_ notification: Notification) { clampToScreen(); saveWindowPlacement() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store.updatePhase != .installing, store.downloads.hasUnfinishedTransfers else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "有下载尚未完成"
+        alert.informativeText = "退出会中断正在进行或暂停的下载。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "退出 Perch")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
     func applicationWillTerminate(_ notification: Notification) {
         store.stopUpdateScheduling()
         store.cancelUpdateCheck()

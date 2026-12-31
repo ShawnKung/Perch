@@ -537,7 +537,8 @@ struct TabGroup: Identifiable, Codable, Equatable {
             guard !members.isEmpty, count <= 50000 else { throw PerchError("保存的标签组为空或标签过多。") }
             for tab in members {
                 guard tabIDs.insert(tab.id).inserted, !tab.pinned, tab.groupID == group.id,
-                      tab.address.isEmpty || tab.address == "about:blank" || URLInput.parseNavigation(tab.address, search: false) != nil else {
+                      tab.address.isEmpty || tab.address == "about:blank" ||
+                      URLInput.localHTMLAddress(tab.address) != nil || URLInput.parseNavigation(tab.address, search: false) != nil else {
                     throw PerchError("保存的标签 ID、网址或分组归属无效。")
                 }
             }
@@ -575,10 +576,17 @@ enum TabListRow: Equatable {
 }
 
 struct Visit: Identifiable, Codable {
+    struct Key: Hashable {
+        let address: String
+        let second: Double
+    }
     var id = UUID()
     var title: String
     var address: String
     var date: Date
+
+    var second: Double { date.timeIntervalSince1970.rounded(.towardZero) }
+    var key: Key { Key(address: address, second: second) }
 }
 
 struct PerchError: LocalizedError {

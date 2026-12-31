@@ -222,6 +222,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         PerchTheme.shared.update(web)
         let parent = session
         let acpChildren = parent.acpChildren ?? []
+        let acpChildIDs = Set(acpChildren.map(\.id))
         if childParent != parent.id || childID.map({ id in
             acpChildren.contains { $0.id == id } || ai.subagent(id, owner: owner) != nil
         }) != true {
@@ -277,6 +278,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             return ["id": file.id.uuidString, "name": file.name, "bytes": record.bytes, "revision": record.revision]
         }
         let messages: [[String: Any]] = value.messages.map { message in
+            var message = message
+            message.limitACPChildLinks(to: acpChildIDs)
             let generatedFiles = message.generatedFiles ?? []
             let files = generatedFiles.map { file -> [String: Any] in
                 let metadata = fileMetadata(file)
@@ -336,7 +339,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
                 result["agentBrand"] = "chat"
             }
             result["attachments"] = message.attachments.map { attachment -> [String: Any] in
-                var item: [String: Any] = ["id": attachment.id.uuidString, "name": attachment.name, "image": attachment.isImage]
+                var item: [String: Any] = ["id": attachment.id.uuidString, "name": attachment.name,
+                                           "image": attachment.isImage, "unavailable": attachment.contentUnavailable]
                 if attachment.isImage, let image = thumbnail(for: attachment) { item["thumbnail"] = image }
                 return item
             }
@@ -353,7 +357,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         }
         markdown.sources = value.messages.flatMap { $0.searchSources ?? [] }
         let files: [[String: Any]] = (ai.draftFiles[owner] ?? []).map {
-            var item: [String: Any] = ["id": $0.id.uuidString, "name": $0.name]
+            var item: [String: Any] = ["id": $0.id.uuidString, "name": $0.name, "unavailable": $0.contentUnavailable]
             if $0.isImage, let image = thumbnail(for: $0) { item["image"] = image }
             return item
         }
@@ -469,7 +473,8 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         state["edit"] = ai.pendingEdits[owner]?.messageID.uuidString ?? ""
         state["fork"] = ai.pendingEdits[owner]?.fork == true
         state["queue"] = (ai.queuedMessages[owner] ?? []).map {
-            ["id": $0.id.uuidString, "question": $0.question, "files": $0.attachments.count] as [String: Any]
+            ["id": $0.id.uuidString, "question": $0.question, "files": $0.attachments.count,
+             "needsPageRemoval": $0.needsPageRemoval] as [String: Any]
         }
         state["paused"] = ai.pausedQueues.contains(owner)
         state["reading"] = encoded(ai.readingPosition(for: value.id))
@@ -727,6 +732,9 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         if let goalID { guard session.goal?.id == goalID, session.goal?.phase == .active else { return } }
         let text = goalID == nil ? (ai.drafts[owner] ?? "") : (session.goal?.text ?? "")
         let files = ai.draftFiles[owner] ?? []
+        if let unavailable = files.first(where: \.contentUnavailable) {
+            fail(PerchError("附件「\(unavailable.name)」不可用，请移除或重新添加。")); return
+        }
         guard text.count <= 8000 else { fail(PerchError("问题最多 8,000 字。")); return }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         let references = ai.draftReferences[owner] ?? []
@@ -1075,6 +1083,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
             ai.refreshAgent(tab: owner)
         case "resumeQueue": ai.resumeQueue(owner)
         case "removeQueue": if let id { ai.removeQueuedMessage(id, tab: owner) }
+        case "removeQueuePages": if let id { ai.removeUnavailableQueuedPages(id, tab: owner) }
         case "startQueueEdit": if let id { ai.beginEditingQueuedMessage(id, tab: owner) }
         case "endQueueEdit": if let id { ai.endEditingQueuedMessage(id, tab: owner) }
         case "updateQueue":
@@ -1161,6 +1170,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         return ai.draftFiles[owner]?.first(where: { $0.id == id })
     }
     private func attachmentFileURL(_ file: AIAttachment) throws -> URL {
+        guard !file.contentUnavailable else { throw PerchError("附件「\(file.name)」不可用。") }
         if let cached = attachmentFiles[file.id], FileManager.default.fileExists(atPath: cached.path) { return cached }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Perch Attachments", isDirectory: true)
             .appendingPathComponent(file.id.uuidString, isDirectory: true)
@@ -1179,6 +1189,7 @@ final class AIChatPageController: NSObject, ObservableObject, WKScriptMessageHan
         } catch { fail(error) }
     }
     private func saveAttachment(_ file: AIAttachment) {
+        guard !file.contentUnavailable else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = (file.name as NSString).lastPathComponent
         panel.canCreateDirectories = true

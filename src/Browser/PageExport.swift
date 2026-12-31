@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import WebKit
 import UniformTypeIdentifiers
 
@@ -88,6 +89,18 @@ enum PageMarkdown {
                 }
                 dataFile = stage.appendingPathComponent("data-\(index)")
                 try data.write(to: dataFile)
+            } else if url.isFileURL, let pageURL, pageURL.isFileURL {
+                let root = pageURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                let image = url.resolvingSymlinksInPath().standardizedFileURL
+                guard (url.host ?? "").isEmpty, image.pathComponents.starts(with: root),
+                      try image.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                      let type = UTType(filenameExtension: image.pathExtension), type.conforms(to: .image),
+                      let imageMIME = type.preferredMIMEType else {
+                    throw PerchError("无法读取本地网页目录中的图片，未保存 Markdown。")
+                }
+                mime = imageMIME
+                dataFile = stage.appendingPathComponent("local-\(index)")
+                try manager.copyItem(at: image, to: dataFile)
             } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 var request = URLRequest(url: url)
                 request.setValue(web.customUserAgent, forHTTPHeaderField: "User-Agent")
@@ -113,6 +126,15 @@ enum PageMarkdown {
         }
         let markdown = try await convert(html, in: web, images: replacements)
         try Task.checkCancellation()
+        try await publishImages(staged, in: folder) {
+            try await Task.detached(priority: .userInitiated) {
+                try markdown.write(to: destination, atomically: true, encoding: .utf8)
+            }.value
+        }
+    }
+
+    static func publishImages(_ staged: [(URL, URL)], in folder: URL, writeMarkdown: () async throws -> Void) async throws {
+        let manager = FileManager.default
         // Publish images before the atomic Markdown write; roll back only files created by this export.
         var createdFolder = false, installed: [URL] = []
         do {
@@ -130,12 +152,12 @@ enum PageMarkdown {
                     try manager.moveItem(at: source, to: target); installed.append(target)
                 }
             }
-            try await Task.detached(priority: .userInitiated) {
-                try markdown.write(to: destination, atomically: true, encoding: .utf8)
-            }.value
+            try await writeMarkdown()
         } catch {
-            installed.forEach { try? manager.removeItem(at: $0) }
-            if createdFolder { try? manager.removeItem(at: folder) }
+            installed.forEach { url in url.withUnsafeFileSystemRepresentation { if let path = $0 { _ = unlink(path) } } }
+            if createdFolder {
+                folder.withUnsafeFileSystemRepresentation { if let path = $0 { _ = rmdir(path) } }
+            }
             throw error
         }
     }

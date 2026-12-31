@@ -35,9 +35,10 @@ if [ -e "$target" ]; then
   mv "$target" "$backup"
 fi
 
-if mv "$staged" "$target" && /usr/bin/codesign --verify --all-architectures --deep --strict "$target" >/dev/null 2>&1; then
+if mv "$staged" "$target" &&
+   /usr/bin/codesign --verify --all-architectures --deep --strict "$target" >/dev/null 2>&1 &&
+   open_app "$target"; then
   rm -rf "$staging"
-  open_app "$target"
   exit 0
 fi
 
@@ -48,7 +49,7 @@ if [ -e "$backup" ]; then
   mv "$backup" "$target"
 fi
 if [ -d "$target" ]; then
-  open_app "$target"
+  open_app "$target" || true
 fi
 rm -rf "$staging"
 exit 1

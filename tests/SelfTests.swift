@@ -1669,6 +1669,12 @@ final class LayoutSelfCheck {
                 if CommandLine.arguments.contains("--verify-tab-burst") {
                     await verifyTabBurst()
                 }
+                if CommandLine.arguments.contains("--verify-tab-burst-above-group") {
+                    await verifyTabBurstAboveGroup()
+                }
+                if CommandLine.arguments.contains("--verify-repeated-tab-shortcuts") {
+                    await verifyRepeatedTabShortcuts()
+                }
                 if CommandLine.arguments.contains("--verify-tab-insertion") {
                     await verifyTabInsertion()
                 }
@@ -3922,7 +3928,7 @@ final class LayoutSelfCheck {
                 }
                 if cell.window === panel && !cell.visibleRect.isEmpty { retainedFrames += 1 }
                 let followingIndex = list.ids.firstIndex(of: followingID)!
-                let y = list.rect(ofRow: followingIndex).minY
+                let y = list.visualRect(ofRow: followingIndex).minY
                 positions.append(String(format: "%.3f:%.1f", ProcessInfo.processInfo.systemUptime - clickStarted, y))
                 minY = min(minY, y); maxY = max(maxY, y)
                 if y < startY - 0.5 && y > startY - TabSelectionRow.rowHeight + 0.5 { movingFrames += 1 }
@@ -3958,12 +3964,12 @@ final class LayoutSelfCheck {
                 store.close(reversed)
                 try? await Task.sleep(nanoseconds: 70_000_000)
                 let row = list.ids.firstIndex(of: reversed)!
-                let before = list.rect(ofRow: row).height
+                let before = list.visualRect(ofRow: row).height
                 // Exercise the row animator's identity-preserving reversal; Store.reopen intentionally creates a new tab.
                 store.tabs.append(restoredTab)
                 store.activate(reversed)
                 try? await Task.sleep(nanoseconds: 16_000_000)
-                let after = list.rect(ofRow: list.ids.firstIndex(of: reversed)!).height
+                let after = list.visualRect(ofRow: list.ids.firstIndex(of: reversed)!).height
                 check(before > 0 && after >= before - 2 && abs(after - before) < 8,
                       "Restoring a row during removal must continue from the displayed height")
                 await settle()
@@ -4004,9 +4010,9 @@ final class LayoutSelfCheck {
             var samples: [(top: CGFloat, offset: CGFloat, height: CGFloat, document: CGFloat)] = []
             func sample() {
                 let row = list.ids.firstIndex(of: source)!
-                let point = list.convert(NSPoint(x: 0, y: list.rect(ofRow: row).minY), to: panel.contentView!)
+                let point = list.convert(NSPoint(x: 0, y: list.visualRect(ofRow: row).minY), to: panel.contentView!)
                 samples.append((panel.contentView!.isFlipped ? point.y : panel.contentView!.bounds.maxY - point.y, clip.bounds.minY,
-                                clip.bounds.height, list.bounds.height))
+                                clip.bounds.height, list.visualBottom()))
             }
             sample()
             let timer = Timer(timeInterval: 0.008, repeats: true) { _ in
@@ -4031,6 +4037,153 @@ final class LayoutSelfCheck {
         }
         print("PASS: native bottom-tab links insert immediately after the source without list displacement or scroll rebound")
     }
+    private func verifyRepeatedTabShortcuts() async {
+        let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
+        let savedCompact = defaults.bool(forKey: "sidebarHidden"), savedMenu = NSApp.mainMenu
+        defer {
+            store.tabs = savedTabs; store.tabGroups = savedGroups; store.selected = savedSelection
+            defaults.set(savedCompact, forKey: "sidebarHidden"); NSApp.mainMenu = savedMenu
+        }
+        defaults.set(true, forKey: "sidebarHidden")
+        store.tabs = (0..<7).map { Tab(title: "重复快捷键 \($0)", address: "") }
+        store.tabGroups = []
+        let ids = store.tabs.map(\.id)
+        let group = store.createTabGroup(ids[3])!
+        for id in ids[4...] { store.moveTab(id, to: store.tabs.count, groupID: group) }
+        store.activate(ids[2])
+        let delegate = AppDelegate(store: store)
+        delegate.panel = panel
+        delegate.installMenu()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.focusWindow()
+        await settle()
+        let list = table()
+        let initialRows = list.ids
+        let initialHeader = list.ids.firstIndex(of: group)!
+        let originalGroupRows = Array(list.ids[initialHeader..<min(initialHeader + 5, list.ids.count)])
+        let clip = list.enclosingScrollView!.contentView
+        var visibleMembers = 0
+        func key(_ character: String, code: UInt16, type: NSEvent.EventType = .keyDown, repeated: Bool = false) {
+            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: repeated, keyCode: code)!
+            NSApp.postEvent(event, atStart: false)
+        }
+        func check(_ count: Int, opening: Bool) {
+            precondition(list.ids == store.tabRows.map(\.id) && list.presentedRowRect == nil,
+                         "Repeat should commit its rows before key-up: opening=\(opening), count=\(count)")
+            let header = list.ids.firstIndex(of: group)!
+            precondition(Array(list.ids.dropFirst(header).prefix(originalGroupRows.count)) == originalGroupRows,
+                         "Repeat changed expanded group members: opening=\(opening), count=\(count), header=\(header)")
+            if count <= 6 {
+                let bottom = list.rect(ofRow: list.ids.count - 1).maxY
+                precondition(abs(clip.bounds.maxY - bottom) < 1,
+                             "Repeat viewport does not match rows: count=\(count), clip=\(clip.bounds), bottom=\(bottom)")
+            }
+            let actual = list.rows(in: list.visibleRect)
+            for row in header...min(header + 4, list.ids.count - 1) {
+                guard NSLocationInRange(row, actual), list.visibleRect.intersects(list.rect(ofRow: row)) else { continue }
+                let view = list.rowView(atRow: row, makeIfNecessary: false)
+                precondition(view?.window === panel && view?.frame == list.rect(ofRow: row),
+                             "The visible expanded group must have attached native rows")
+                visibleMembers += 1
+            }
+        }
+        func waitForKey(_ character: String, index: Int, expected: Int) async {
+            try? await Task.sleep(nanoseconds: 38_000_000)
+            for _ in 0..<18 where store.tabs.count != expected {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            precondition(store.tabs.count == expected,
+                         "Command-\(character) event \(index) must reach the menu: expected=\(expected), actual=\(store.tabs.count), active=\(NSApp.isActive), key=\(panel.isKeyWindow)")
+        }
+        for index in 0..<16 {
+            key("t", code: 17, repeated: index > 0)
+            await waitForKey("t", index: index, expected: ids.count + index + 1)
+            if index > 0 { check(index + 1, opening: true) }
+        }
+        key("t", code: 17, type: .keyUp)
+        panel.focusWindow()
+        for index in 0..<16 {
+            key("w", code: 13, repeated: index > 0)
+            await waitForKey("w", index: index, expected: ids.count + 15 - index)
+            if index > 0 { check(15 - index, opening: false) }
+        }
+        key("w", code: 13, type: .keyUp)
+        precondition(list.ids == initialRows && visibleMembers > 0,
+                     "After closing the repeat-opened tabs, the original rows must still be present")
+        print("PASS: held Command-T and Command-W commit each repeat; compact expanded group remains attached whenever in view")
+        fflush(stdout)
+    }
+
+    private func verifyTabBurstAboveGroup() async {
+        let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
+        defer { store.tabs = savedTabs; store.tabGroups = savedGroups; store.selected = savedSelection }
+        store.tabs = (0..<180).map { Tab(title: "连续开关 \($0)", address: "") }
+        store.tabGroups = []
+        let ids = store.tabs.map(\.id)
+        let group = store.createTabGroup(ids[3])!
+        for id in ids[4..<12] { store.moveTab(id, to: 12, groupID: group) }
+        store.activate(ids[0])
+        await settle()
+        let list = table()
+        let container = list.enclosingScrollView!.superview as! TabListContainer
+        let coordinator = list.delegate as! NativeTabList.Coordinator
+        let initialRows = list.ids
+        let header = list.ids.firstIndex(of: group)!
+        let firstMember = list.ids[header + 1]
+        let rail = container.railViews[group]!
+        let baseline = list.rect(ofRow: header).minY
+        let railOffset = rail.lineRect.minY - baseline
+        var previous = ProcessInfo.processInfo.systemUptime
+        var gaps: [Double] = []
+        var foundPartial = false
+        for cycle in 0..<10 {
+            store.activate(ids[0])
+            store.newTab()
+            let opened = store.selected!
+            coordinator.update(list, compact: false, theme: list.theme)
+            if cycle == 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                precondition(list.presentedRowRect != nil,
+                             "Opening fixture must start a visible-row wipe; groups animating: \(list.animatingGroups)")
+                container.preparePointerInput?(.zero, .scrollWheel)
+                precondition(list.presentedRowRect == nil)
+            }
+            try? await Task.sleep(nanoseconds: 48_000_000)
+            store.close(opened)
+            coordinator.update(list, compact: false, theme: list.theme)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                precondition(list.presentedRowRect != nil, "A new mutation must resume visible-row updates after pointer input")
+            }
+            previous = ProcessInfo.processInfo.systemUptime
+            for _ in 0..<4 {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                let now = ProcessInfo.processInfo.systemUptime
+                gaps.append((now - previous) * 1000); previous = now
+                let header = list.ids.firstIndex(of: group)!
+                precondition(list.ids[header + 1] == firstMember)
+                let rect = list.visualRect(ofRow: header)
+                let member = list.visualRect(ofRow: header + 1)
+                precondition(abs(member.minY - rect.maxY) < 0.5)
+                precondition(abs(rail.lineRect.minY - rect.minY - railOffset) < 0.5,
+                             "The expanded group rail must follow its header during overlapping row wipes")
+                if let view = list.rowView(atRow: header, makeIfNecessary: false) {
+                    precondition(abs(view.frame.minY - rect.minY) < 0.5)
+                }
+                if rect.minY > baseline + 0.5 && rect.minY < baseline + TabSelectionRow.rowHeight - 0.5 {
+                    foundPartial = true
+                }
+            }
+        }
+        await settle()
+        precondition(list.ids == initialRows && list.presentedRowRect == nil && !list.animatingRows)
+        precondition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || foundPartial)
+        let ordered = gaps.sorted()
+        print(String(format: "PASS: overlapping opens/closes above expanded group, 180 tabs; event-loop interval p95=%.1f ms max=%.1f ms",
+                     ordered[Int(Double(ordered.count - 1) * 0.95)], ordered.last!))
+        fflush(stdout)
+    }
+
     private func verifyTabBurst() async {
         SelfTests.prepareAccessibility()
         let savedTabs = store.tabs, savedGroups = store.tabGroups, savedSelection = store.selected
@@ -4149,11 +4302,20 @@ final class LayoutSelfCheck {
                         gaps.append((now - previous) * 1000)
                         previous = now
                         if let row = list.ids.firstIndex(of: added) {
-                            let height = list.rect(ofRow: row).height
+                            let height = list.visualRect(ofRow: row).height
                             check(height >= previousHeight - 0.5,
                                   "New-tab wipes must not rebound: count=\(count), grouped=\(grouped), heights=\(heights), now=\(now - started):\(height)")
                             previousHeight = height
-                            if height > 0.5 && height < TabSelectionRow.rowHeight - 0.5 { intermediate += 1 }
+                            if height > 0.5 && height < TabSelectionRow.rowHeight - 0.5 {
+                                intermediate += 1
+                                if list.presentedRowRect != nil {
+                                    check(list.rect(ofRow: row).height == TabSelectionRow.rowHeight,
+                                          "Visible-row wipes must leave AppKit's table geometry at full height")
+                                    let view = list.rowView(atRow: row, makeIfNecessary: false)
+                                    check(view.map { abs($0.frame.height - height) < 0.5 } == true,
+                                          "The visible native row must follow the wipe geometry")
+                                }
+                            }
                             heights.append(String(format: "%.3f:%.1f", now - started, height))
                         } else { heights.append(String(format: "%.3f:missing", now - started)) }
                     }
@@ -4200,10 +4362,10 @@ final class LayoutSelfCheck {
             NSColor.systemGreen.setFill(); NSBezierPath(ovalIn: rect).fill(); return true
         }
         for site in store.sites { FaviconCache.save(icon, for: site.address, defaults: defaults) }
-        store.history = (0..<1000).map {
+        store.mergeHistory((0..<1000).map {
             Visit(title: "记录 \($0)", address: "https://fixture.invalid/history/\($0)",
                   date: Date().addingTimeInterval(-Double($0) * 60))
-        }
+        })
         store.activate(store.tabs[0].id)
         // Retain the original home instead of measuring only pristine-home reuse.
         store.homeAddressDrafts[store.selected!] = [true: "retained fixture"]
@@ -4228,7 +4390,7 @@ final class LayoutSelfCheck {
                     let now = ProcessInfo.processInfo.systemUptime
                     gaps.append((now - previous) * 1000); previous = now
                     if let row = list.ids.firstIndex(of: added) {
-                        let height = list.rect(ofRow: row).height
+                        let height = list.visualRect(ofRow: row).height
                         if height > 0.5 && height < TabSelectionRow.rowHeight - 0.5 {
                             intermediate += 1
                             precondition(!internalPage || store.cachedBrowser(for: added) == nil,

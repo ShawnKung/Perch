@@ -107,6 +107,32 @@ enum BackupSelfCheck {
         store.deleteTabGroup(importedGroup)
         print("PASS: saved group ZIP roundtrip, fresh IDs, hidden import, open-page preservation, v2 compatibility and invalid member rejection")
 
+        let localFile = directory.appendingPathComponent("Local fixture.HTML")
+        try Data("<title>Saved HTML</title>".utf8).write(to: localFile)
+        store.openLocalHTMLFiles([localFile])
+        let localTabID = store.selected!
+        let localGroupID = store.createTabGroup(localTabID)!
+        store.hideTabGroup(localGroupID)
+        try FileManager.default.removeItem(at: localFile)
+        let localBackup = try store.settingsBackup(launchAtLogin: false, scope: [.bookmarks])
+        let localZIP = directory.appendingPathComponent("local-group.zip")
+        try BackupArchive.write(localBackup, to: localZIP)
+        let restoredLocalBackup = try BackupArchive.read(localZIP)
+        precondition(restoredLocalBackup.tabGroups?.first?.hiddenTabs?.first?.address == localFile.absoluteString)
+        let localStore = Store(defaults: defaults)
+        precondition(localStore.tabGroups.contains { $0.id == localGroupID })
+        localStore.openTabGroup(localGroupID)
+        precondition(localStore.cachedBrowser(for: localTabID)?.error?.contains("无法打开本地 HTML") == true)
+        try Data("<title>Restored HTML</title>".utf8).write(to: localFile)
+        localStore.cachedBrowser(for: localTabID)?.reload()
+        precondition(localStore.cachedBrowser(for: localTabID)?.error == nil)
+        for invalid in ["file://remote.invalid/tmp/site.html", "file:///tmp/fixture.txt", "file:///tmp/site.html?q=1"] {
+            var backup = restoredLocalBackup
+            backup.tabGroups![0].hiddenTabs![0].address = invalid
+            rejects { try backup.validate() }
+        }
+        print("PASS: saved local HTML survives restart and ZIP roundtrip while missing, then accepts retry")
+
         var withKeys = try store.settingsBackup(launchAtLogin: true, includeKeys: true)
         precondition(withKeys.credentials?.providers[provider.id.uuidString] == "synthetic-key-only")
         precondition(withKeys.credentials?.searchProviders[search.id.uuidString] == "synthetic-search-key-only")

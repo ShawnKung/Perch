@@ -26,7 +26,7 @@ enum DownloadSelfCheck {
         precondition(downloads.records.count == 1 && downloads.records[0].available)
         try FileManager.default.removeItem(at: file)
         precondition(!downloads.records[0].available)
-        downloads.clear()
+        downloads.clearFinished()
         precondition(DownloadController(defaults: defaults).records.isEmpty)
         record.state = .downloading
         defaults.set(try JSONEncoder().encode([record]), forKey: "downloads")
@@ -34,7 +34,7 @@ enum DownloadSelfCheck {
         let malformed = Data("invalid fixture".utf8)
         defaults.set(malformed, forKey: "downloads")
         let corrupt = DownloadController(defaults: defaults)
-        corrupt.clear()
+        corrupt.clearFinished()
         precondition(corrupt.storageError != nil && defaults.data(forKey: "downloads") == malformed)
         precondition(DownloadsPage.matches(URL(string: "perch://downloads/")))
         for raw in ["perch://downloads.evil", "perch://downloads/path", "perch://downloads?x=1",
@@ -117,16 +117,20 @@ enum DownloadSelfCheck {
         try await wait { closingBrowser?.webView.title == "Downloads fixture" && closingBrowser?.loading == false }
         _ = try await closingBrowser!.webView.evaluateJavaScript("document.getElementById('slow').click(); true")
         try await wait { downloads.progressRecord?.received ?? 0 > 0 }
-        downloads.clear()
+        let activeID = downloads.progressRecord!.id
+        downloads.clearFinished()
+        precondition(downloads.records.map(\.id) == [activeID])
         closingBrowser = nil
         guard browser?.error == nil else { throw PerchError("Download left navigation error: \(browser!.error!)") }
         browser = nil
         try await wait { !downloads.isDownloading }
         let completedFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        guard downloads.records.isEmpty && completedFiles.filter({ $0.hasPrefix("fixture") }).count == 4 else {
-            throw PerchError("Cleared download did not finish after browser closed: \(completedFiles)")
+        guard downloads.records.count == 1, downloads.records[0].id == activeID, downloads.records[0].available,
+              completedFiles.filter({ $0.hasPrefix("fixture") }).count == 4 else {
+            throw PerchError("Active download lost its record or file after clearing finished records")
         }
-        print("PASS: WebKit authenticated redirects, attachment and blob downloads, known/unknown progress, multi-task fallback and clearing records while downloads continue")
+        downloads.clearFinished()
+        print("PASS: clearing finished downloads preserves active records and completed files")
 
         let store = Store(defaults: defaults, downloadDirectory: directory)
         func waitForStore(line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -177,7 +181,7 @@ enum DownloadSelfCheck {
         try await waitForStore { store.tabs.first(where: { $0.id == id })?.title == "下载记录" && store.browser?.webView.isLoading == false }
         guard DownloadsPage.matches(URL(string: store.browser!.address)) else { throw PerchError("Back navigation did not restore the internal address") }
         let returnWeb = store.browser!.webView
-        store.downloads.clear()
+        store.downloads.clearFinished()
         try await Task.sleep(nanoseconds: 200_000_000)
         let rowCount = try await returnWeb.evaluateJavaScript("document.querySelectorAll('.row').length") as? Int
         guard rowCount == 0 else { throw PerchError("Restored downloads page stopped receiving record changes") }
@@ -218,6 +222,29 @@ enum DownloadSelfCheck {
         guard store.downloads.records.first?.state == .paused else {
             throw PerchError("Could not pause a resumable attachment: \(store.downloads.records[0].detail)")
         }
+        store.availableUpdate = .init(tag: "v0.9.0", version: "0.9.0")
+        store.updateTargetURL = directory.appendingPathComponent("Perch.app")
+        store.updateDownloader = { _, _, _ in
+            let folder = directory.appendingPathComponent("test-update-download", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return folder.appendingPathComponent("Perch.zip")
+        }
+        store.updatePreparer = { _, release, target in
+            let staging = directory.appendingPathComponent("test-update-stage", isDirectory: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+            return PreparedUpdate(release: release, stagingDirectory: staging, appURL: staging.appendingPathComponent("Perch.app"),
+                                  targetApp: target, backupApp: staging.appendingPathComponent("previous.app"))
+        }
+        var updateLaunched = false
+        store.updateLauncher = { _ in updateLaunched = true }
+        store.quitForUpdate = {}
+        store.performUpdateAction()
+        try await waitForStore { store.updatePhase == .ready }
+        store.performUpdateAction()
+        precondition(store.confirmingUpdate && !updateLaunched, "A paused transfer must gate installing an update")
+        store.cancelPendingUpdate()
+        store.downloads.clearFinished()
+        precondition(store.downloads.records.map(\.id) == [resumable])
         store.downloads.resume(resumable)
         try await waitForStore { store.downloads.records.first?.state == .completed }
         let resumed = store.downloads.records[0]

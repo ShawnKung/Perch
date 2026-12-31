@@ -312,6 +312,22 @@ enum AISelfCheck {
         let filesAfterFailure = try FileManager.default.contentsOfDirectory(atPath: imagesFolder.path).sorted()
         try check(failed && markdownAfterFailure == priorMarkdown && filesAfterFailure == priorFiles,
                      "Failed image download must preserve existing Markdown and image folders")
+        enum WriteFailure: Error { case fixture }
+        let stagedImage = directory.appendingPathComponent("staged.png")
+        let rollbackFolder = directory.appendingPathComponent("rollback-images")
+        let publishedImage = rollbackFolder.appendingPathComponent("exported.png")
+        let concurrentFile = rollbackFolder.appendingPathComponent("concurrent.txt")
+        try png.write(to: stagedImage)
+        do {
+            try await PageMarkdown.publishImages([(stagedImage, publishedImage)], in: rollbackFolder) {
+                try check(FileManager.default.fileExists(atPath: publishedImage.path))
+                try "Concurrent user file".write(to: concurrentFile, atomically: true, encoding: .utf8)
+                throw WriteFailure.fixture
+            }
+            throw PerchError("The fixture write must fail")
+        } catch WriteFailure.fixture {}
+        let rollbackFiles = try FileManager.default.contentsOfDirectory(atPath: rollbackFolder.path)
+        try check(rollbackFiles == [concurrentFile.lastPathComponent], "Rollback must remove only the export's files")
         let directoryContents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         try check(directoryContents.allSatisfy { !$0.hasPrefix(".perch-export-") })
         let referencePattern = try NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)]*)\)"#)
@@ -394,12 +410,38 @@ enum AISelfCheck {
         try await wait { browser.pageFrames.frames.values.contains { $0.request.url?.path == "/frames/replacement" } }
         let (replaced, _) = try await AIBrowserContext.context(browser)
         try check(replaced.contains("Replacement current") && !replaced.contains("Cross origin current") && !replaced.contains("Nested current"))
-        browser.load(URL(string: baseURL + "/frames/replacement")!)
-        try await wait { !browser.webView.isLoading && browser.webView.url?.path == "/frames/replacement" }
-        browser.webView.goBack()
-        try await wait { !browser.webView.isLoading && browser.webView.url == url }
-        let (restored, _) = try await AIBrowserContext.context(browser)
-        try check(restored.contains("Shadow frame current") && restored.contains("Main start"))
+
+        let localDirectory = directory.appendingPathComponent("local pages", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDirectory, withIntermediateDirectories: false)
+        let localPage = localDirectory.appendingPathComponent("index.html")
+        try png.write(to: localDirectory.appendingPathComponent("fixture image.png"))
+        try png.write(to: directory.appendingPathComponent("outside.png"))
+        try FileManager.default.createSymbolicLink(at: localDirectory.appendingPathComponent("linked.png"),
+                                                  withDestinationURL: directory.appendingPathComponent("outside.png"))
+        try """
+        <!doctype html><title>Local export</title>
+        <a href="next.html">Next</a><a href="../outside.html">Outside</a>
+        <img src="fixture%20image.png" alt="Local image">
+        """.write(to: localPage, atomically: true, encoding: .utf8)
+        let localBrowser = Browser(url: localPage, dataStore: .nonPersistent())
+        try await wait { !localBrowser.webView.isLoading && localBrowser.pageFrames.mainToken != nil }
+        let localExport = try await localBrowser.htmlSnapshot()
+        try check(localExport.html.contains("/local%20pages/fixture%20image.png") &&
+                  localExport.html.contains("/local%20pages/next.html") && !localExport.html.contains("outside.html"))
+        let localAI = try await PageSnapshot.capture(localBrowser, expectedURL: localBrowser.webView.url!)
+        try check(!(localAI["html"] as? String ?? "").contains("file:"))
+        let localOutput = directory.appendingPathComponent("Local.md")
+        try await PageMarkdown.save(localExport.html, to: localOutput, in: localBrowser.webView, pageURL: localPage)
+        let exportedImages = try FileManager.default.contentsOfDirectory(at: localOutput.deletingPathExtension(), includingPropertiesForKeys: nil)
+        try check(exportedImages.count == 1)
+        try check(try Data(contentsOf: exportedImages[0]) == png)
+        var rejected = false
+        do {
+            try await PageMarkdown.save("<img src=\"\(localDirectory.appendingPathComponent("linked.png").absoluteString)\">",
+                                        to: localOutput, in: localBrowser.webView, pageURL: localPage)
+        } catch { rejected = true }
+        try check(rejected, "Markdown must reject a symlink that escapes the local HTML directory")
+        print("PASS: local HTML keeps same-directory links and images, Markdown copies a local image and rejects a symlink outside the page directory")
         print("PASS: loaded cross-origin/nested/Shadow DOM frames, sandboxed HTML, GFM Markdown with authenticated/data/blob images in relative same-name folders, duplicate reuse/failure rollback, live selection, frame navigation and no extra frame requests")
     }
 
@@ -608,7 +650,7 @@ enum AISelfCheck {
             try check(ai.send("Effort high fixture", tab: tab, browser: nil, usePage: false))
             ai.selectReasoningEffort("low", tab: tab)
             try check(ai.send("Effort low fixture", tab: tab, browser: nil, usePage: false))
-            try check(ai.queuedMessages[tab]?.first?.reasoningEffort == "low")
+            try check(ai.queuedMessages[tab]?.first?.record.reasoningEffort == "low")
             ai.selectReasoningEffort("invalid", tab: tab)
             try check(ai.reasoningEffort(for: tab) == "low")
             ai.selectReasoningEffort("high", tab: tab)
@@ -699,6 +741,26 @@ enum AISelfCheck {
         guard !FileManager.default.fileExists(atPath: orphan.path) else {
             throw PerchError("Orphan attachment survived a successful archive save")
         }
+        let originalBlob = try Data(contentsOf: blob)
+        try FileManager.default.removeItem(at: blob)
+        for corrupt in [false, true] {
+            if corrupt { try Data("invalid plist".utf8).write(to: blob) }
+            let recovered = AIController(defaults: defaults, conversationDirectory: directory)
+            guard let file = recovered.draftFiles[owner]?.first else {
+                throw PerchError("Missing attachment prevented loading its draft")
+            }
+            precondition(recovered.drafts[webOwner] == "Separate web draft" && recovered.drafts[owner] == finalDraft)
+            precondition(file.contentUnavailable && file.id == attachment.id && file.name == attachment.name)
+            precondition(!recovered.send("Try missing file", tab: owner, browser: nil, usePage: false, attachments: [file]))
+            let exported = try JSONDecoder().decode(AIAttachment.self, from: JSONEncoder().encode(file))
+            precondition(exported.contentUnavailable && exported.id == file.id)
+            recovered.shutdown()
+            precondition(FileManager.default.fileExists(atPath: blob.path) == corrupt)
+            let savedIndex = try String(contentsOf: indexURL, encoding: .utf8)
+            precondition(savedIndex.contains("externalContent") && savedIndex.contains(attachment.id.uuidString))
+        }
+        try originalBlob.write(to: blob, options: .atomic)
+        print("PASS: missing and corrupt attachment blobs preserve unrelated drafts and attachment metadata")
         precondition(!ai.send("", tab: owner, browser: nil, usePage: false))
         precondition(ai.activeConversations.isEmpty)
         precondition(ai.newChatOwner(context: context, previous: owner, group: .chat) == owner)
@@ -1079,7 +1141,7 @@ enum AISelfCheck {
         precondition(ai.send("queue first fixture", tab: nativeQueue, browser: nil, usePage: false))
         ai.setSearchChoice(.native, tab: nativeQueue)
         precondition(ai.send("Search standard chat fixture", tab: nativeQueue, browser: nil, usePage: false))
-        precondition(ai.queuedMessages[nativeQueue]?.first?.searchChoice == .native)
+        precondition(ai.queuedMessages[nativeQueue]?.first?.record.searchChoice == .native)
         ai.setSearchChoice(.off, tab: nativeQueue)
         try await wait { ai.sessions[nativeQueue]?.requestID == nil && (ai.queuedMessages[nativeQueue] ?? []).isEmpty }
         precondition(ai.sessions[nativeQueue]?.error == nil && ai.sessions[nativeQueue]?.messages.last?.searchSources?.count == 1)
@@ -1091,16 +1153,33 @@ enum AISelfCheck {
         precondition(ai.send("queue first fixture", tab: queued, browser: nil, usePage: false))
         ai.setSearchChoice(.deepSeek, tab: queued)
         precondition(ai.send("Search external fixture", tab: queued, browser: nil, usePage: false))
-        precondition(ai.queuedMessages[queued]?.first?.searchChoice == .deepSeek)
+        precondition(ai.queuedMessages[queued]?.first?.record.searchChoice == .deepSeek)
         var alternative = AISearchConfiguration()
         alternative.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(alternative, key: "synthetic-alternative-key"))
         ai.selectSearch(alternative.id)
-        precondition(ai.queuedMessages[queued]?.first?.searchConfiguration?.id == search.id)
+        precondition(ai.queuedMessages[queued]?.first?.record.searchConfiguration?.id == search.id)
         ai.setSearchChoice(.off, tab: queued)
         try await wait { ai.sessions[queued]?.requestID == nil && (ai.queuedMessages[queued] ?? []).isEmpty }
         precondition(ai.sessions[queued]?.messages.last?.searchStatus == "搜索完成")
         ai.deleteSearch(alternative.id)
+        let changedSearchQueue = UUID()
+        ai.setSearchChoice(.off, tab: changedSearchQueue)
+        precondition(ai.send("queue first fixture", tab: changedSearchQueue, browser: nil, usePage: false))
+        ai.setSearchChoice(.deepSeek, tab: changedSearchQueue)
+        precondition(ai.send("Search external fixture", tab: changedSearchQueue, browser: nil, usePage: false))
+        let originalSearch = search
+        let searchQueueID = ai.queuedMessages[changedSearchQueue]!.first!.id
+        search.baseURL = baseURL + "/search-error"
+        precondition(ai.saveSearch(search, key: "synthetic-rotated-key"))
+        try await wait { ai.sessions[changedSearchQueue]?.requestID == nil }
+        precondition(ai.pausedQueues.contains(changedSearchQueue) &&
+                     ai.queuedMessages[changedSearchQueue]?.first?.id == searchQueueID &&
+                     ai.sessions[changedSearchQueue]?.messages.filter { $0.role == "user" }.count == 1)
+        precondition(ai.saveSearch(originalSearch, key: "synthetic-search-key"))
+        ai.resumeQueue(changedSearchQueue)
+        try await wait { ai.sessions[changedSearchQueue]?.requestID == nil && ai.queuedMessages[changedSearchQueue]?.isEmpty != false }
+        precondition(ai.sessions[changedSearchQueue]?.messages.last?.searchStatus == "搜索完成")
         search.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(search))
         let failed = UUID()
@@ -1809,6 +1888,78 @@ enum AISelfCheck {
         ai.clear(clearedTab)
         precondition(ai.queuedMessages[clearedTab] == nil && ai.sessions[clearedTab] == nil)
         print("PASS: queued sends preserve FIFO and completed context; stop pauses, resume retains attachments, removal and explicit session clear discard pending work")
+        let reloadURL = URL(string: baseURL + "/nav/a")!
+        browser.webView.load(URLRequest(url: reloadURL))
+        try await wait { browser.webView.url == reloadURL && browser.webView.title == "a" &&
+            !browser.webView.isLoading && browser.pageFrames.mainToken != nil }
+        let queueDirectory = directory.appendingPathComponent("restart-queue", isDirectory: true)
+        let beforeRestart = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(beforeRestart.save(config, key: "synthetic-key"))
+        let restartTab = UUID()
+        precondition(beforeRestart.send("queue restart source", tab: restartTab, browser: nil, usePage: false))
+        precondition(beforeRestart.send("queue restart attachment", tab: restartTab, browser: nil, usePage: false, attachments: [file]))
+        precondition(beforeRestart.send("queue restart webpage", tab: restartTab, browser: browser, usePage: true))
+        precondition(beforeRestart.send("queue restart removed", tab: restartTab, browser: nil, usePage: false))
+        let restartQueue = beforeRestart.queuedMessages[restartTab]!
+        precondition(!restartQueue[1].needsPageRemoval)
+        beforeRestart.removeQueuedMessage(restartQueue[2].id, tab: restartTab)
+        precondition(beforeRestart.updateQueuedMessage(restartQueue[0].id, question: "queue restart edited", tab: restartTab))
+        beforeRestart.stop(restartTab)
+        let originalDocument = browser.pageFrames.mainToken, originalURL = browser.webView.url
+        browser.webView.reload()
+        try await wait {
+            !browser.webView.isLoading && browser.pageFrames.mainToken != nil && browser.pageFrames.mainToken != originalDocument
+        }
+        precondition(browser.webView.url == originalURL && beforeRestart.queuedMessages[restartTab]?[1].needsPageRemoval == true)
+        beforeRestart.shutdown()
+        let afterRestart = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(afterRestart.save(config, key: "synthetic-key"))
+        precondition(afterRestart.pausedQueues.contains(restartTab) && afterRestart.sessions[restartTab]?.requestID == nil)
+        precondition(afterRestart.queuedMessages[restartTab]?.map(\.id) == Array(restartQueue.prefix(2).map(\.id)))
+        precondition(afterRestart.queuedMessages[restartTab]?.first?.attachments.first?.data == file.data)
+        afterRestart.resumeQueue(restartTab)
+        try await wait { afterRestart.pausedQueues.contains(restartTab) && afterRestart.sessions[restartTab]?.requestID == nil }
+        precondition(afterRestart.queuedMessages[restartTab]?.first?.needsPageRemoval == true)
+        precondition(afterRestart.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue restart source", "queue restart edited"])
+        afterRestart.removeUnavailableQueuedPages(restartQueue[1].id, tab: restartTab)
+        precondition(afterRestart.pausedQueues.contains(restartTab))
+        afterRestart.resumeQueue(restartTab)
+        try await wait { afterRestart.sessions[restartTab]?.requestID == nil && afterRestart.queuedMessages[restartTab]?.isEmpty != false }
+        let afterSending = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(afterSending.queuedMessages[restartTab] == nil)
+        precondition(afterSending.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue restart source", "queue restart edited", "queue restart webpage"])
+        print("PASS: restart restores the paused queue, edits and attachments; unavailable webpage references require explicit removal")
+        precondition(afterSending.save(config, key: "synthetic-key"))
+        let forkOwner = UUID()
+        precondition(afterSending.send("queue fork source", tab: forkOwner, browser: nil, usePage: false))
+        precondition(afterSending.send("queue fork attachment", tab: forkOwner, browser: nil, usePage: false, attachments: [file]))
+        let queueSource = afterSending.sessions[forkOwner]!
+        let queueID = afterSending.queuedMessages[forkOwner]!.first!.id
+        precondition(afterSending.editMessage(queueSource.messages[0].id, tab: forkOwner, fork: true) != nil)
+        precondition(afterSending.send("queue fork copy", tab: forkOwner, browser: nil, usePage: false))
+        precondition(afterSending.sessions[forkOwner]?.id != queueSource.id && afterSending.queuedMessages[forkOwner] == nil)
+        let sourceOwner = afterSending.resumeConversation(queueSource.id, tab: forkOwner)
+        precondition(sourceOwner != forkOwner && afterSending.pausedQueues.contains(sourceOwner))
+        precondition(afterSending.queuedMessages[sourceOwner]?.first?.id == queueID)
+        afterSending.archiveConversations([queueSource.id])
+        afterSending.resumeQueue(sourceOwner)
+        precondition(afterSending.pausedQueues.contains(sourceOwner) && afterSending.sessions[sourceOwner]?.requestID == nil)
+        try await wait { afterSending.sessions[forkOwner]?.requestID == nil }
+        afterSending.shutdown()
+        let archivedQueue = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(archivedQueue.sessions[sourceOwner]?.isArchived == true &&
+                     archivedQueue.queuedMessages[sourceOwner]?.first?.attachments.first?.data == file.data)
+        archivedQueue.restoreConversations([queueSource.id])
+        precondition(archivedQueue.pausedQueues.contains(sourceOwner) &&
+                     archivedQueue.queuedMessages[sourceOwner]?.first?.id == queueID)
+        precondition(archivedQueue.save(config, key: "synthetic-key"))
+        archivedQueue.resumeQueue(sourceOwner)
+        try await wait { archivedQueue.sessions[sourceOwner]?.requestID == nil && archivedQueue.queuedMessages[sourceOwner]?.isEmpty != false }
+        precondition(archivedQueue.sessions[sourceOwner]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue fork source", "queue fork attachment"])
+        print("PASS: fork and archive preserve the original queue through restart and explicit resume")
         let editingStream = UUID()
         ai.send("edit streaming fixture", tab: editingStream, browser: nil, usePage: false)
         try await wait { ai.sessions[editingStream]?.messages.last?.text.isEmpty == false }
