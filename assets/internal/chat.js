@@ -3068,7 +3068,7 @@
     $('model-button').title=state.agent?
       `${state.provider}${current?.group?' · '+current.group:''} · 模型与会话配置`:state.provider+' · 选择模型';
     draftItems();
-    $('queue').hidden=!state.queue.length;$('queue').classList.toggle('paused',!!state.paused);$('resume-queue').hidden=state.busy || !!state.edit;
+    $('queue').hidden=state.archived || !state.queue.length;$('queue').classList.toggle('paused',!!state.paused);$('resume-queue').hidden=state.busy || !!state.edit;
     text($('queue-label'),(state.paused ? '发送队列已暂停' : '等待发送')+` · ${state.queue.length} 条`);
     renderQueueList();
     text($('file-error'),state.fileError);text($('storage-error'),state.storageError);updateSend();renderMention();renderGoal();
