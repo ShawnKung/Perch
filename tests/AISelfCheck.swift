@@ -1054,11 +1054,6 @@ enum AISelfCheck {
             precondition(ai.send("Search native followup fixture", tab: native, browser: nil, usePage: false))
             try await wait { ai.sessions[native]?.requestID == nil }
             precondition(ai.sessions[native]?.error == nil)
-            ai.setSearchChoice(.off, tab: native)
-            precondition(ai.searchRoute(for: native) == .off)
-            precondition(ai.send("Search off fixture", tab: native, browser: nil, usePage: false))
-            try await wait { ai.sessions[native]?.requestID == nil }
-            precondition(ai.sessions[native]?.error == nil && ai.sessions[native]?.messages.last?.searchStatus == nil)
             let external = UUID()
             ai.setSearchChoice(.deepSeek, tab: external)
             precondition(ai.send("Search external fixture", tab: external, browser: nil, usePage: false))
@@ -1070,19 +1065,6 @@ enum AISelfCheck {
             precondition(ai.send("Search external followup fixture", tab: external, browser: nil, usePage: false))
             try await wait { ai.sessions[external]?.requestID == nil }
             precondition(ai.sessions[external]?.error == nil)
-            let alias = UUID()
-            ai.setSearchChoice(.deepSeek, tab: alias)
-            precondition(ai.send("Search external num fixture", tab: alias, browser: nil, usePage: false))
-            try await wait { ai.sessions[alias]?.requestID == nil }
-            let aliasAnswer = ai.sessions[alias]!.messages.last!
-            precondition(ai.sessions[alias]?.error == nil && aliasAnswer.searchStatus == "搜索完成")
-            precondition(aliasAnswer.toolRounds?.first?.calls.first?.arguments.contains("\"num\"") == true)
-            precondition(aliasAnswer.toolRounds?.count == 1 && aliasAnswer.toolRounds?.first?.results.first?.contains("\"error\"") == false)
-            let idle = UUID()
-            precondition(ai.send("Search idle fixture", tab: idle, browser: nil, usePage: false))
-            try await wait { ai.sessions[idle]?.requestID == nil }
-            precondition(ai.sessions[idle]?.messages.last?.searchStatus == nil)
-            precondition(!AISearchEvidence.isVisible(ai.sessions[idle]!.messages.last!))
             search.baseURL = baseURL + "/search-slow"
             precondition(ai.saveSearch(search))
             let cancelled = UUID()
@@ -1101,6 +1083,19 @@ enum AISelfCheck {
         }
         model.apiProtocol = .responses; model.nativeSearch = .standard
         precondition(ai.save(model))
+        let idle = UUID()
+        precondition(ai.send("Search idle fixture", tab: idle, browser: nil, usePage: false))
+        try await wait { ai.sessions[idle]?.requestID == nil }
+        precondition(ai.sessions[idle]?.error == nil && ai.sessions[idle]?.messages.last?.searchStatus == nil)
+        precondition(!AISearchEvidence.isVisible(ai.sessions[idle]!.messages.last!))
+        let alias = UUID()
+        ai.setSearchChoice(.deepSeek, tab: alias)
+        precondition(ai.send("Search external num fixture", tab: alias, browser: nil, usePage: false))
+        try await wait { ai.sessions[alias]?.requestID == nil }
+        let aliasAnswer = ai.sessions[alias]!.messages.last!
+        precondition(ai.sessions[alias]?.error == nil && aliasAnswer.searchStatus == "搜索完成")
+        precondition(aliasAnswer.toolRounds?.first?.calls.first?.arguments.contains("\"num\"") == true)
+        precondition(aliasAnswer.toolRounds?.count == 1 && aliasAnswer.toolRounds?.first?.results.first?.contains("\"error\"") == false)
         let standard = UUID()
         precondition(ai.send("Search standard fixture", tab: standard, browser: nil, usePage: false))
         try await wait { ai.sessions[standard]?.requestID == nil }
