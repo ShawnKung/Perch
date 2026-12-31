@@ -1153,6 +1153,23 @@ enum AISelfCheck {
         try await wait { ai.sessions[queued]?.requestID == nil && (ai.queuedMessages[queued] ?? []).isEmpty }
         precondition(ai.sessions[queued]?.messages.last?.searchStatus == "搜索完成")
         ai.deleteSearch(alternative.id)
+        let changedSearchQueue = UUID()
+        ai.setSearchChoice(.off, tab: changedSearchQueue)
+        precondition(ai.send("queue first fixture", tab: changedSearchQueue, browser: nil, usePage: false))
+        ai.setSearchChoice(.deepSeek, tab: changedSearchQueue)
+        precondition(ai.send("Search external fixture", tab: changedSearchQueue, browser: nil, usePage: false))
+        let originalSearch = search
+        let searchQueueID = ai.queuedMessages[changedSearchQueue]!.first!.id
+        search.baseURL = baseURL + "/search-error"
+        precondition(ai.saveSearch(search, key: "synthetic-rotated-key"))
+        try await wait { ai.sessions[changedSearchQueue]?.requestID == nil }
+        precondition(ai.pausedQueues.contains(changedSearchQueue) &&
+                     ai.queuedMessages[changedSearchQueue]?.first?.id == searchQueueID &&
+                     ai.sessions[changedSearchQueue]?.messages.filter { $0.role == "user" }.count == 1)
+        precondition(ai.saveSearch(originalSearch, key: "synthetic-search-key"))
+        ai.resumeQueue(changedSearchQueue)
+        try await wait { ai.sessions[changedSearchQueue]?.requestID == nil && ai.queuedMessages[changedSearchQueue]?.isEmpty != false }
+        precondition(ai.sessions[changedSearchQueue]?.messages.last?.searchStatus == "搜索完成")
         search.baseURL = baseURL + "/search-error"
         precondition(ai.saveSearch(search))
         let failed = UUID()

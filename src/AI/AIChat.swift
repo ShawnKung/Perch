@@ -1590,6 +1590,13 @@ final class AIController: ObservableObject {
             sessions[tab]?.error = "待发送消息的 Agent 已停用或移除，请检查 Agent 设置后继续发送。"
             pausedQueues.insert(tab); return
         }
+        if record.searchChoice == .deepSeek {
+            guard let savedSearch = record.searchConfiguration, let endpoint = savedSearch.endpoint,
+                  searchProviders.first(where: { $0.id == savedSearch.id })?.endpoint == endpoint else {
+                sessions[tab]?.error = "待发送消息的搜索供应商已移除或地址已变更，请恢复原配置或移除该消息后重新发送。"
+                pausedQueues.insert(tab); return
+            }
+        }
         var queuedConfiguration = currentProvider ?? record.configuration
         queuedConfiguration.agent = record.configuration.agent
         queuedConfiguration.nativeSearch = record.configuration.nativeSearch
