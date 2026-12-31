@@ -1431,6 +1431,35 @@ final class Store: ObservableObject {
     private lazy var websiteDataStore: WKWebsiteDataStore = defaults === UserDefaults.standard ? .default() : .nonPersistent()
     private(set) var pendingInternalPageLoads: Set<UUID> = []
     var windowedTabLists: [UUID?: () -> Bool] = [:]
+    private var immediateTabLayouts: [UUID?: (rows: [TabListRow], pending: Bool)] = [:]
+
+    func performTabShortcut(in groupID: UUID?, _ action: () -> Void) {
+        guard let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat else {
+            immediateTabLayouts.removeValue(forKey: groupID)
+            action()
+            return
+        }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            action()
+            immediateTabLayouts[groupID] = (WindowScope(store: self, groupID: groupID).rows, true)
+        }
+    }
+
+    func tabLayoutIsImmediate(in groupID: UUID?, rows: [TabListRow]) -> Bool {
+        immediateTabLayouts[groupID]?.rows == rows
+    }
+
+    func consumeImmediateTabLayout(in groupID: UUID?, rows: [TabListRow]) -> Bool {
+        guard let layout = immediateTabLayouts[groupID] else { return false }
+        guard layout.rows == rows else {
+            immediateTabLayouts.removeValue(forKey: groupID)
+            return false
+        }
+        if layout.pending { immediateTabLayouts[groupID]?.pending = false }
+        return layout.pending
+    }
     private var activationHistory: [UUID] = []
     private var tabOpeners: [UUID: (id: UUID, temporary: Bool)] = [:]
     let defaults: UserDefaults
@@ -4544,12 +4573,19 @@ struct RootView: View {
                 let aiPanelWidth = showsAI ? min(remainingWidth, preferredAIWidth) : 0
                 let topBarHeight = Self.topBarHeight(chat: scope.isChatPage)
                 let tabRows = scope.rows
+                let immediateTabLayout = store.tabLayoutIsImmediate(in: scope.groupID, rows: tabRows)
                 let tabHeight = CGFloat(tabRows.count) * TabSelectionRow.rowHeight
                 HStack(spacing: 0) {
                     TabSidebar(store: store, scope: scope, compact: compactTabs, expansion: compactTabs ? 0 : 1,
-                               contentHeight: tabHeight, targetContentHeight: tabHeight)
-                        .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
-                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: tabRows)
+                               contentHeight: tabHeight, targetContentHeight: tabHeight, usesTargetHeight: immediateTabLayout)
+                        .animation(immediateTabLayout || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
+                            .easeInOut(duration: TabListContainer.groupAnimationDuration), value: tabHeight)
+                        .transaction { transaction in
+                            if immediateTabLayout {
+                                transaction.animation = nil
+                                transaction.disablesAnimations = true
+                            }
+                        }
                         .frame(width: tabSidebarWidth)
                         .clipped()
                     SidebarResizeHandle(changed: { translation in
@@ -5546,15 +5582,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func newTab() {
         guard !store.adding else { return }
-        if let detached = keyDetached { detached.newTab(); return }
-        store.newTab()
+        let detached = keyDetached
+        store.performTabShortcut(in: detached?.groupID) {
+            if let detached { detached.newTab() }
+            else { store.newTab() }
+        }
     }
     @objc func closeTab() {
-        if let detached = keyDetached { detached.closeTab(); return }
+        if let detached = keyDetached {
+            guard detached.selectedTabID != nil else { return }
+            store.performTabShortcut(in: detached.groupID) { detached.closeTab() }
+            return
+        }
         guard let window = NSApp.keyWindow else { return }
         if window !== panel { window.performClose(nil); return }
         guard !store.adding else { return }
-        if let id = store.selected { store.close(id) }
+        if let id = store.selected { store.performTabShortcut(in: nil) { store.close(id) } }
     }
     @objc func reopenTab() { guard !store.adding else { return }; store.reopen(groupID: keyDetached?.groupID) }
     @objc func settings() { if !store.adding { store.openSettings(groupID: keyDetached?.groupID) } }

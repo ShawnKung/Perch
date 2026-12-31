@@ -205,6 +205,9 @@ final class TabTable: NSTableView {
     var resetGroupPreview: (() -> Void)?
     var groupIDs = Set<UUID>()
     var prepareSelection: (() -> Void)?
+    var presentedRowRect: ((Int) -> NSRect)?
+    func visualRect(ofRow row: Int) -> NSRect { presentedRowRect?(row) ?? rect(ofRow: row) }
+    func visualBottom() -> CGFloat { numberOfRows > 0 ? visualRect(ofRow: numberOfRows - 1).maxY : 0 }
     private(set) var pressedID: UUID?
     private var hoverTracking: NSTrackingArea?
     override func updateTrackingAreas() {
@@ -294,11 +297,15 @@ final class TabTable: NSTableView {
         refreshDragPlaceholder()
     }
     func refreshDragPlaceholder() {
-        for row in ids.indices {
+        enumerateAvailableRowViews { [self] rowView, row in
+            guard ids.indices.contains(row) else { return }
             let placeholder = ids[row] == dragID
-            (view(atColumn: 0, row: row, makeIfNecessary: false) as? TabCell)?.content.isHidden = placeholder
-            (view(atColumn: 0, row: row, makeIfNecessary: false) as? TabGroupCell)?.alphaValue = placeholder ? 0 : 1
-            if let view = rowView(atRow: row, makeIfNecessary: false) as? TabSelectionRow {
+            let cell = view(atColumn: 0, row: row, makeIfNecessary: false)
+            if let cell = cell as? TabCell, cell.content.isHidden != placeholder { cell.content.isHidden = placeholder }
+            if let cell = cell as? TabGroupCell, cell.alphaValue != (placeholder ? 0 : 1) {
+                cell.alphaValue = placeholder ? 0 : 1
+            }
+            if let view = rowView as? TabSelectionRow, view.dragPlaceholder != placeholder {
                 view.dragPlaceholder = placeholder
                 view.needsDisplay = true
             }
@@ -540,7 +547,9 @@ final class TabWipeAnimation: NSAnimation {
     @MainActor init(from: CGFloat, to: CGFloat, duration: TimeInterval? = nil,
                     changed: @escaping @MainActor (CGFloat, Bool) -> Void) {
         self.from = from; self.to = to; self.changed = changed
-        super.init(duration: duration ?? TabListContainer.groupAnimationDuration, animationCurve: .easeInOut)
+        let remaining = min(1, abs(to - from))
+        let sidebarDuration = max(0.065, TabListContainer.groupAnimationDuration * remaining)
+        super.init(duration: duration ?? sidebarDuration, animationCurve: .easeInOut)
         animationBlockingMode = .nonblocking
         frameRate = Float(NSScreen.main?.maximumFramesPerSecond ?? 60)
     }
@@ -562,18 +571,19 @@ final class TabGroupRailView: NSView {
         if progress != oldValue { changed?() }
     } }
     var changed: (() -> Void)?
-    var rowOrigin: CGFloat = 0 { didSet { needsDisplay = true } }
+    private var rowOrigin: CGFloat = 0
     var expanded = false
-    var visibleMemberHeight: CGFloat = 0 { didSet { needsDisplay = true } }
-    var retainedMemberHeight: CGFloat = 0
-    var expansion: CGFloat = 1 { didSet { needsDisplay = true } }
-    var color = NSColor.clear { didSet { needsDisplay = true } }
+    private var visibleMemberHeight: CGFloat = 0
+    var retainedMemberHeight: CGFloat = 0 { didSet { if oldValue != retainedMemberHeight { needsDisplay = true } } }
+    var expansion: CGFloat = 1 { didSet { if oldValue != expansion { needsDisplay = true } } }
+    var color = NSColor.clear { didSet { if oldValue != color { needsDisplay = true } } }
     private var wipeAnimation: TabWipeAnimation?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     deinit { wipeAnimation?.stop() }
     func animate(to target: CGFloat, animated: Bool) {
         wipeAnimation?.stop()
+        if progress == target { wipeAnimation = nil; return }
         if !animated { wipeAnimation = nil; progress = target; return }
         wipeAnimation = TabWipeAnimation(from: progress, to: target) { [weak self] value, finished in
             self?.progress = value
@@ -587,6 +597,14 @@ final class TabGroupRailView: NSView {
             height: max(0, visibleMemberHeight - retainedMemberHeight * (1 - progress) +
                 (TabSelectionRow.rowHeight - inset) * progress - 4))
     }
+    func updateGeometry(origin: CGFloat, memberHeight: CGFloat) {
+        guard rowOrigin != origin || visibleMemberHeight != memberHeight else { return }
+        let previous = lineRect
+        rowOrigin = origin
+        visibleMemberHeight = memberHeight
+        // A moving group translates a two-point rail, not the full viewport.
+        setNeedsDisplay(previous.union(lineRect).insetBy(dx: -1, dy: -1))
+    }
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
         NSBezierPath(roundedRect: lineRect, xRadius: 1, yRadius: 1).fill()
@@ -597,15 +615,14 @@ final class TabRowWipe: NSView {
     let tab: Tab
     let image: NSImage?
     let position: Int
-    let following: UUID?
     var closing: Bool
     var transition = 0
     var finished = false
     var progress: CGFloat { didSet { if progress != oldValue { changed?() } } }
     var changed: (() -> Void)?
     private var wipeAnimation: TabWipeAnimation?
-    init(tab: Tab, image: NSImage? = nil, position: Int, following: UUID? = nil, closing: Bool, height: CGFloat) {
-        self.tab = tab; self.image = image; self.position = position; self.following = following; self.closing = closing
+    init(tab: Tab, image: NSImage? = nil, position: Int, closing: Bool, height: CGFloat) {
+        self.tab = tab; self.image = image; self.position = position; self.closing = closing
         progress = closing ? height / TabSelectionRow.rowHeight : 0
         super.init(frame: .zero)
     }
@@ -613,10 +630,15 @@ final class TabRowWipe: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     deinit { wipeAnimation?.stop() }
     func animate(to target: CGFloat, completion: @escaping @MainActor () -> Void) {
-        wipeAnimation?.stop()
         transition += 1
+        wipeAnimation?.stop()
         finished = false
         let revision = transition
+        if progress == target {
+            wipeAnimation = nil
+            completion()
+            return
+        }
         wipeAnimation = TabWipeAnimation(from: progress, to: target) { [weak self] value, finished in
             guard let self, self.transition == revision else { return }
             self.progress = value
@@ -628,7 +650,7 @@ final class TabRowWipe: NSView {
 
 final class TabListContainer: NSView {
     static let railGutter: CGFloat = 3
-    static let groupAnimationDuration = 0.28
+    static let groupAnimationDuration = 0.20
     static let bottomFadeHeight = TabScrollView.bottomFadeHeight
     let scroll = TabScrollView()
     var expansion: CGFloat = 1 { didSet { railViews.values.forEach { $0.expansion = expansion } } }
@@ -639,6 +661,8 @@ final class TabListContainer: NSView {
     var insertionToReveal: UUID?
     var insertingRows = false
     var targetViewportHeight: CGFloat = 0
+    var updatePresentedRows: (() -> Void)?
+    var preparePointerInput: ((NSPoint, NSEvent.EventType) -> Void)?
     override var isFlipped: Bool { true }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -650,7 +674,10 @@ final class TabListContainer: NSView {
         addSubview(scroll)
         scroll.contentView.postsBoundsChangedNotifications = true
         boundsObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
-            object: scroll.contentView, queue: .main) { [weak self] _ in self?.layoutRails() }
+            object: scroll.contentView, queue: .main) { [weak self] _ in
+                self?.updatePresentedRows?()
+                self?.layoutRails()
+            }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) } }
@@ -659,8 +686,18 @@ final class TabListContainer: NSView {
         // Keep the viewport origin fixed while SwiftUI animates the sidebar width.
         let gutter = Self.railGutter
         scroll.frame = NSRect(x: gutter, y: 0, width: max(0, bounds.width - gutter), height: bounds.height)
+        updatePresentedRows?()
         revealInsertion()
         layoutRails()
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if bounds.contains(local),
+           let type = NSApp.currentEvent?.type,
+           [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+            preparePointerInput?(local, type)
+        }
+        return super.hitTest(point)
     }
     func revealInsertion() {
         guard let id = insertionToReveal, let table = scroll.documentView as? TabTable,
@@ -668,9 +705,10 @@ final class TabListContainer: NSView {
         let clip = scroll.contentView
         let viewport = clip.bounds
         guard viewport.height > 0 else { return }
-        let rect = table.convert(table.rect(ofRow: row), to: clip)
+        let rect = table.convert(table.visualRect(ofRow: row), to: clip)
         // Leave the selected row above the fade, or scroll to the end where the fade is removed.
-        let bottom = min(rect.maxY + Self.bottomFadeHeight, table.convert(table.bounds, to: clip).maxY)
+        let documentBottom = table.convert(NSPoint(x: 0, y: table.visualBottom()), to: clip).y
+        let bottom = min(rect.maxY + Self.bottomFadeHeight, documentBottom)
         var target = viewport
         if rect.minY < viewport.minY { target.origin.y = rect.minY }
         // The row wipe and SwiftUI viewport have independent animation clocks.
@@ -692,15 +730,15 @@ final class TabListContainer: NSView {
         CATransaction.setDisableActions(true)
         bottomFade.frame = bounds
         bottomFade.locations = [0, NSNumber(value: max(CGFloat.zero, CGFloat(1) - Self.bottomFadeHeight / max(CGFloat(1), bounds.height))), 1]
-        layer?.mask = table.bounds.maxY > scroll.contentView.bounds.maxY + 1 ? bottomFade : nil
+        layer?.mask = table.visualBottom() > scroll.contentView.bounds.maxY + 1 ? bottomFade : nil
         CATransaction.commit()
         for rail in rails {
             guard let view = railViews[rail.id] else { continue }
             view.frame = bounds
-            view.rowOrigin = table.rect(ofRow: rail.rows.lowerBound).minY
-            view.visibleMemberHeight = rail.rows.dropFirst().reduce(0) { height, row in
-                height + (row < table.numberOfRows ? table.rect(ofRow: row).height : 0)
-            }
+            let header = table.visualRect(ofRow: rail.rows.lowerBound)
+            let height = rail.rows.upperBound < table.numberOfRows
+                ? max(0, table.visualRect(ofRow: rail.rows.upperBound).maxY - header.maxY) : 0
+            view.updateGeometry(origin: header.minY, memberHeight: height)
             // Scrolling changes the viewport offset, not the group's disclosure progress.
             view.bounds.origin.y = table.enclosingScrollView!.contentView.bounds.minY
         }
@@ -715,7 +753,6 @@ final class TabListContainer: NSView {
             if let existing = railViews[rail.id] { view = existing }
             else {
                 view = TabGroupRailView()
-                view.rowOrigin = CGFloat(rail.rows.lowerBound) * TabSelectionRow.rowHeight
                 railViews[rail.id] = view
                 addSubview(view, positioned: .above, relativeTo: scroll)
             }
@@ -727,7 +764,6 @@ final class TabListContainer: NSView {
                 view.animate(to: rail.expanded ? 1 : 0, animated: animate)
             }
         }
-        layoutRails()
     }
     func updateRailOrigins() { layoutRails() }
 }
@@ -1357,6 +1393,10 @@ struct NativeTabList: NSViewRepresentable {
         private var rowIndexes: [UUID: Int] = [:]
         private var rowHeights: [CGFloat] = []
         private var wipeUpdatePending = false
+        private var presentsRowWipes = false
+        private var nativeWipeInput = false
+        private var presentedRows: [Int: TabSelectionRow] = [:]
+        private var wipeGeometry: [(row: Int, height: CGFloat, offset: CGFloat)] = []
         private var lastTabs: [Tab]?
         private var lastGroups: [TabGroup] = []
         private var lastIcons: [UUID: NSImage] = [:]
@@ -1389,6 +1429,11 @@ struct NativeTabList: NSViewRepresentable {
                 }
             }
             let incomingIDs = activeTabs.map(\.id)
+            let targetRows = TabListRow.rows(tabs: activeTabs, groups: scope.groups, selected: selection)
+            let immediateLayout = store.consumeImmediateTabLayout(in: scope.groupID, rows: targetRows)
+            if incomingIDs != storeIDs, !table.animatingGroups, table.dragID == nil, table.pressedID == nil {
+                nativeWipeInput = false
+            }
             if let container = table.enclosingScrollView?.superview as? TabListContainer {
                 if let selected = selection, selected != lastSelection, !storeIDs.contains(selected) {
                     container.insertionToReveal = selected
@@ -1397,16 +1442,23 @@ struct NativeTabList: NSViewRepresentable {
                 }
             }
             var startingWipes: [TabRowWipe] = []
-            if !storeIDs.isEmpty, table.window != nil, table.dragID == nil,
+            if immediateLayout {
+                // Repeated keys can add rows faster than AppKit lays out its visible range.
+                // Commit both closing placeholders and new rows before the next key event.
+                for wipe in rowWipes.values {
+                    wipe.changed = nil
+                    wipe.removeFromSuperview()
+                }
+                rowWipes.removeAll()
+            } else if !storeIDs.isEmpty, table.window != nil, table.dragID == nil,
                !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                let container = table.enclosingScrollView?.superview {
                 let incoming = Set(incomingIDs), previous = Set(storeIDs)
                 for tab in tabs where !incoming.contains(tab.id) {
-                    guard let position = rows.firstIndex(of: .tab(tab.id)) else { continue }
-                    let height = table.rect(ofRow: position).height
+                    guard let position = rowIndexes[tab.id] else { continue }
+                    let height = table.visualRect(ofRow: position).height
                     rowWipes.removeValue(forKey: tab.id)?.removeFromSuperview()
-                    let following = rows.indices.contains(position + 1) ? rows[position + 1].id : nil
-                    let wipe = TabRowWipe(tab: tab, image: lastIcons[tab.id], position: position, following: following, closing: true, height: height)
+                    let wipe = TabRowWipe(tab: tab, image: lastIcons[tab.id], position: position, closing: true, height: height)
                     rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
                 }
                 for tab in activeTabs where !previous.contains(tab.id) {
@@ -1415,7 +1467,6 @@ struct NativeTabList: NSViewRepresentable {
                     rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
                 }
             }
-            let targetRows = TabListRow.rows(tabs: activeTabs, groups: scope.groups, selected: selection)
             if table.dragID != nil && (incomingIDs != storeIDs || targetRows != storeRows ||
                                       activeTabs.map(\.groupID) != storeMembership) {
                 table.clearDrag(); previewTabs = nil; draggingGroup = nil; groupDropValid = false
@@ -1442,7 +1493,7 @@ struct NativeTabList: NSViewRepresentable {
             self.compact = compact
             lastTabs = activeTabs; lastGroups = store.tabGroups; lastIcons = store.icons
             lastSelection = selection; lastExpansion = expansion
-            render(table)
+            render(table, immediately: immediateLayout)
             if !startingWipes.isEmpty { table.clearHover(); table.animatingRows = true }
             for wipe in startingWipes {
                 wipe.changed = { [weak self, weak table, weak wipe] in
@@ -1482,20 +1533,34 @@ struct NativeTabList: NSViewRepresentable {
                     result.insert(contentsOf: members.map { .tab($0.id) }, at: header + 1)
                 }
             }
-            for wipe in rowWipes.values.filter(\.closing).sorted(by: { $0.position > $1.position }) {
-                let index = wipe.following.flatMap { next in result.firstIndex { $0.id == next } }
-                result.insert(.tab(wipe.tab.id), at: index ?? min(wipe.position, result.count))
+            let closing = rowWipes.values.filter(\.closing).sorted {
+                (rowIndexes[$0.tab.id] ?? $0.position) > (rowIndexes[$1.tab.id] ?? $1.position)
+            }
+            for wipe in closing {
+                let position = rowIndexes[wipe.tab.id] ?? wipe.position
+                // Resolve from the displayed order, which includes other outgoing rows.
+                let anchors = rows.dropFirst(position + 1)
+                let index = anchors.lazy.compactMap { anchor in result.firstIndex(of: anchor) }.first
+                result.insert(.tab(wipe.tab.id), at: index ?? min(position, result.count))
             }
             return result
         }
-        private func render(_ table: TabTable) {
+        private func render(_ table: TabTable, immediately: Bool = false) {
+            let wasPresentingWipes = table.presentedRowRect != nil
             let groups = scope.groups
             let selection = scope.selected
             let oldIDs = rows.map(\.id)
             rows = displayedRows(table, groups: groups, selection: selection)
             rowIndexes = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
             let container = table.enclosingScrollView?.superview as? TabListContainer
+            if rowWipes.isEmpty { nativeWipeInput = false }
+            presentsRowWipes = !rowWipes.isEmpty && !nativeWipeInput && table.dragID == nil
+                && !table.animatingGroups && !groups.contains { group in
+                    guard let rail = container?.railViews[group.id] else { return false }
+                    return rail.expanded == group.collapsed
+                }
             let newIDs = rows.map(\.id)
+            if oldIDs != newIDs || !presentsRowWipes { restorePresentedRows(table) }
             table.ids = newIDs
             table.groupIDs = Set(groups.map(\.id))
             if let container {
@@ -1543,7 +1608,7 @@ struct NativeTabList: NSViewRepresentable {
                 table.animatingRows = true
                 NSAnimationContext.runAnimationGroup { context in
                     // Disclosure already animates row heights; a second row-frame animation would rebound on reversal.
-                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ||
+                    context.duration = immediately || wasPresentingWipes || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ||
                         !rowWipes.isEmpty || (!table.groupIDs.isEmpty && table.dragID == nil) ? 0 : 0.2
                     context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                     table.beginUpdates()
@@ -1597,6 +1662,98 @@ struct NativeTabList: NSViewRepresentable {
             // A zero-duration update can finish while progress callbacks are being reconfigured.
             if rows != displayedRows(table, groups: groups, selection: selection) { render(table) }
         }
+        // AppKit retains full-height rows; the existing wipe progress positions and clips
+        // only the row views intersecting the viewport. The model commits in render().
+        private func presentWipes(_ table: TabTable, in container: TabListContainer) {
+            var offset: CGFloat = 0
+            wipeGeometry = rowWipes.compactMap { id, wipe in
+                rowIndexes[id].map { (row: $0, height: max(0.001, TabSelectionRow.rowHeight * wipe.progress)) }
+            }.sorted { $0.row < $1.row }.map { row, height in
+                let entry = (row, height, offset)
+                offset += height - table.rect(ofRow: row).height
+                return entry
+            }
+            if table.presentedRowRect == nil {
+                table.presentedRowRect = { [weak self, weak table] row in
+                    guard let self, let table else { return .zero }
+                    return self.wipeRect(row, in: table)
+                }
+                container.updatePresentedRows = { [weak self, weak table] in
+                    guard let self, let table, !self.updating else { return }
+                    self.positionPresentedRows(table)
+                }
+                container.preparePointerInput = { [weak self, weak table, weak container] point, type in
+                    guard let self, let table, let container else { return }
+                    let location = table.convert(point, from: container)
+                    let nativeRow = table.row(at: location)
+                    if type != .scrollWheel, nativeRow >= 0,
+                       self.wipeRect(nativeRow, in: table).contains(location) { return }
+                    // Let AppKit handle mouse and scroll events with its own geometry.
+                    self.nativeWipeInput = true
+                    self.restorePresentedRows(table)
+                    self.presentsRowWipes = false
+                    self.updateWipeHeights(table, allRows: true)
+                }
+            }
+            container.revealInsertion()
+            positionPresentedRows(table)
+        }
+        private func wipeRect(_ row: Int, in table: TabTable) -> NSRect {
+            var rect = table.rect(ofRow: row)
+            var low = 0, high = wipeGeometry.count
+            while low < high {
+                let mid = (low + high) / 2
+                if wipeGeometry[mid].row < row { low = mid + 1 } else { high = mid }
+            }
+            if low < wipeGeometry.count {
+                let entry = wipeGeometry[low]
+                rect.origin.y += entry.offset
+                if entry.row == row { rect.size.height = entry.height }
+            } else if let last = wipeGeometry.last {
+                rect.origin.y += last.offset + last.height - table.rect(ofRow: last.row).height
+            }
+            return rect
+        }
+        private func positionPresentedRows(_ table: TabTable) {
+            let viewport = table.visibleRect
+            var low = 0, high = table.numberOfRows
+            while low < high {
+                let mid = (low + high) / 2
+                if wipeRect(mid, in: table).maxY <= viewport.minY { low = mid + 1 } else { high = mid }
+            }
+            var visible: [Int: TabSelectionRow] = [:]
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            table.enumerateAvailableRowViews { view, row in
+                guard row >= 0, row < table.numberOfRows, let view = view as? TabSelectionRow else { return }
+                visible[row] = view
+            }
+            for row in low..<table.numberOfRows {
+                let rect = wipeRect(row, in: table)
+                if rect.minY >= viewport.maxY { break }
+                if visible[row] == nil {
+                    _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+                    visible[row] = table.rowView(atRow: row, makeIfNecessary: false) as? TabSelectionRow
+                }
+            }
+            for (row, view) in visible {
+                let rect = wipeRect(row, in: table)
+                if view.frame.origin != rect.origin { view.setFrameOrigin(rect.origin) }
+                if view.frame.size != rect.size { view.setFrameSize(rect.size) }
+            }
+            presentedRows = visible
+            CATransaction.commit()
+        }
+        private func restorePresentedRows(_ table: TabTable) {
+            for (row, view) in presentedRows where table.row(for: view) == row {
+                view.frame = table.rect(ofRow: row)
+            }
+            presentedRows.removeAll()
+            table.presentedRowRect = nil
+            let container = table.enclosingScrollView?.superview as? TabListContainer
+            container?.updatePresentedRows = nil
+            container?.preparePointerInput = nil
+        }
         private func scheduleWipeUpdate(_ table: TabTable) {
             guard !wipeUpdatePending else { return }
             wipeUpdatePending = true
@@ -1627,6 +1784,16 @@ struct NativeTabList: NSViewRepresentable {
             let groupsWereAnimating = table.animatingGroups
             table.animatingGroups = container?.railViews.values.contains { $0.progress != ($0.expanded ? 1 : 0) } == true
             if !groupsWereAnimating && table.animatingGroups { table.clearHover() }
+            if presentsRowWipes && table.animatingGroups {
+                restorePresentedRows(table)
+                presentsRowWipes = false
+                nativeWipeInput = true
+            }
+            if presentsRowWipes && !allRows && !refreshDecoration, let container {
+                presentWipes(table, in: container)
+                container.updateRailOrigins()
+                return
+            }
             var candidates = allRows ? IndexSet(rows.indices) : IndexSet(wipeRows.keys)
             for id in rowWipes.keys { if let row = rowIndexes[id] { candidates.insert(row) } }
             var changed = IndexSet()
@@ -1658,13 +1825,15 @@ struct NativeTabList: NSViewRepresentable {
             }
             // The selected insertion and neighboring rows can still grow after selection.
             container?.insertingRows = !rowWipes.isEmpty
-            container?.revealInsertion()
+            if presentsRowWipes, let container { presentWipes(table, in: container) }
+            else { container?.revealInsertion() }
             container?.updateRailOrigins()
             if groupsWereAnimating && !table.animatingGroups { table.refreshHover() }
         }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
             if rows.indices.contains(row), let wipe = rowWipes[rows[row].id] {
-                return max(0.001, TabSelectionRow.rowHeight * wipe.progress)
+                return presentsRowWipes ? TabSelectionRow.rowHeight :
+                    max(0.001, TabSelectionRow.rowHeight * wipe.progress)
             }
             guard let wipe = wipeRows[row] else { return TabSelectionRow.rowHeight }
             return max(0.001, min(TabSelectionRow.rowHeight,
