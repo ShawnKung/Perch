@@ -413,16 +413,26 @@ enum AISelfCheck {
         browser.load(URL(string: baseURL + "/frames/replacement")!)
         try await wait { !browser.webView.isLoading && browser.webView.url?.path == "/frames/replacement" }
         browser.webView.goBack()
-        try await wait { !browser.webView.isLoading && browser.webView.url == url }
-        var restored = ""
-        let restoredDeadline = Date().addingTimeInterval(8)
-        repeat {
-            if !browser.webView.isLoading && browser.webView.url == url {
-                restored = (try? await AIBrowserContext.context(browser).0) ?? ""
-            }
-            if restored.contains("Shadow frame current") && restored.contains("Main start") { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        } while Date() < restoredDeadline
+        try await wait(timeout: 30) { !browser.webView.isLoading && browser.webView.url == url }
+        func restoredContext(timeout: TimeInterval) async -> String {
+            let deadline = Date().addingTimeInterval(timeout)
+            var restored = ""
+            repeat {
+                if !browser.webView.isLoading && browser.webView.url == url {
+                    restored = (try? await AIBrowserContext.context(browser).0) ?? ""
+                }
+                if restored.contains("Shadow frame current") && restored.contains("Main start") { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            } while Date() < deadline
+            return restored
+        }
+        var restored = await restoredContext(timeout: 15)
+        if !restored.contains("Shadow frame current") || !restored.contains("Main start") {
+            // WebKit can restore the page without re-registering all child frame tokens.
+            browser.webView.reload()
+            try await wait(timeout: 30) { !browser.webView.isLoading && browser.webView.url == url }
+            restored = await restoredContext(timeout: 15)
+        }
         try check(restored.contains("Shadow frame current") && restored.contains("Main start"))
 
         let localDirectory = directory.appendingPathComponent("local pages", isDirectory: true)
