@@ -296,6 +296,7 @@ enum AIChatPageSelfCheck {
         guard valid == true else { throw PerchError("Quote control lost selection, decorative icon or button hit area") }
         print("PASS: quote control retains selection, decorative icon and button hit area")
     }
+    #if !PERCH_RELEASE_CHECK
     static func run(baseURL: String? = nil, styleOnly: Bool = false, quoteOnly: Bool = false) async throws {
         if let baseURL, URL(string: baseURL)?.host != "127.0.0.1" {
             throw PerchError("HTML Chat self-check requires a loopback fixture")
@@ -1403,4 +1404,5 @@ enum AIChatPageSelfCheck {
         try await AISelfCheck.wait { ai.sessions[clarificationOwner]?.requestID == nil }
         print("PASS: native clarification choices/custom text/submit preserve answers across refresh and retain an unrelated draft")
     }
+    #endif
 }

@@ -12,8 +12,16 @@ for argument in "$@"; do
   esac
 done
 ENTRY_SOURCES=("$ROOT/src/App/main.swift")
+APP_COMPILER=(swiftc)
+APP_FLAGS=(-Osize -whole-module-optimization)
 if [[ "$SELF_TEST" == 1 ]]; then
   ENTRY_SOURCES+=(-D PERCH_SELF_TEST "$ROOT"/tests/*.swift)
+fi
+if [[ "$SELF_TEST" == 1 && "${PERCH_RELEASE_CHECK:-0}" == 1 ]]; then
+  APP_COMPILER=(/usr/bin/time -l swiftc)
+  ENTRY_SOURCES+=(-D PERCH_RELEASE_CHECK)
+else
+  APP_FLAGS+=(-lto=llvm-full -Xlinker -mllvm -Xlinker -machine-outliner-reruns=1)
 fi
 printf '[%s] [编译中] %s\n' "$(date '+%H:%M:%S')" "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -36,8 +44,7 @@ if [[ ! -f "$VAULT_CACHE/PerchAIKeys" || "$(cat "$VAULT_CACHE/ai-key-source-hash
   printf '%s' "$AI_HASH" > "$VAULT_CACHE/ai-key-source-hash"
 fi
 cp "$VAULT_CACHE/PerchAIKeys" "$APP/Contents/MacOS/PerchAIKeys"
-swiftc -swift-version 5 -parse-as-library -Osize -whole-module-optimization -lto=llvm-full -target "$(uname -m)-apple-macosx13.0" \
-  -Xlinker -mllvm -Xlinker -machine-outliner-reruns=1 \
+"${APP_COMPILER[@]}" -swift-version 5 -parse-as-library "${APP_FLAGS[@]}" -target "$(uname -m)-apple-macosx13.0" \
   "$ROOT/src/Browser/URLInput.swift" "$ROOT/src/Browser/InternalPage.swift" "$ROOT/src/Browser/Downloads.swift" "$ROOT/src/Browser/HistoryPage.swift" "$ROOT/src/App/Settings.swift" "$ROOT/src/App/SettingsActions.swift" "$ROOT/src/App/Backup.swift" "$ROOT/src/Browser/BrowserImport.swift" \
   "$ROOT/src/AI/AIChat.swift" "$ROOT/src/AI/AIConfiguration.swift" "$ROOT/src/AI/AIConversation.swift" "$ROOT/src/AI/AILocalFileLink.swift" \
   "$ROOT/src/AI/AIModelProtocol.swift" "$ROOT/src/AI/AIModelLimits.swift" "$ROOT/src/AI/AIModelRuntime.swift" "$ROOT/src/AI/AIBrowserContext.swift" \

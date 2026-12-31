@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          make check
+          PERCH_RELEASE_CHECK=1 make check
           for binary in Perch PerchVault PerchAIKeys; do
             test "$(lipo -archs "build/Perch.app/Contents/MacOS/$binary")" = arm64
           done

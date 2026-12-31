@@ -1238,6 +1238,9 @@ enum AISelfCheck {
     }
 
     static func run(baseURL: String, desktop: Bool) async throws {
+        #if PERCH_RELEASE_CHECK
+        if desktop { throw PerchError("This desktop check requires make build-self-test.") }
+        #endif
         try await quoteRequests(baseURL: baseURL)
         setbuf(stdout, nil)
         guard URL(string: baseURL)?.host == "127.0.0.1" else { throw PerchError("AI self-check requires a loopback fixture") }
@@ -1249,7 +1252,9 @@ enum AISelfCheck {
         defer { try? FileManager.default.removeItem(at: directory) }
         let ai = AIController(defaults: defaults, conversationDirectory: directory)
         var config = AIConfiguration(provider: .custom, baseURL: baseURL + "/v1", model: "fixture")
+        #if !PERCH_RELEASE_CHECK
         let uiConfiguration = config
+        #endif
         precondition(config.endpoint?.path == "/v1/chat/completions")
         var remote = AIConfiguration(provider: .custom, baseURL: "http://192.0.2.1/v1", model: "fixture")
         precondition(remote.endpoint?.scheme == "http" && remote.modelsURL?.path == "/v1/models")
@@ -2003,10 +2008,12 @@ enum AISelfCheck {
         protected.resetConfiguration()
         precondition(protected.save(config, key: "synthetic-key"))
         print("PASS: AI cancellation/restart isolation, Provider-key isolation, HTTP/stream errors, key removal and damaged-config preservation")
+        #if !PERCH_RELEASE_CHECK
         if desktop {
             try await chatUI(config: uiConfiguration)
             try await markdown()
         }
+        #endif
     }
     static func mathSyntaxChecks(web: WKWebView, world: WKContentWorld) async throws {
         let result = try await web.callAsyncJavaScript(#"""
@@ -2924,6 +2931,7 @@ enum AISelfCheck {
         precondition(store.ai.save(config))
     }
 
+    #if !PERCH_RELEASE_CHECK
     static func chatUI(config: AIConfiguration) async throws {
         let suite = "dev.perch.ai.chat-ui.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
@@ -3628,6 +3636,8 @@ enum AISelfCheck {
         precondition(reloaded.readingPosition(for: record.id) == saved)
         print("PASS: reading position survives restart, conversation switching, sidebar resizing and answer growth; Fork starts without a bookmark")
     }
+
+    #endif
 
     static func keychain() throws {
         let store = AIKeyStore(memoryOnly: false, service: "dev.perch.synthetic-ai.\(UUID())")
