@@ -240,6 +240,24 @@ enum ACPIntegrationCheck {
         try await AISelfCheck.wait { !restored.isConfiguringAgent(for: owner) }
         try check(restored.agentState(for: owner) == .ready && restored.provider(for: owner).agent?.directory == workspace.path, restored.sessions[owner]?.error ?? "restart binding")
         try check(restored.sessions[owner]?.agentDirectory == workspace.path, "persisted override")
+        try check(restored.send("permission fixture", tab: owner, browser: nil, usePage: false), "start permission request")
+        try await AISelfCheck.wait { restored.permissions[owner] != nil }
+        try check(restored.send("disabled queue fixture", tab: owner, browser: nil, usePage: false), "enqueue before disabling")
+        restored.stop(owner)
+        let queuedID = restored.queuedMessages[owner]?.first?.id
+        let messageCount = restored.sessions[owner]?.messages.count
+        provider.agent?.enabled = false
+        try check(restored.saveAgent(provider), "disable provider")
+        restored.resumeQueue(owner)
+        try check(queuedID != nil && restored.queuedMessages[owner]?.first?.id == queuedID &&
+            restored.pausedQueues.contains(owner) && restored.sessions[owner]?.requestID == nil &&
+            restored.sessions[owner]?.messages.count == messageCount, "disabled Agent must keep its queue paused")
+        provider.agent?.enabled = true
+        try check(restored.saveAgent(provider), "re-enable provider")
+        restored.resumeQueue(owner)
+        try await AISelfCheck.wait { restored.sessions[owner]?.requestID == nil }
+        try check(restored.queuedMessages[owner]?.isEmpty != false &&
+            restored.sessions[owner]?.messages.last?.text.contains("verified") == true, "re-enabled Agent must deliver queued message")
         let legacyData = try JSONEncoder().encode(AISession())
         let legacy = try JSONDecoder().decode(AISession.self, from: legacyData)
         try check(legacy.agentDirectory == nil, "legacy decode")

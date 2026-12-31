@@ -1585,7 +1585,12 @@ final class AIController: ObservableObject {
             sessions[tab]?.error = "待发送消息有附件无法读取，请移除该消息并重新添加附件。"
             pausedQueues.insert(tab); return
         }
-        var queuedConfiguration = providers.first(where: { $0.id == record.configuration.id }) ?? record.configuration
+        let currentProvider = providers.first(where: { $0.id == record.configuration.id })
+        if record.configuration.agent != nil && currentProvider?.agent?.enabled != true {
+            sessions[tab]?.error = "待发送消息的 Agent 已停用或移除，请检查 Agent 设置后继续发送。"
+            pausedQueues.insert(tab); return
+        }
+        var queuedConfiguration = currentProvider ?? record.configuration
         queuedConfiguration.agent = record.configuration.agent
         queuedConfiguration.nativeSearch = record.configuration.nativeSearch
         queuedConfiguration.automaticSearch = record.configuration.automaticSearch
