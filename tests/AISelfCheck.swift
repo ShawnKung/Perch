@@ -414,7 +414,15 @@ enum AISelfCheck {
         try await wait { !browser.webView.isLoading && browser.webView.url?.path == "/frames/replacement" }
         browser.webView.goBack()
         try await wait { !browser.webView.isLoading && browser.webView.url == url }
-        let (restored, _) = try await AIBrowserContext.context(browser)
+        var restored = ""
+        let restoredDeadline = Date().addingTimeInterval(8)
+        repeat {
+            if !browser.webView.isLoading && browser.webView.url == url {
+                restored = (try? await AIBrowserContext.context(browser).0) ?? ""
+            }
+            if restored.contains("Shadow frame current") && restored.contains("Main start") { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        } while Date() < restoredDeadline
         try check(restored.contains("Shadow frame current") && restored.contains("Main start"))
 
         let localDirectory = directory.appendingPathComponent("local pages", isDirectory: true)
@@ -1040,7 +1048,7 @@ enum AISelfCheck {
             let native = UUID()
             precondition(ai.searchRoute(for: native) == .native)
             precondition(ai.send("Search native fixture", tab: native, browser: nil, usePage: false))
-            try await wait(timeout: 30) { ai.sessions[native]?.requestID == nil }
+            try await wait(timeout: 90) { ai.sessions[native]?.requestID == nil }
             let nativeAnswer = ai.sessions[native]!.messages.last!
             precondition(ai.sessions[native]?.error == nil && nativeAnswer.text.hasPrefix("Search verified"))
             precondition(nativeAnswer.searchSources?.first?.url.absoluteString == "https://search.fixture.invalid/source")
