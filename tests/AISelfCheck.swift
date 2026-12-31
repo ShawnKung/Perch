@@ -1937,6 +1937,7 @@ enum AISelfCheck {
         precondition(afterSending.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
                      ["queue restart source", "queue restart edited", "queue restart webpage"])
         print("PASS: restart restores the paused queue, edits and attachments; unavailable webpage references require explicit removal")
+        precondition(afterSending.save(config, key: "synthetic-key"))
         let forkOwner = UUID()
         precondition(afterSending.send("queue fork source", tab: forkOwner, browser: nil, usePage: false))
         precondition(afterSending.send("queue fork attachment", tab: forkOwner, browser: nil, usePage: false, attachments: [file]))
