@@ -194,7 +194,7 @@ final class AIController: ObservableObject {
                     }
                     for (owner, records) in archive.queuedMessages ?? [:] {
                         let queue = records.filter { sessions[owner]?.id == $0.sessionID }
-                        guard !queue.isEmpty, sessions[owner]?.isArchived != true else { continue }
+                        guard !queue.isEmpty else { continue }
                         queuedMessages[owner] = queue.map { QueuedMessage(record: $0) }
                         pausedQueues.insert(owner)
                     }
@@ -1566,12 +1566,12 @@ final class AIController: ObservableObject {
         saveConversations()
     }
     func resumeQueue(_ tab: UUID) {
-        guard tasks[tab] == nil, pendingEdits[tab] == nil else { return }
+        guard tasks[tab] == nil, pendingEdits[tab] == nil, sessions[tab]?.isArchived != true else { return }
         pausedQueues.remove(tab)
         sendNextQueuedMessage(tab)
     }
     private func sendNextQueuedMessage(_ tab: UUID) {
-        guard tasks[tab] == nil, pendingEdits[tab] == nil, !pausedQueues.contains(tab),
+        guard tasks[tab] == nil, pendingEdits[tab] == nil, sessions[tab]?.isArchived != true, !pausedQueues.contains(tab),
               let queued = queuedMessages[tab]?.first, editingQueuedID[tab] != queued.id else { return }
         let record = queued.record
         guard sessions[tab]?.id == record.sessionID else {
@@ -1709,7 +1709,8 @@ final class AIController: ObservableObject {
         cancelRequest(tab)
         if !preserveAgent, let id = sessions[tab]?.id { agents.removeValue(forKey: id)?.close() }
         permissions.removeValue(forKey: tab)
-        queuedMessages.removeValue(forKey: tab); pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
+        let queue = queuedMessages.removeValue(forKey: tab)
+        pausedQueues.remove(tab); editingQueuedID.removeValue(forKey: tab)
         var original = sessions[tab]!
         original.requestID = nil
         original.finishActivity(searchStatus: "搜索已停止")
@@ -1718,6 +1719,12 @@ final class AIController: ObservableObject {
         else { revised.acpChildren = nil }
         if edit.fork {
             conversations[original.id] = original
+            if let queue, !queue.isEmpty {
+                let originalOwner = UUID()
+                sessions[originalOwner] = original
+                queuedMessages[originalOwner] = queue
+                pausedQueues.insert(originalOwner)
+            }
             revised.id = UUID(); revised.updated = Date(); revised.error = nil
             revised.migrationSourceID = nil
             revised.migrationNoticeDismissed = nil
@@ -1824,7 +1831,8 @@ final class AIController: ObservableObject {
         for owner in Array(sessions.keys) where sessions[owner].map({ ids.contains($0.id) }) == true {
             stopSubagents(owner)
             permissions.removeValue(forKey: owner)
-            queuedMessages.removeValue(forKey: owner); pausedQueues.remove(owner); editingQueuedID.removeValue(forKey: owner)
+            if queuedMessages[owner]?.isEmpty == false { pausedQueues.insert(owner) }
+            editingQueuedID.removeValue(forKey: owner)
             cancelRequest(owner)
             sessions[owner]?.finishActivity(searchStatus: "搜索已停止")
             sessions[owner]?.requestID = nil; sessions[owner]?.isArchived = true; sessions[owner]?.isPinned = false

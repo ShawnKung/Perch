@@ -1921,6 +1921,34 @@ enum AISelfCheck {
         precondition(afterSending.sessions[restartTab]?.messages.filter { $0.role == "user" }.map(\.text) ==
                      ["queue restart source", "queue restart edited", "queue restart webpage"])
         print("PASS: restart restores the paused queue, edits and attachments; unavailable webpage references require explicit removal")
+        let forkOwner = UUID()
+        precondition(afterSending.send("queue fork source", tab: forkOwner, browser: nil, usePage: false))
+        precondition(afterSending.send("queue fork attachment", tab: forkOwner, browser: nil, usePage: false, attachments: [file]))
+        let queueSource = afterSending.sessions[forkOwner]!
+        let queueID = afterSending.queuedMessages[forkOwner]!.first!.id
+        precondition(afterSending.editMessage(queueSource.messages[0].id, tab: forkOwner, fork: true) != nil)
+        precondition(afterSending.send("queue fork copy", tab: forkOwner, browser: nil, usePage: false))
+        precondition(afterSending.sessions[forkOwner]?.id != queueSource.id && afterSending.queuedMessages[forkOwner] == nil)
+        let sourceOwner = afterSending.resumeConversation(queueSource.id, tab: forkOwner)
+        precondition(sourceOwner != forkOwner && afterSending.pausedQueues.contains(sourceOwner))
+        precondition(afterSending.queuedMessages[sourceOwner]?.first?.id == queueID)
+        afterSending.archiveConversations([queueSource.id])
+        afterSending.resumeQueue(sourceOwner)
+        precondition(afterSending.pausedQueues.contains(sourceOwner) && afterSending.sessions[sourceOwner]?.requestID == nil)
+        try await wait { afterSending.sessions[forkOwner]?.requestID == nil }
+        afterSending.shutdown()
+        let archivedQueue = AIController(defaults: defaults, conversationDirectory: queueDirectory)
+        precondition(archivedQueue.sessions[sourceOwner]?.isArchived == true &&
+                     archivedQueue.queuedMessages[sourceOwner]?.first?.attachments.first?.data == file.data)
+        archivedQueue.restoreConversations([queueSource.id])
+        precondition(archivedQueue.pausedQueues.contains(sourceOwner) &&
+                     archivedQueue.queuedMessages[sourceOwner]?.first?.id == queueID)
+        precondition(archivedQueue.save(config, key: "synthetic-key"))
+        archivedQueue.resumeQueue(sourceOwner)
+        try await wait { archivedQueue.sessions[sourceOwner]?.requestID == nil && archivedQueue.queuedMessages[sourceOwner]?.isEmpty != false }
+        precondition(archivedQueue.sessions[sourceOwner]?.messages.filter { $0.role == "user" }.map(\.text) ==
+                     ["queue fork source", "queue fork attachment"])
+        print("PASS: fork and archive preserve the original queue through restart and explicit resume")
         let editingStream = UUID()
         ai.send("edit streaming fixture", tab: editingStream, browser: nil, usePage: false)
         try await wait { ai.sessions[editingStream]?.messages.last?.text.isEmpty == false }
