@@ -312,6 +312,22 @@ enum AISelfCheck {
         let filesAfterFailure = try FileManager.default.contentsOfDirectory(atPath: imagesFolder.path).sorted()
         try check(failed && markdownAfterFailure == priorMarkdown && filesAfterFailure == priorFiles,
                      "Failed image download must preserve existing Markdown and image folders")
+        enum WriteFailure: Error { case fixture }
+        let stagedImage = directory.appendingPathComponent("staged.png")
+        let rollbackFolder = directory.appendingPathComponent("rollback-images")
+        let publishedImage = rollbackFolder.appendingPathComponent("exported.png")
+        let concurrentFile = rollbackFolder.appendingPathComponent("concurrent.txt")
+        try png.write(to: stagedImage)
+        do {
+            try await PageMarkdown.publishImages([(stagedImage, publishedImage)], in: rollbackFolder) {
+                try check(FileManager.default.fileExists(atPath: publishedImage.path))
+                try "Concurrent user file".write(to: concurrentFile, atomically: true, encoding: .utf8)
+                throw WriteFailure.fixture
+            }
+            throw PerchError("The fixture write must fail")
+        } catch WriteFailure.fixture {}
+        let rollbackFiles = try FileManager.default.contentsOfDirectory(atPath: rollbackFolder.path)
+        try check(rollbackFiles == [concurrentFile.lastPathComponent], "Rollback must remove only the export's files")
         let directoryContents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         try check(directoryContents.allSatisfy { !$0.hasPrefix(".perch-export-") })
         let referencePattern = try NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)]*)\)"#)

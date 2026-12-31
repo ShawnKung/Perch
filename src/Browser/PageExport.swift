@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import WebKit
 import UniformTypeIdentifiers
 
@@ -125,6 +126,15 @@ enum PageMarkdown {
         }
         let markdown = try await convert(html, in: web, images: replacements)
         try Task.checkCancellation()
+        try await publishImages(staged, in: folder) {
+            try await Task.detached(priority: .userInitiated) {
+                try markdown.write(to: destination, atomically: true, encoding: .utf8)
+            }.value
+        }
+    }
+
+    static func publishImages(_ staged: [(URL, URL)], in folder: URL, writeMarkdown: () async throws -> Void) async throws {
+        let manager = FileManager.default
         // Publish images before the atomic Markdown write; roll back only files created by this export.
         var createdFolder = false, installed: [URL] = []
         do {
@@ -142,12 +152,12 @@ enum PageMarkdown {
                     try manager.moveItem(at: source, to: target); installed.append(target)
                 }
             }
-            try await Task.detached(priority: .userInitiated) {
-                try markdown.write(to: destination, atomically: true, encoding: .utf8)
-            }.value
+            try await writeMarkdown()
         } catch {
-            installed.forEach { try? manager.removeItem(at: $0) }
-            if createdFolder { try? manager.removeItem(at: folder) }
+            installed.forEach { url in url.withUnsafeFileSystemRepresentation { if let path = $0 { _ = unlink(path) } } }
+            if createdFolder {
+                folder.withUnsafeFileSystemRepresentation { if let path = $0 { _ = rmdir(path) } }
+            }
             throw error
         }
     }
