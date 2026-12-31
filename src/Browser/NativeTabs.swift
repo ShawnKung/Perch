@@ -611,7 +611,8 @@ final class TabGroupRailView: NSView {
     }
 }
 
-final class TabRowWipe: NSView {
+@MainActor
+final class TabRowWipe {
     let tab: Tab
     let image: NSImage?
     let position: Int
@@ -624,10 +625,7 @@ final class TabRowWipe: NSView {
     init(tab: Tab, image: NSImage? = nil, position: Int, closing: Bool, height: CGFloat) {
         self.tab = tab; self.image = image; self.position = position; self.closing = closing
         progress = closing ? height / TabSelectionRow.rowHeight : 0
-        super.init(frame: .zero)
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     deinit { wipeAnimation?.stop() }
     func animate(to target: CGFloat, completion: @escaping @MainActor () -> Void) {
         transition += 1
@@ -1445,26 +1443,21 @@ struct NativeTabList: NSViewRepresentable {
             if immediateLayout {
                 // Repeated keys can add rows faster than AppKit lays out its visible range.
                 // Commit both closing placeholders and new rows before the next key event.
-                for wipe in rowWipes.values {
-                    wipe.changed = nil
-                    wipe.removeFromSuperview()
-                }
                 rowWipes.removeAll()
             } else if !storeIDs.isEmpty, table.window != nil, table.dragID == nil,
                !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-               let container = table.enclosingScrollView?.superview {
+               table.enclosingScrollView?.superview is TabListContainer {
                 let incoming = Set(incomingIDs), previous = Set(storeIDs)
                 for tab in tabs where !incoming.contains(tab.id) {
                     guard let position = rowIndexes[tab.id] else { continue }
                     let height = table.visualRect(ofRow: position).height
-                    rowWipes.removeValue(forKey: tab.id)?.removeFromSuperview()
                     let wipe = TabRowWipe(tab: tab, image: lastIcons[tab.id], position: position, closing: true, height: height)
-                    rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
+                    rowWipes[tab.id] = wipe; startingWipes.append(wipe)
                 }
                 for tab in activeTabs where !previous.contains(tab.id) {
                     let wipe = rowWipes[tab.id] ?? TabRowWipe(tab: tab, position: 0, closing: false, height: 0)
                     wipe.closing = false
-                    rowWipes[tab.id] = wipe; container.addSubview(wipe); startingWipes.append(wipe)
+                    rowWipes[tab.id] = wipe; startingWipes.append(wipe)
                 }
             }
             if table.dragID != nil && (incomingIDs != storeIDs || targetRows != storeRows ||
@@ -1764,7 +1757,6 @@ struct NativeTabList: NSViewRepresentable {
                 for wipe in finished {
                     wipe.changed = nil
                     self.rowWipes[wipe.tab.id] = nil
-                    wipe.removeFromSuperview()
                 }
                 let wasUpdating = self.updating
                 self.updating = true
