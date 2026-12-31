@@ -860,7 +860,7 @@ enum UpdateSelfCheck {
     }
 
     private static func runHelper(_ bytes: Data, root: URL, pid: Int, staged: URL, target: URL,
-                                  backup: URL, staging: URL) throws {
+                                  backup: URL, staging: URL, noOpen: Bool = true) throws {
         let script = root.appendingPathComponent("helper-\(UUID().uuidString).sh")
         try bytes.write(to: script, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -868,7 +868,7 @@ enum UpdateSelfCheck {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [script.path, String(pid), staged.path, target.path, backup.path, staging.path]
         var env = ProcessInfo.processInfo.environment
-        env["PERCH_UPDATE_NO_OPEN"] = "1"
+        env["PERCH_UPDATE_NO_OPEN"] = noOpen ? "1" : "0"
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -964,6 +964,16 @@ enum UpdateSelfCheck {
         } catch HelperFailure.exitCode {}
         precondition(plistVersion(rollbackTarget) == "0.4.1")
         precondition(!fm.fileExists(atPath: rollbackStage.stagingDirectory.path))
+        let launchStage = try UpdateInstaller.prepare(archive: archive, release: release, targetApp: rollbackTarget)
+        let failingOpener = Data(String(decoding: helperBytes, as: UTF8.self)
+            .replacingOccurrences(of: "/usr/bin/open", with: "/usr/bin/false").utf8)
+        do {
+            try runHelper(failingOpener, root: root, pid: 999_999, staged: launchStage.appURL,
+                          target: rollbackTarget, backup: launchStage.backupApp, staging: launchStage.stagingDirectory, noOpen: false)
+            preconditionFailure("A launch failure must trigger rollback")
+        } catch HelperFailure.exitCode {}
+        precondition(plistVersion(rollbackTarget) == "0.4.1")
+        precondition(!fm.fileExists(atPath: launchStage.stagingDirectory.path))
         print("PASS: release asset download, archive/version/signature/keychain checks and atomic replacement with rollback")
     }
 
