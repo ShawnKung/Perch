@@ -28,6 +28,7 @@ quoteButton.id='quote-selection'; quoteButton.type='button';
 quoteButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13V9a5 5 0 0 1 5-5v3a2 2 0 0 0-2 2h4v10H3ZM14 13V9a5 5 0 0 1 5-5v3a2 2 0 0 0-2 2h4v10h-7Z"/></svg><span>引用到对话</span>';
 quoteButton.hidden=true; document.body.append(quoteButton);
 let selectedQuote='', selectedRange=null, removal=null, markedRoot=null, markedQuote=null, markers=[];
+let selectingWithPointer=false, quoteFrame=0;
 let quoteHighlighted=false;
 const trustedMarkers=new WeakSet();
 // UTF-16 offsets use only answer text; changing copy/diagram controls cannot move a quote.
@@ -150,6 +151,7 @@ window.answerSelection=()=>{
   return rect.width>0 && rect.height>0 ? selection : null;
 };
 window.updateQuoteSelection=()=>{
+  if (selectingWithPointer) return;
   const selection=window.answerSelection();
   if (removal && !selection) return;
   removal=null;selectedRange=null;
@@ -172,7 +174,8 @@ window.updateQuoteSelection=()=>{
     }
     return;
   }
-  const rect=selection.getRangeAt(0).getBoundingClientRect();
+  const range=selection.getRangeAt(0);
+  const rect=Array.from(range.getClientRects()).find(rect=>rect.width>0 && rect.height>0) || range.getBoundingClientRect();
   quoteButton.disabled=Array.from(selectedQuote).length>12000;
   quoteButton.title=quoteButton.disabled ? '请选择不超过 12,000 字的片段' : '将选中文字作为本次提问的引用';
   positionQuote(rect);
@@ -187,7 +190,27 @@ quoteButton.addEventListener('click',()=>{
   window.webkit.messageHandlers.markdown.postMessage({quote:selectedQuote,range:selectedRange});
   window.getSelection().removeAllRanges();quoteButton.hidden=true;
 });
-document.addEventListener('selectionchange',()=>requestAnimationFrame(window.updateQuoteSelection));
+function scheduleQuoteSelection() {
+  if (selectingWithPointer || quoteFrame) return;
+  quoteFrame=requestAnimationFrame(()=>{
+    quoteFrame=0;
+    window.updateQuoteSelection();
+  });
+}
+document.addEventListener('selectionchange',scheduleQuoteSelection);
+document.addEventListener('pointerdown',event=>{
+  if (event.button!==0 || !event.target.closest?.('.markdown,#content') ||
+      event.target.closest('button,input,select,textarea')) return;
+  selectingWithPointer=true;
+  quoteButton.hidden=true;
+});
+function finishQuoteSelection() {
+  if (!selectingWithPointer) return;
+  selectingWithPointer=false;
+  scheduleQuoteSelection();
+}
+for (const event of ['pointerup','pointercancel']) window.addEventListener(event,finishQuoteSelection,true);
+window.addEventListener('blur',finishQuoteSelection);
 window.addEventListener('resize',window.updateQuoteSelection);
 document.addEventListener('keydown',event=>{
   if (event.key==='Escape' && (!quoteButton.hidden || quoteHighlighted)) {

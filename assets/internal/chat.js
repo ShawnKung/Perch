@@ -3061,9 +3061,8 @@
     const effortLabel=state.agent?selectedOption(effort):
       (state.reasoningLevels||[]).find(o=>o.value===state.reasoningEffort)?.name||'';
     preserve('label',$('model-button'),signature([label,effortLabel,modelName,current?.value]),()=> {
-      const chevron=node('span','model-chevron','⌃');chevron.setAttribute('aria-hidden','true');
       $('model-button').replaceChildren(...(modelName?[window.perchModelIcon(modelName,current?.value)]:[]),node('span','model-name truncate',label),
-        ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]),chevron);
+        ...(effortLabel?[node('span','model-effort muted',effortLabel)]:[]));
     });
     $('model-button').title=state.agent?
       `${state.provider}${current?.group?' · '+current.group:''} · 模型与会话配置`:state.provider+' · 选择模型';

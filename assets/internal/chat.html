@@ -233,9 +233,8 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #model-button{max-width:45%;line-height:normal;color:var(--muted)}
 #model-button .model-name{font-size:calc(1em * 12 / 11);color:var(--ink)}
 #model-button .perch-model-icon{--agent-icon-slot:14px}
-.model-chevron{display:flex;align-items:center;height:1em;flex:none}
 #search-enabled,#send,#stop{width:28px;height:28px;border-radius:50%;display:flex;justify-content:center;align-items:center;flex:none}
-#search-enabled{background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
+#search-enabled{margin-inline-end:-4px;background:#ddd;color:#777}#search-enabled[aria-pressed=true]{background:var(--perch-accent);color:white}
 #send,#stop{position:relative;width:34px;height:34px;border:0;border-radius:0;background:transparent;color:white}
 #send::before,#stop::after{content:'';position:absolute;inset:3px;background:var(--perch-accent);border-radius:50%;pointer-events:none}
 #send svg,#stop svg{z-index:1}
@@ -331,11 +330,12 @@ body.sidebar #composer{height:52px}#composer:focus-visible{outline:none}#compose
 #toolbar{flex-wrap:wrap;height:auto;min-height:34px;gap:4px;justify-content:flex-end}
 #toolbar-spacer{display:none}
 #toolbar #attach{margin-right:auto}
+#search-enabled{margin-inline-end:-2px}
 #agent-directory{max-width:24%}
 #toolbar #model-button{flex:1 1 0;min-width:42px;padding-inline:0;container-type:inline-size}
 }
 @container (max-width:60px){
-#model-button .model-name,#model-button .model-effort{display:none}
+#model-button:has(.perch-model-icon) .model-name,#model-button .model-effort{display:none}
 }
 /* Light-paper conversation (direction A). Keep compact actions, source chips and bounded source lists compatible. */
 #scroll-fade-top,#scroll-fade-bottom{position:absolute;z-index:2;left:0;right:0;height:32px;pointer-events:none;opacity:0;will-change:opacity}
@@ -385,6 +385,7 @@ body.sidebar #composer-area{padding:10px 12px 12px}
 .timestamp-tip{position:fixed;z-index:100;left:0;top:0;padding:4px 9px;border:1px solid var(--perch-line);border-radius:7px;background:var(--paper);color:var(--ink);font-size:11px;font-weight:400;line-height:1.55;white-space:nowrap;font-variant-numeric:tabular-nums;box-shadow:0 4px 14px rgba(41,65,105,.10);opacity:0;visibility:hidden;transform:translateY(2px);pointer-events:none;transition:opacity .14s ease,transform .14s ease,visibility 0s linear .14s}
 .timestamp-tip.visible{opacity:1;visibility:visible;transform:none;transition:opacity .14s ease,transform .14s ease}
 .message.assistant .markdown{color:#303b50;line-height:1.72}
+.message.assistant .markdown :is(p,li){line-height:1.58}
 .message.assistant .markdown>:first-child{margin-top:0}
 .message.assistant .markdown>:last-child{margin-bottom:0}
 /* Task process box: pre-answer steps grouped under an elapsed-time header */
